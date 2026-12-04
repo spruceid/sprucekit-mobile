@@ -646,6 +646,11 @@ pub enum KeyTransformationError {
 mod tests {
     use std::collections::BTreeMap;
 
+    use wiremock::{
+        matchers::{method, path},
+        Mock, MockServer, ResponseTemplate,
+    };
+
     use isomdl::{
         definitions::{
             device_request::{self, DataElements},
@@ -656,10 +661,103 @@ mod tests {
 
     use crate::{
         crypto::{KeyAlias, KeyStore, RustTestKeyManager},
-        local_store, ReaderHandover,
+        local_store,
+        mdl::revocation::test_crl,
+        util::generate_test_mdl_with_crl_url,
+        ReaderHandover,
     };
 
     use super::*;
+
+    fn iaca() -> (x509_cert::Certificate, p256::ecdsa::SigningKey) {
+        crate::mdl::util::test_iaca().expect("bundled test IACA loads")
+    }
+
+    /// Runs a full QR-engaged presentment of `mdl`, disclosing `given_name`, and returns what the
+    /// reader made of the response. The reader trusts the bundled test IACA.
+    async fn present_to_reader(
+        mdl: Mdoc,
+        key_manager: Arc<RustTestKeyManager>,
+        key_alias: KeyAlias,
+    ) -> crate::reader::MDLReaderResponseData {
+        let mdl = Arc::new(mdl).try_into().unwrap();
+
+        let smi = Arc::new(local_store::LocalStore::new());
+        let vdc_collection = VdcCollection::new(smi.clone());
+        vdc_collection.add(&mdl).await.unwrap();
+
+        let presentation_session = initialize_mdl_presentation(
+            mdl.id,
+            Uuid::new_v4(),
+            DeviceEngagementData::QR,
+            smi.clone(),
+        )
+        .await
+        .unwrap();
+
+        let requested_items = [(
+            "org.iso.18013.5.1.mDL".to_string(),
+            [(
+                "org.iso.18013.5.1".to_string(),
+                [
+                    ("given_name".to_string(), true),
+                    ("family_name".to_string(), false),
+                ]
+                .into_iter()
+                .collect(),
+            )]
+            .into_iter()
+            .collect(),
+        )]
+        .into_iter()
+        .collect();
+
+        let qr_code_uri: String = presentation_session
+            .engaged
+            .lock()
+            .expect("Failed to acquire presentation session lock")
+            .qr_handover()
+            .expect("failed to generate QR code");
+
+        let reader_session_data = crate::reader::establish_session(
+            Arc::new(ReaderHandover::new_qr(qr_code_uri)),
+            requested_items,
+            Some(vec![include_str!(
+                "../../tests/res/mdl/iaca-certificate.pem"
+            )
+            .to_string()]),
+        )
+        .unwrap();
+        let _request_data = presentation_session
+            .handle_request(reader_session_data.request)
+            .unwrap();
+
+        let permitted_items = [(
+            "org.iso.18013.5.1.mDL".to_string(),
+            [(
+                "org.iso.18013.5.1".to_string(),
+                vec!["given_name".to_string()],
+            )]
+            .into_iter()
+            .collect(),
+        )]
+        .into_iter()
+        .collect();
+        let signing_payload = presentation_session
+            .generate_response(permitted_items)
+            .unwrap();
+        let signature = key_manager
+            .get_signing_key(key_alias)
+            .unwrap()
+            .sign(signing_payload)
+            .unwrap();
+        let response = presentation_session.submit_response(signature).unwrap();
+
+        let res =
+            crate::reader::handle_response(reader_session_data.state, response, None).unwrap();
+        vdc_collection.delete(mdl.id).await.unwrap();
+        res
+    }
 
     #[test_log::test(tokio::test(flavor = "multi_thread"))]
     async fn end_to_end_ble_presentment_holder() {
@@ -844,5 +942,62 @@ mod tests {
         assert_eq!(res.errors, None);
 
         vdc_collection.delete(mdl.id).await.unwrap();
+    }
+
+    #[test_log::test(tokio::test(flavor = "multi_thread"))]
+    async fn a_revoked_document_signer_fails_the_document() {
+        let (iaca, iaca_key) = iaca();
+        let server = MockServer::start().await;
+        let url = format!("{}/test.crl", server.uri());
+
+        let key_alias = KeyAlias(Uuid::new_v4().to_string());
+        let key_manager = Arc::new(RustTestKeyManager::default());
+        key_manager
+            .generate_p256_signing_key(key_alias.clone())
+            .await
+            .unwrap();
+        let (mdl, ds_serial) =
+            generate_test_mdl_with_crl_url(key_manager.clone(), key_alias.clone(), &url).unwrap();
+
+        let crl = test_crl::build(&iaca, &iaca_key, &[ds_serial], 3600);
+        Mock::given(method("GET"))
+            .and(path("/test.crl"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(crl))
+            .mount(&server)
+            .await;
+
+        let res = present_to_reader(mdl, key_manager, key_alias).await;
+
+        assert!(res.documents.is_empty());
+        assert_eq!(
+            res.failed_doc_types,
+            vec!["org.iso.18013.5.1.mDL".to_string()]
+        );
+        assert!(res
+            .errors
+            .expect("a failure reason is reported")
+            .contains("revoked"));
+    }
+
+    #[test_log::test(tokio::test(flavor = "multi_thread"))]
+    async fn an_unreachable_crl_verifies_the_document_with_a_warning() {
+        let server = MockServer::start().await;
+        let url = format!("{}/test.crl", server.uri());
+        // Nothing mounted: every request gets a 404.
+
+        let key_alias = KeyAlias(Uuid::new_v4().to_string());
+        let key_manager = Arc::new(RustTestKeyManager::default());
+        key_manager
+            .generate_p256_signing_key(key_alias.clone())
+            .await
+            .unwrap();
+        let (mdl, _) =
+            generate_test_mdl_with_crl_url(key_manager.clone(), key_alias.clone(), &url).unwrap();
+
+        let res = present_to_reader(mdl, key_manager, key_alias).await;
+
+        assert_eq!(res.documents.len(), 1);
+        assert_eq!(res.errors, None);
+        assert!(res.warnings.iter().any(|w| w.contains("revocation status")));
     }
 }

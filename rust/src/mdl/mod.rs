@@ -3,6 +3,7 @@ pub mod mcd;
 pub mod profile;
 pub mod reader;
 pub mod util;
+pub mod revocation;
 
 use std::sync::LazyLock;
 
