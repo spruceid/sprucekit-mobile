@@ -589,6 +589,7 @@ fn insert_optional(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn test_iaca() -> Result<(Certificate, p256::ecdsa::SigningKey)> {
     let certificate =
         Certificate::from_pem(include_str!("../../tests/res/mdl/iaca-certificate.pem"))?;
