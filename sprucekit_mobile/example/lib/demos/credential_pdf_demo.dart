@@ -244,12 +244,14 @@ class _CredentialPdfDemoState extends State<CredentialPdfDemo> {
     if (_pdfFilePath == null) return;
 
     final box = context.findRenderObject() as RenderBox?;
-    await Share.shareXFiles(
-      [XFile(_pdfFilePath!, mimeType: 'application/pdf')],
-      subject: 'Credential PDF',
-      sharePositionOrigin: box != null
-          ? box.localToGlobal(Offset.zero) & box.size
-          : null,
+    await SharePlus.instance.share(
+      ShareParams(
+        files: [XFile(_pdfFilePath!, mimeType: 'application/pdf')],
+        subject: 'Credential PDF',
+        sharePositionOrigin: box != null
+            ? box.localToGlobal(Offset.zero) & box.size
+            : null,
+      ),
     );
   }
 
