@@ -180,6 +180,9 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "9.1.0"
+          # The default (enhanced) cache is a closed-source component under
+          # the Gradle Terms of Use. Basic is open source, on actions/cache.
+          cache-provider: basic
       - run: touch local.properties
       # Running each project individually to avoid race conditions (seems like e.g. MobileSdk won't wait for MobileSdkRs to be fully compiled)
       - name: Run MobileSdkRs tests
