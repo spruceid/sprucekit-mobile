@@ -263,21 +263,36 @@ public class MdocProximityReader {
             )
         }
 
+        /// Verifies the response on `backgroundQueue`, never on the calling thread.
+        ///
+        /// Both transports deliver this callback on the main thread (CoreBluetooth is created with
+        /// `queue: nil`, and the L2CAP streams are scheduled on the main run loop), and
+        /// `handleResponse` blocks: it may fetch a certificate revocation list, with a timeout of
+        /// several seconds per URL. Running it here would freeze the UI, and the user's cancel
+        /// with it.
+        ///
+        /// `backgroundQueue` is serial and also carries the transport state updates, so the
+        /// session stays ordered: a disconnect that follows the response is handled after the
+        /// verification result and cannot replace it. The delegate is notified from that queue,
+        /// like every other state change, and hops to the main thread itself.
         func received(message: Data) {
-            guard case .connected = state else { return }
-            let response: Response
-            do {
-                response = try Response(data: handleResponse(
-                    state: session.state,
-                    response: message,
-                    certificateProfiles: certificateProfiles
-                ))
-            } catch let err {
-                print("failed to parse the response")
-                self.state = .error
-                return
+            backgroundQueue.async { [weak self] in
+                // A reader that was reset or disconnected has released this wrapper: there is
+                // nobody left to report to, so skip the verification.
+                guard let self else { return }
+                guard case .connected = self.state else { return }
+                do {
+                    let response = try Response(data: handleResponse(
+                        state: self.session.state,
+                        response: message,
+                        certificateProfiles: self.certificateProfiles
+                    ))
+                    self.state = .receivedResponse(response)
+                } catch {
+                    print("failed to parse the response: \(error)")
+                    self.state = .error
+                }
             }
-            state = .receivedResponse(response)
         }
     }
 
