@@ -1,12 +1,15 @@
 use std::{
     collections::HashMap,
-    sync::{LazyLock, Mutex, PoisonError},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
     time::{Duration, Instant, SystemTime},
 };
 
 use async_trait::async_trait;
-use isomdl::definitions::x509::revocation::{CrlError, RevocationFetcher};
-use x509_cert::{crl::CertificateList, der::Decode};
+use isomdl::definitions::x509::{
+    revocation::{validate_crl, CrlError, RevocationFetcher},
+    validation::ValidationOptions,
+};
+use x509_cert::{crl::CertificateList, der::Decode, Certificate};
 
 use crate::http_client::HttpClient;
 
@@ -21,19 +24,39 @@ struct Cached {
 
 static CACHE: LazyLock<Mutex<HashMap<String, Cached>>> = LazyLock::new(Default::default);
 
+/// Fetches CRLs for `isomdl`, with a process-wide cache keyed by URL.
+///
+/// `isomdl` validates a CRL only after this fetcher has returned it, so the fetcher sees every
+/// CRL before anyone has checked who signed it. A cached entry is reused until its `nextUpdate`,
+/// which is only worth trusting on a CRL that is authentic: an endpoint that once served a
+/// parseable CRL with a bad signature and a far-future `nextUpdate` would otherwise never be
+/// asked again, and every later check would be answered with the bad CRL. So a CRL is cached
+/// only if it passes `isomdl`'s own [`validate_crl`] against one of `signers`. A CRL that does
+/// not is still returned, so `isomdl` reports why it was rejected, but the next check fetches
+/// again.
 pub(crate) struct CrlFetcher {
     pub(crate) timeout: Duration,
-}
-
-impl Default for CrlFetcher {
-    fn default() -> Self {
-        Self {
-            timeout: FETCH_TIMEOUT,
-        }
-    }
+    /// The certificates trusted to sign CRLs. In ISO/IEC 18013-5 the IACA signs the CRL for
+    /// the certificates it issues, so these are the reader's IACA trust anchors.
+    signers: Arc<[Certificate]>,
 }
 
 impl CrlFetcher {
+    pub(crate) fn new(signers: Arc<[Certificate]>) -> Self {
+        Self {
+            timeout: FETCH_TIMEOUT,
+            signers,
+        }
+    }
+
+    /// Whether `crl` is a currently valid CRL signed by one of the trusted signers.
+    fn is_authentic(&self, crl: &CertificateList) -> bool {
+        let options = ValidationOptions::default();
+        self.signers
+            .iter()
+            .any(|signer| validate_crl(crl, signer, &options).is_ok())
+    }
+
     async fn fetch(&self, url: &str) -> Result<CertificateList, CrlError> {
         let fetch_error = |source: Box<dyn std::error::Error + Send + Sync>| CrlError::Fetch {
             url: url.to_string(),
@@ -72,13 +95,15 @@ impl RevocationFetcher for CrlFetcher {
         }
         match Self::fetch(&self, url).await {
             Ok(crl) => {
-                CACHE.lock().unwrap_or_else(PoisonError::into_inner).insert(
-                    url.to_string(),
-                    Cached {
-                        crl: crl.clone(),
-                        fetched_at: Instant::now(),
-                    },
-                );
+                if self.is_authentic(&crl) {
+                    CACHE.lock().unwrap_or_else(PoisonError::into_inner).insert(
+                        url.to_string(),
+                        Cached {
+                            crl: crl.clone(),
+                            fetched_at: Instant::now(),
+                        },
+                    );
+                }
                 Ok(crl)
             }
             // isomdl still rejects a CRL past `nextUpdate`, so a stale hit turns into a
@@ -207,6 +232,18 @@ mod tests {
         crate::mdl::util::test_iaca().expect("bundled test IACA loads")
     }
 
+    /// A fetcher whose only trusted CRL signer is the bundled test IACA.
+    fn trusting_iaca() -> CrlFetcher {
+        CrlFetcher::new(Arc::from([iaca().0]))
+    }
+
+    /// A CRL that names the test IACA as its issuer but is signed with some other key, and
+    /// claims to be good for a year.
+    fn forged_crl() -> Vec<u8> {
+        let impostor = p256::ecdsa::SigningKey::random(&mut ssi::crypto::rand::thread_rng());
+        test_crl::build(&iaca().0, &impostor, &[], 365 * 24 * 3600)
+    }
+
     async fn serve(
         server: &MockServer,
         crl_path: &str,
@@ -237,7 +274,7 @@ mod tests {
         .await;
         let url = format!("{}{crl_path}", server.uri());
 
-        let fetcher = CrlFetcher::default();
+        let fetcher = trusting_iaca();
         fetcher.fetch_crl(&url).await.expect("first fetch succeeds");
         fetcher
             .fetch_crl(&url)
@@ -260,7 +297,7 @@ mod tests {
         .await;
         let url = format!("{}{crl_path}", server.uri());
 
-        let fetcher = CrlFetcher::default();
+        let fetcher = trusting_iaca();
         fetcher.fetch_crl(&url).await.unwrap();
         fetcher.fetch_crl(&url).await.unwrap();
     }
@@ -272,7 +309,7 @@ mod tests {
         serve(&server, &crl_path, ResponseTemplate::new(500), 1).await;
         let url = format!("{}{crl_path}", server.uri());
 
-        let error = CrlFetcher::default().fetch_crl(&url).await.unwrap_err();
+        let error = trusting_iaca().fetch_crl(&url).await.unwrap_err();
         assert!(matches!(error, CrlError::Fetch { url: failed, .. } if failed == url));
     }
 
@@ -289,7 +326,7 @@ mod tests {
         .await;
         let url = format!("{}{crl_path}", server.uri());
 
-        let error = CrlFetcher::default().fetch_crl(&url).await.unwrap_err();
+        let error = trusting_iaca().fetch_crl(&url).await.unwrap_err();
         assert!(matches!(error, CrlError::Parse(_)));
     }
 
@@ -303,8 +340,88 @@ mod tests {
 
         let fetcher = CrlFetcher {
             timeout: Duration::from_millis(100),
+            ..trusting_iaca()
         };
         let error = fetcher.fetch_crl(&url).await.unwrap_err();
         assert!(error.to_string().contains("timed out"));
+    }
+
+    /// A CRL nobody has authenticated must not be reused: its `nextUpdate` is just a claim, and
+    /// trusting it would stop the fetcher from ever asking the endpoint again.
+    #[tokio::test]
+    async fn a_crl_with_a_bad_signature_is_fetched_again_every_time() {
+        let server = MockServer::start().await;
+        let crl_path = test_crl::unique_path();
+        let forged = ResponseTemplate::new(200).set_body_bytes(forged_crl());
+        serve(&server, &crl_path, forged, 2).await;
+        let url = format!("{}{crl_path}", server.uri());
+
+        let fetcher = trusting_iaca();
+        // Still returned, so that isomdl can report why it rejects it.
+        fetcher.fetch_crl(&url).await.expect("first fetch succeeds");
+        fetcher
+            .fetch_crl(&url)
+            .await
+            .expect("second fetch succeeds");
+    }
+
+    /// Once the endpoint serves the real CRL again, the very next check gets it.
+    #[tokio::test]
+    async fn a_corrected_crl_replaces_a_forged_one_on_the_next_fetch() {
+        let (iaca, key) = iaca();
+        let server = MockServer::start().await;
+        let crl_path = test_crl::unique_path();
+        let genuine = test_crl::build(&iaca, &key, &[], 3600);
+        // Mocks are tried in the order they were mounted: the forged CRL answers the first
+        // request only, the genuine one every request after it.
+        Mock::given(method("GET"))
+            .and(path(crl_path.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(forged_crl()))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        serve(
+            &server,
+            &crl_path,
+            ResponseTemplate::new(200).set_body_bytes(genuine.clone()),
+            1,
+        )
+        .await;
+        let url = format!("{}{crl_path}", server.uri());
+        let genuine = CertificateList::from_der(&genuine).unwrap();
+
+        let fetcher = trusting_iaca();
+        let first = fetcher.fetch_crl(&url).await.unwrap();
+        assert_ne!(
+            first, genuine,
+            "the endpoint starts out serving the forgery"
+        );
+        let second = fetcher.fetch_crl(&url).await.unwrap();
+        assert_eq!(second, genuine, "the forgery was not cached");
+        // `expect(1)` on the genuine mock: this one is a cache hit.
+        let third = fetcher.fetch_crl(&url).await.unwrap();
+        assert_eq!(third, genuine);
+    }
+
+    /// With no trusted signer nothing can be authenticated, so nothing is cached.
+    #[tokio::test]
+    async fn a_fetcher_with_no_trusted_signers_caches_nothing() {
+        let (iaca, key) = iaca();
+        let server = MockServer::start().await;
+        let crl_path = test_crl::unique_path();
+        let crl = test_crl::build(&iaca, &key, &[], 3600);
+        serve(
+            &server,
+            &crl_path,
+            ResponseTemplate::new(200).set_body_bytes(crl),
+            2,
+        )
+        .await;
+        let url = format!("{}{crl_path}", server.uri());
+
+        let fetcher = CrlFetcher::new(Arc::from([]));
+        fetcher.fetch_crl(&url).await.unwrap();
+        fetcher.fetch_crl(&url).await.unwrap();
     }
 }

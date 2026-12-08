@@ -113,8 +113,11 @@ pub enum MDLReaderSessionError {
     Generic { value: String },
 }
 
+/// The `isomdl` reader session, and the certificates trusted to sign CRLs for it: the trust
+/// anchors the session was established with. `isomdl` keeps its copy of them private, and the
+/// CRL fetcher needs them to tell an authentic CRL from one it must not cache.
 #[derive(uniffi::Object)]
-pub struct MDLSessionManager(reader::SessionManager);
+pub struct MDLSessionManager(reader::SessionManager, Arc<[x509_cert::Certificate]>);
 
 /// Connection details for connecting to an mdoc that is using BLE Central Client mode.
 #[derive(uniffi::Record, Clone, Copy)]
@@ -260,6 +263,7 @@ pub fn establish_session(
             value: "at least one document type must be requested".to_string(),
         })?;
 
+    let crl_signers = crl_signers(&registry);
     let (manager, request, ble_ident) =
         reader::SessionManager::establish_session(handover.0.clone(), items_requests, registry)
             .map_err(|e| MDLReaderSessionError::Generic {
@@ -267,7 +271,7 @@ pub fn establish_session(
             })?;
 
     Ok(MDLReaderSessionData {
-        state: Arc::new(MDLSessionManager(manager)),
+        state: Arc::new(MDLSessionManager(manager, crl_signers)),
         request,
         ble_ident: ble_ident.to_vec(),
     })
@@ -288,6 +292,15 @@ fn build_registry(
     )?;
 
     Ok(registry)
+}
+
+/// The certificates a CRL must be signed by to be cached: every trust anchor in `registry`.
+fn crl_signers(registry: &TrustAnchorRegistry) -> Arc<[x509_cert::Certificate]> {
+    registry
+        .anchors
+        .iter()
+        .map(|anchor| anchor.certificate.clone())
+        .collect()
 }
 
 #[derive(thiserror::Error, uniffi::Error, Debug, PartialEq)]
@@ -581,18 +594,20 @@ pub fn handle_response(
     response: Vec<u8>,
     certificate_profiles: Option<HashMap<String, MdocCertificateProfiles>>,
 ) -> Result<MDLReaderResponseData, MDLReaderResponseError> {
+    let crl_signers = state.1.clone();
     let mut state = state.0.clone();
     let profiles =
         profile::resolve(certificate_profiles).map_err(|e| MDLReaderResponseError::Generic {
             value: format!("unable to build certificate profiles: {e}"),
         })?;
-    // blocking to avoid turning all functions async as revocation checks are currently unused due
-    // to `()`
+    // Blocking, to avoid turning every caller async. The revocation check may fetch a CRL, so
+    // this can take as long as the fetch timeout for each CRL URL: call it off the UI thread.
+    let crl_fetcher = CrlFetcher::new(crl_signers.clone());
     let validated_response =
-        super::block_on(state.handle_response(&response, &profiles, &CrlFetcher::default()));
+        super::block_on(state.handle_response(&response, &profiles, &crl_fetcher));
     let derived = derive_response(&validated_response)?;
     Ok(MDLReaderResponseData {
-        state: Arc::new(MDLSessionManager(state)),
+        state: Arc::new(MDLSessionManager(state, crl_signers)),
         documents: derived.documents,
         failed_doc_types: derived.failed_doc_types,
         errors: derived.errors,
@@ -738,7 +753,7 @@ pub fn verify_device_response(
         &device_response,
         &session_transcript,
         &config,
-        &CrlFetcher::default(),
+        &CrlFetcher::new(crl_signers(&registry)),
         &ephemeral_reader_key,
     ));
 
