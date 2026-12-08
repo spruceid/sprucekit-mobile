@@ -172,7 +172,7 @@ impl RevocationFetcher for CrlFetcher {
             }
             // isomdl still rejects a CRL past `nextUpdate`, so a stale hit turns into a
             // revocation warning there instead of passing as a clean check.
-            Err(e) => Err(e),
+            Err(e) => Self::cached(url, true).ok_or(e),
         }
     }
 }
