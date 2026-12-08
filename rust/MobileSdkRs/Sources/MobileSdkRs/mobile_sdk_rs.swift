@@ -8885,7 +8885,8 @@ public protocol MdocProtocol: AnyObject, Sendable {
     func keyAlias()  -> KeyAlias
     
     /**
-     * The validity of this mdoc relative to the current time, derived from `validityInfo`.
+     * The validity of this mdoc relative to the current time, derived from `validityInfo` and the
+     * document signer certificate.
      */
     func validityStatus()  -> MdocValidityStatus
     
@@ -9083,7 +9084,8 @@ open func keyAlias() -> KeyAlias  {
 }
     
     /**
-     * The validity of this mdoc relative to the current time, derived from `validityInfo`.
+     * The validity of this mdoc relative to the current time, derived from `validityInfo` and the
+     * document signer certificate.
      */
 open func validityStatus() -> MdocValidityStatus  {
     return try!  FfiConverterTypeMdocValidityStatus_lift(try! rustCall() {
@@ -27796,21 +27798,24 @@ public func FfiConverterTypeMdocInitError_lower(_ value: MdocInitError) -> RustB
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
  * The validity of an mdoc relative to the current time, derived from the MSO
- * `validityInfo` (`validFrom`/`validUntil`).
+ * `validityInfo` (`validFrom`/`validUntil`) and the validity period of the document signer
+ * certificate.
  */
 
 public enum MdocValidityStatus: Equatable, Hashable {
     
     /**
-     * The current time is within `[validFrom, validUntil]`.
+     * The current time is within `[validFrom, validUntil]` and the document signer certificate's
+     * validity period.
      */
     case valid
     /**
-     * `validUntil` is in the past.
+     * `validUntil` or the document signer certificate's `notAfter` is in the past, or the
+     * document signer certificate can't be read.
      */
     case expired
     /**
-     * `validFrom` is in the future.
+     * `validFrom` or the document signer certificate's `notBefore` is in the future.
      */
     case notYetValid
 
@@ -37847,7 +37852,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_mdoc_key_alias() != 29208) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_mdoc_validity_status() != 13785) {
+    if (uniffi_mobile_sdk_rs_checksum_method_mdoc_validity_status() != 25888) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_opticalbarcodecred_id() != 57284) {
