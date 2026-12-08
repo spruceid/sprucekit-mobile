@@ -8480,6 +8480,11 @@ public func FfiConverterTypeLogWriter_lower(_ value: LogWriter) -> UInt64 {
 
 
 
+/**
+ * The `isomdl` reader session, and the certificates trusted to sign CRLs for it: the trust
+ * anchors the session was established with. `isomdl` keeps its copy of them private, and the
+ * CRL fetcher needs them to tell an authentic CRL from one it must not cache.
+ */
 public protocol MdlSessionManagerProtocol: AnyObject, Sendable {
     
     func bleCentralClientDetails()  -> [CentralClientDetails]
@@ -8489,6 +8494,11 @@ public protocol MdlSessionManagerProtocol: AnyObject, Sendable {
     func preferredBleMode()  -> BleMode?
     
 }
+/**
+ * The `isomdl` reader session, and the certificates trusted to sign CRLs for it: the trust
+ * anchors the session was established with. `isomdl` keeps its copy of them private, and the
+ * CRL fetcher needs them to tell an authentic CRL from one it must not cache.
+ */
 open class MdlSessionManager: MdlSessionManagerProtocol, @unchecked Sendable {
     fileprivate let handle: UInt64
 
