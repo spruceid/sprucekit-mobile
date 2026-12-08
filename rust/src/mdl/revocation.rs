@@ -113,6 +113,15 @@ pub(crate) mod test_crl {
     const ECDSA_WITH_SHA_256: ObjectIdentifier =
         ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2");
 
+    /// A URL path that no other test uses.
+    ///
+    /// The CRL cache is process-wide and keyed by URL, and wiremock reuses its mock servers (and
+    /// so their ports) across tests. With a shared path, one test would be served another test's
+    /// cached CRL and never reach its own mock.
+    pub(crate) fn unique_path() -> String {
+        format!("/{}.crl", uuid::Uuid::new_v4())
+    }
+
     /// A DER CRL issued by `iaca`, signed by `key`, revoking `revoked`.
     /// `next_update` is relative to now; pass a negative offset for an expired CRL.
     pub(crate) fn build(
@@ -198,9 +207,14 @@ mod tests {
         crate::mdl::util::test_iaca().expect("bundled test IACA loads")
     }
 
-    async fn serve(server: &MockServer, response: ResponseTemplate, expected_requests: u64) {
+    async fn serve(
+        server: &MockServer,
+        crl_path: &str,
+        response: ResponseTemplate,
+        expected_requests: u64,
+    ) {
         Mock::given(method("GET"))
-            .and(path("/test.crl"))
+            .and(path(crl_path))
             .respond_with(response)
             .expect(expected_requests)
             .mount(server)
@@ -211,10 +225,17 @@ mod tests {
     async fn a_fresh_crl_is_fetched_once_and_then_served_from_the_cache() {
         let (iaca, key) = iaca();
         let server = MockServer::start().await;
+        let crl_path = test_crl::unique_path();
         let crl = test_crl::build(&iaca, &key, &[], 3600);
         // `expect(1)` fails the test when the server is dropped if a second request arrived.
-        serve(&server, ResponseTemplate::new(200).set_body_bytes(crl), 1).await;
-        let url = format!("{}/test.crl", server.uri());
+        serve(
+            &server,
+            &crl_path,
+            ResponseTemplate::new(200).set_body_bytes(crl),
+            1,
+        )
+        .await;
+        let url = format!("{}{crl_path}", server.uri());
 
         let fetcher = CrlFetcher::default();
         fetcher.fetch_crl(&url).await.expect("first fetch succeeds");
@@ -228,9 +249,16 @@ mod tests {
     async fn an_expired_crl_is_fetched_again() {
         let (iaca, key) = iaca();
         let server = MockServer::start().await;
+        let crl_path = test_crl::unique_path();
         let crl = test_crl::build(&iaca, &key, &[], -60);
-        serve(&server, ResponseTemplate::new(200).set_body_bytes(crl), 2).await;
-        let url = format!("{}/test.crl", server.uri());
+        serve(
+            &server,
+            &crl_path,
+            ResponseTemplate::new(200).set_body_bytes(crl),
+            2,
+        )
+        .await;
+        let url = format!("{}{crl_path}", server.uri());
 
         let fetcher = CrlFetcher::default();
         fetcher.fetch_crl(&url).await.unwrap();
@@ -240,8 +268,9 @@ mod tests {
     #[tokio::test]
     async fn a_server_error_is_a_fetch_error_naming_the_url() {
         let server = MockServer::start().await;
-        serve(&server, ResponseTemplate::new(500), 1).await;
-        let url = format!("{}/test.crl", server.uri());
+        let crl_path = test_crl::unique_path();
+        serve(&server, &crl_path, ResponseTemplate::new(500), 1).await;
+        let url = format!("{}{crl_path}", server.uri());
 
         let error = CrlFetcher::default().fetch_crl(&url).await.unwrap_err();
         assert!(matches!(error, CrlError::Fetch { url: failed, .. } if failed == url));
@@ -250,13 +279,15 @@ mod tests {
     #[tokio::test]
     async fn a_body_that_is_not_a_crl_is_a_parse_error() {
         let server = MockServer::start().await;
+        let crl_path = test_crl::unique_path();
         serve(
             &server,
+            &crl_path,
             ResponseTemplate::new(200).set_body_string("<html>"),
             1,
         )
         .await;
-        let url = format!("{}/test.crl", server.uri());
+        let url = format!("{}{crl_path}", server.uri());
 
         let error = CrlFetcher::default().fetch_crl(&url).await.unwrap_err();
         assert!(matches!(error, CrlError::Parse(_)));
@@ -265,9 +296,10 @@ mod tests {
     #[tokio::test]
     async fn a_slow_server_times_out() {
         let server = MockServer::start().await;
+        let crl_path = test_crl::unique_path();
         let slow = ResponseTemplate::new(200).set_delay(Duration::from_secs(2));
-        serve(&server, slow, 1).await;
-        let url = format!("{}/test.crl", server.uri());
+        serve(&server, &crl_path, slow, 1).await;
+        let url = format!("{}{crl_path}", server.uri());
 
         let fetcher = CrlFetcher {
             timeout: Duration::from_millis(100),
