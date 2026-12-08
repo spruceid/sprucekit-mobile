@@ -18803,6 +18803,10 @@ public struct MdlDeviceResponseVerification: Equatable, Hashable {
      */
     public var failedDocTypes: [String]
     /**
+     * Recovation Warnings.
+     */
+    public var warnings: [String]
+    /**
      * Errors that occurred during response processing.
      */
     public var errors: String?
@@ -18818,10 +18822,14 @@ public struct MdlDeviceResponseVerification: Equatable, Hashable {
          * labels; see [`MDLReaderResponseData::failed_doc_types`].
          */failedDocTypes: [String], 
         /**
+         * Recovation Warnings.
+         */warnings: [String], 
+        /**
          * Errors that occurred during response processing.
          */errors: String?) {
         self.documents = documents
         self.failedDocTypes = failedDocTypes
+        self.warnings = warnings
         self.errors = errors
     }
 
@@ -18843,6 +18851,7 @@ public struct FfiConverterTypeMDLDeviceResponseVerification: FfiConverterRustBuf
             try MdlDeviceResponseVerification(
                 documents: FfiConverterSequenceTypeVerifiedDocument.read(from: &buf), 
                 failedDocTypes: FfiConverterSequenceString.read(from: &buf), 
+                warnings: FfiConverterSequenceString.read(from: &buf), 
                 errors: FfiConverterOptionString.read(from: &buf)
         )
     }
@@ -18850,6 +18859,7 @@ public struct FfiConverterTypeMDLDeviceResponseVerification: FfiConverterRustBuf
     public static func write(_ value: MdlDeviceResponseVerification, into buf: inout [UInt8]) {
         FfiConverterSequenceTypeVerifiedDocument.write(value.documents, into: &buf)
         FfiConverterSequenceString.write(value.failedDocTypes, into: &buf)
+        FfiConverterSequenceString.write(value.warnings, into: &buf)
         FfiConverterOptionString.write(value.errors, into: &buf)
     }
 }
@@ -18883,6 +18893,7 @@ public struct MdlReaderResponseData {
      * reasons are in [`errors`](Self::errors). Never decide anything on these.
      */
     public var failedDocTypes: [String]
+    public var warnings: [String]
     /**
      * Errors that occurred during response processing.
      */
@@ -18899,13 +18910,14 @@ public struct MdlReaderResponseData {
          *
          * Unauthenticated labels, carried only so the UI can name what it could not verify; the
          * reasons are in [`errors`](Self::errors). Never decide anything on these.
-         */failedDocTypes: [String], 
+         */failedDocTypes: [String], warnings: [String], 
         /**
          * Errors that occurred during response processing.
          */errors: String?) {
         self.state = state
         self.documents = documents
         self.failedDocTypes = failedDocTypes
+        self.warnings = warnings
         self.errors = errors
     }
 
@@ -18928,6 +18940,7 @@ public struct FfiConverterTypeMDLReaderResponseData: FfiConverterRustBuffer {
                 state: FfiConverterTypeMDLSessionManager.read(from: &buf), 
                 documents: FfiConverterSequenceTypeVerifiedDocument.read(from: &buf), 
                 failedDocTypes: FfiConverterSequenceString.read(from: &buf), 
+                warnings: FfiConverterSequenceString.read(from: &buf), 
                 errors: FfiConverterOptionString.read(from: &buf)
         )
     }
@@ -18936,6 +18949,7 @@ public struct FfiConverterTypeMDLReaderResponseData: FfiConverterRustBuffer {
         FfiConverterTypeMDLSessionManager.write(value.state, into: &buf)
         FfiConverterSequenceTypeVerifiedDocument.write(value.documents, into: &buf)
         FfiConverterSequenceString.write(value.failedDocTypes, into: &buf)
+        FfiConverterSequenceString.write(value.warnings, into: &buf)
         FfiConverterOptionString.write(value.errors, into: &buf)
     }
 }
