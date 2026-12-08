@@ -20,6 +20,8 @@ class MdlReaderAdapter: NSObject, MdlReader {
 
     private var nfcObservable: NfcReaderObservable?
     private var reader: MdocProximityReader?
+    /// The delegate of the current reader session. Identifies which session a state came from.
+    private var readerDelegate: ReaderDelegate?
     private var cancellables = Set<AnyCancellable>()
     private var flutterCallback: MdlReaderCallback?
     private var currentState: MdlReaderStateUpdate =
@@ -152,6 +154,7 @@ class MdlReaderAdapter: NSObject, MdlReader {
     ) throws {
         updateState(MdlReaderStateUpdate(state: .bleConnecting))
         let delegate = ReaderDelegate(adapter: self)
+        self.readerDelegate = delegate
         self.reader = MdocProximityReader(
             fromHandover: handover,
             delegate: delegate,
@@ -271,7 +274,11 @@ class MdlReaderAdapter: NSObject, MdlReader {
         }
     }
 
-    fileprivate func onReaderState(_ state: MdocProximityReader.State) {
+    /// Runs on the main thread, like `cancel()` and every method that starts a session.
+    fileprivate func onReaderState(_ state: MdocProximityReader.State, from delegate: ReaderDelegate) {
+        // The delegate hops to main asynchronously, so a state the reader reported just before
+        // `cancel()` or a new session can arrive after it. It belongs to the old session.
+        guard delegate === readerDelegate else { return }
         switch state {
         case .initializing, .connecting:
             updateState(MdlReaderStateUpdate(state: .bleConnecting))
@@ -314,6 +321,7 @@ class MdlReaderAdapter: NSObject, MdlReader {
         nfcObservable = nil
         reader?.disconnect()
         reader = nil
+        readerDelegate = nil
         cancellables.removeAll()
     }
 
@@ -364,7 +372,8 @@ private final class ReaderDelegate: MdocProximityReader.Delegate {
 
     func connectionState(changedTo state: MdocProximityReader.State) {
         DispatchQueue.main.async { [weak self] in
-            self?.adapter?.onReaderState(state)
+            guard let self else { return }
+            self.adapter?.onReaderState(state, from: self)
         }
     }
 }

@@ -134,7 +134,11 @@ impl CrlFetcher {
             url: url.to_string(),
             source,
         };
-        let response = tokio::time::timeout(self.timeout, HttpClient::shared().get(url))
+        let request = http::Request::get(url)
+            .header(http::header::CACHE_CONTROL, "no-cache, no-store")
+            .body(Vec::new())
+            .map_err(|e| fetch_error(Box::new(e)))?;
+        let response = tokio::time::timeout(self.timeout, HttpClient::shared().send(request))
             .await
             .map_err(|_| fetch_error("timed out".into()))?
             .map_err(|e| fetch_error(Box::new(e)))?;
@@ -157,7 +161,7 @@ impl CrlFetcher {
 #[async_trait]
 impl RevocationFetcher for CrlFetcher {
     async fn fetch_crl(&self, url: &str) -> Result<CertificateList, CrlError> {
-        if let Some(crl) = Self::cached(url, false) {
+        if let Some(crl) = Self::cached(url, false).filter(|crl| self.is_authentic(crl)) {
             return Ok(crl);
         }
         match Self::fetch(&self, url).await {
