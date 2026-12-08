@@ -14,15 +14,87 @@ use x509_cert::{crl::CertificateList, der::Decode, Certificate};
 use crate::http_client::HttpClient;
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long an expired CRL is kept when a refetch fails.
+/// How long after it was fetched an expired CRL may still be returned when a refetch fails.
 const MAX_STALE_AGE: Duration = Duration::from_secs(3600);
+
+/// The most CRLs the cache holds. A reader normally sees a handful of issuers, each with one
+/// CRL; the bound is for a long-running reader that meets many distinct or rotating
+/// distribution-point URLs, which would otherwise keep every CRL for the life of the process.
+const MAX_CACHED_CRLS: usize = 64;
 
 struct Cached {
     crl: CertificateList,
     fetched_at: Instant,
+    last_used: Instant,
 }
 
-static CACHE: LazyLock<Mutex<HashMap<String, Cached>>> = LazyLock::new(Default::default);
+impl Cached {
+    /// Before `nextUpdate`: served without a fetch.
+    fn is_fresh(&self) -> bool {
+        self.crl
+            .tbs_cert_list
+            .next_update
+            .is_some_and(|next| SystemTime::now() < next.to_system_time())
+    }
+
+    /// Fresh, or recent enough to stand in when a refetch fails. An entry that is neither will
+    /// never be returned again.
+    fn is_usable(&self) -> bool {
+        self.is_fresh() || self.fetched_at.elapsed() < MAX_STALE_AGE
+    }
+}
+
+/// CRLs by distribution-point URL, bounded two ways: entries that can no longer be returned are
+/// dropped on every access, whichever URL the access is for, and at most [`MAX_CACHED_CRLS`]
+/// entries are kept, the least recently used going first.
+#[derive(Default)]
+struct CrlCache {
+    entries: HashMap<String, Cached>,
+}
+
+impl CrlCache {
+    fn get(&mut self, url: &str, allow_stale: bool) -> Option<CertificateList> {
+        self.remove_unusable();
+        let entry = self.entries.get_mut(url)?;
+        if !(allow_stale || entry.is_fresh()) {
+            return None;
+        }
+        entry.last_used = Instant::now();
+        Some(entry.crl.clone())
+    }
+
+    fn insert(&mut self, url: &str, crl: CertificateList) {
+        self.remove_unusable();
+        if !self.entries.contains_key(url) {
+            while self.entries.len() >= MAX_CACHED_CRLS {
+                let Some(least_recently_used) = self
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.last_used)
+                    .map(|(url, _)| url.clone())
+                else {
+                    break;
+                };
+                self.entries.remove(&least_recently_used);
+            }
+        }
+        let now = Instant::now();
+        self.entries.insert(
+            url.to_string(),
+            Cached {
+                crl,
+                fetched_at: now,
+                last_used: now,
+            },
+        );
+    }
+
+    fn remove_unusable(&mut self) {
+        self.entries.retain(|_, entry| entry.is_usable());
+    }
+}
+
+static CACHE: LazyLock<Mutex<CrlCache>> = LazyLock::new(Default::default);
 
 /// Fetches CRLs for `isomdl`, with a process-wide cache keyed by URL.
 ///
@@ -75,15 +147,10 @@ impl CrlFetcher {
     }
 
     fn cached(url: &str, allow_stale: bool) -> Option<CertificateList> {
-        let cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = cache.get(url)?;
-        let fresh = entry
-            .crl
-            .tbs_cert_list
-            .next_update
-            .is_some_and(|next| SystemTime::now() < next.to_system_time());
-        (fresh || (allow_stale && entry.fetched_at.elapsed() < MAX_STALE_AGE))
-            .then(|| entry.crl.clone())
+        CACHE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(url, allow_stale)
     }
 }
 
@@ -96,13 +163,10 @@ impl RevocationFetcher for CrlFetcher {
         match Self::fetch(&self, url).await {
             Ok(crl) => {
                 if self.is_authentic(&crl) {
-                    CACHE.lock().unwrap_or_else(PoisonError::into_inner).insert(
-                        url.to_string(),
-                        Cached {
-                            crl: crl.clone(),
-                            fetched_at: Instant::now(),
-                        },
-                    );
+                    CACHE
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(url, crl.clone());
                 }
                 Ok(crl)
             }
@@ -423,5 +487,97 @@ mod tests {
         let fetcher = CrlFetcher::new(Arc::from([]));
         fetcher.fetch_crl(&url).await.unwrap();
         fetcher.fetch_crl(&url).await.unwrap();
+    }
+
+    fn crl(next_update_in: i64) -> CertificateList {
+        let (iaca, key) = iaca();
+        CertificateList::from_der(&test_crl::build(&iaca, &key, &[], next_update_in)).unwrap()
+    }
+
+    /// Makes the entry for `url` look as if it was fetched `age` ago.
+    fn backdate(cache: &mut CrlCache, url: &str, age: Duration) {
+        let fetched_at = Instant::now()
+            .checked_sub(age)
+            .expect("the monotonic clock goes back far enough");
+        cache.entries.get_mut(url).unwrap().fetched_at = fetched_at;
+    }
+
+    #[test]
+    fn the_cache_holds_at_most_its_capacity_and_drops_the_least_recently_used() {
+        let mut cache = CrlCache::default();
+        let crl = crl(3600);
+        for i in 0..MAX_CACHED_CRLS {
+            cache.insert(&format!("https://issuer.example/{i}.crl"), crl.clone());
+            // `Instant` is not guaranteed to advance between two calls.
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // Using the oldest entry makes the second-oldest the one to go.
+        assert!(cache.get("https://issuer.example/0.crl", false).is_some());
+
+        cache.insert("https://issuer.example/new.crl", crl);
+
+        assert_eq!(cache.entries.len(), MAX_CACHED_CRLS);
+        assert!(cache.entries.contains_key("https://issuer.example/0.crl"));
+        assert!(!cache.entries.contains_key("https://issuer.example/1.crl"));
+        assert!(cache.entries.contains_key("https://issuer.example/new.crl"));
+    }
+
+    #[test]
+    fn replacing_an_entry_at_capacity_evicts_nothing() {
+        let mut cache = CrlCache::default();
+        let crl = crl(3600);
+        for i in 0..MAX_CACHED_CRLS {
+            cache.insert(&format!("https://issuer.example/{i}.crl"), crl.clone());
+        }
+
+        cache.insert("https://issuer.example/0.crl", crl);
+
+        assert_eq!(cache.entries.len(), MAX_CACHED_CRLS);
+    }
+
+    /// An entry past `nextUpdate` and past the stale window can never be returned again. It must
+    /// go even if its own URL is never asked for again, so any access sweeps the whole cache.
+    #[test]
+    fn an_unusable_entry_is_removed_by_an_access_to_another_url() {
+        let mut cache = CrlCache::default();
+        cache.insert("https://issuer.example/abandoned.crl", crl(-60));
+        cache.insert("https://issuer.example/expired-recently.crl", crl(-60));
+        cache.insert("https://issuer.example/fresh-but-old.crl", crl(3600));
+        let too_old = MAX_STALE_AGE + Duration::from_secs(1);
+        backdate(&mut cache, "https://issuer.example/abandoned.crl", too_old);
+        backdate(
+            &mut cache,
+            "https://issuer.example/fresh-but-old.crl",
+            too_old,
+        );
+
+        assert!(cache
+            .get("https://issuer.example/other.crl", false)
+            .is_none());
+
+        assert!(!cache
+            .entries
+            .contains_key("https://issuer.example/abandoned.crl"));
+        // Still within the stale window: kept for when a refetch fails.
+        assert!(cache
+            .entries
+            .contains_key("https://issuer.example/expired-recently.crl"));
+        // Before `nextUpdate`, however long ago it was fetched: still served.
+        assert!(cache
+            .entries
+            .contains_key("https://issuer.example/fresh-but-old.crl"));
+    }
+
+    #[test]
+    fn an_expired_entry_is_returned_only_when_stale_is_allowed() {
+        let mut cache = CrlCache::default();
+        cache.insert("https://issuer.example/expired.crl", crl(-60));
+
+        assert!(cache
+            .get("https://issuer.example/expired.crl", false)
+            .is_none());
+        assert!(cache
+            .get("https://issuer.example/expired.crl", true)
+            .is_some());
     }
 }
