@@ -12,14 +12,14 @@ use crate::http_client::HttpClient;
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long an expired CRL is kept when a refetch fails.
-const MAX_STALE_AGE: Duration = Duration::from_secs(3600); 
+const MAX_STALE_AGE: Duration = Duration::from_secs(3600);
 
 struct Cached {
     crl: CertificateList,
     fetched_at: Instant,
 }
 
-static CACHE: LazyLock<Mutex<HashMap<String, Cached>>> = LazyLock::new(|| Default::default());
+static CACHE: LazyLock<Mutex<HashMap<String, Cached>>> = LazyLock::new(Default::default);
 
 pub(crate) struct CrlFetcher {
     pub(crate) timeout: Duration,
@@ -33,7 +33,7 @@ impl Default for CrlFetcher {
     }
 }
 
-impl CrlFetcher{
+impl CrlFetcher {
     async fn fetch(&self, url: &str) -> Result<CertificateList, CrlError> {
         let fetch_error = |source: Box<dyn std::error::Error + Send + Sync>| CrlError::Fetch {
             url: url.to_string(),
@@ -44,7 +44,9 @@ impl CrlFetcher{
             .map_err(|_| fetch_error("timed out".into()))?
             .map_err(|e| fetch_error(Box::new(e)))?;
         if response.status() != http::StatusCode::OK {
-            return Err(fetch_error(format!("HTTP status {}", response.status()).into()));
+            return Err(fetch_error(
+                format!("HTTP status {}", response.status()).into(),
+            ));
         }
         CertificateList::from_der(response.body()).map_err(CrlError::Parse)
     }
@@ -52,11 +54,15 @@ impl CrlFetcher{
     fn cached(url: &str, allow_stale: bool) -> Option<CertificateList> {
         let cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = cache.get(url)?;
-        let fresh = entry.crl.tbs_cert_list.next_update.is_some_and(|next| SystemTime::now() < next.to_system_time());
-        (fresh || (allow_stale && entry.fetched_at.elapsed() < MAX_STALE_AGE)).then(|| entry.crl.clone())
+        let fresh = entry
+            .crl
+            .tbs_cert_list
+            .next_update
+            .is_some_and(|next| SystemTime::now() < next.to_system_time());
+        (fresh || (allow_stale && entry.fetched_at.elapsed() < MAX_STALE_AGE))
+            .then(|| entry.crl.clone())
     }
 }
-
 
 #[async_trait]
 impl RevocationFetcher for CrlFetcher {
@@ -68,7 +74,10 @@ impl RevocationFetcher for CrlFetcher {
             Ok(crl) => {
                 CACHE.lock().unwrap_or_else(PoisonError::into_inner).insert(
                     url.to_string(),
-                    Cached { crl: crl.clone(), fetched_at: Instant::now() },
+                    Cached {
+                        crl: crl.clone(),
+                        fetched_at: Instant::now(),
+                    },
                 );
                 Ok(crl)
             }
@@ -78,7 +87,6 @@ impl RevocationFetcher for CrlFetcher {
         }
     }
 }
-
 
 #[cfg(test)]
 pub(crate) mod test_crl {
@@ -177,7 +185,6 @@ pub(crate) mod test_crl {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use wiremock::{
@@ -211,7 +218,10 @@ mod tests {
 
         let fetcher = CrlFetcher::default();
         fetcher.fetch_crl(&url).await.expect("first fetch succeeds");
-        fetcher.fetch_crl(&url).await.expect("second fetch is a cache hit");
+        fetcher
+            .fetch_crl(&url)
+            .await
+            .expect("second fetch is a cache hit");
     }
 
     #[tokio::test]
@@ -240,7 +250,12 @@ mod tests {
     #[tokio::test]
     async fn a_body_that_is_not_a_crl_is_a_parse_error() {
         let server = MockServer::start().await;
-        serve(&server, ResponseTemplate::new(200).set_body_string("<html>"), 1).await;
+        serve(
+            &server,
+            ResponseTemplate::new(200).set_body_string("<html>"),
+            1,
+        )
+        .await;
         let url = format!("{}/test.crl", server.uri());
 
         let error = CrlFetcher::default().fetch_crl(&url).await.unwrap_err();

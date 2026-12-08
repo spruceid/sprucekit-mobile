@@ -2,8 +2,8 @@ pub mod holder;
 pub mod mcd;
 pub mod profile;
 pub mod reader;
-pub mod util;
 pub mod revocation;
+pub mod util;
 
 use std::sync::LazyLock;
 
