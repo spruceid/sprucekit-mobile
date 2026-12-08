@@ -172,14 +172,17 @@ impl RevocationFetcher for CrlFetcher {
             }
             // isomdl still rejects a CRL past `nextUpdate`, so a stale hit turns into a
             // revocation warning there instead of passing as a clean check.
-            Err(e) => Self::cached(url, true).ok_or(e),
+            Err(e) => Err(e),
         }
     }
 }
 
 #[cfg(test)]
 pub(crate) mod test_crl {
-    use std::time::{Duration, SystemTime};
+    use std::{
+        sync::PoisonError,
+        time::{Duration, Instant, SystemTime},
+    };
 
     use p256::ecdsa::{signature::Signer, Signature, SigningKey};
     use x509_cert::{
@@ -209,6 +212,23 @@ pub(crate) mod test_crl {
     /// cached CRL and never reach its own mock.
     pub(crate) fn unique_path() -> String {
         format!("/{}.crl", uuid::Uuid::new_v4())
+    }
+
+    /// Puts the DER CRL `crl` in the cache for `url`, as if it had been fetched `age` ago.
+    ///
+    /// With an expired CRL this is the state of a reader whose cached CRL has passed its
+    /// `nextUpdate` since it was fetched. The fetcher cannot be driven there: it caches a CRL
+    /// only while that CRL is valid, and a test cannot wait for one to expire.
+    pub(crate) fn seed_cache(url: &str, crl: &[u8], age: Duration) {
+        let crl = CertificateList::from_der(crl).expect("a DER CRL");
+        let fetched_at = Instant::now()
+            .checked_sub(age)
+            .expect("the monotonic clock goes back far enough");
+        let mut cache = super::CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.insert(url, crl);
+        if let Some(entry) = cache.entries.get_mut(url) {
+            entry.fetched_at = fetched_at;
+        }
     }
 
     /// A DER CRL issued by `iaca`, signed by `key`, revoking `revoked`.
@@ -579,5 +599,64 @@ mod tests {
         assert!(cache
             .get("https://issuer.example/expired.crl", true)
             .is_some());
+    }
+
+    /// The stale-on-error policy, first half: when the refresh of an expired CRL fails, the
+    /// expired CRL is handed to isomdl in place of the fetch error, for up to an hour after it
+    /// was fetched.
+    #[tokio::test]
+    async fn a_failed_refresh_within_the_stale_window_returns_the_expired_crl() {
+        let (iaca, key) = iaca();
+        let server = MockServer::start().await;
+        let crl_path = test_crl::unique_path();
+        // One request: the expired entry is not served without trying to refresh it first.
+        serve(&server, &crl_path, ResponseTemplate::new(500), 1).await;
+        let url = format!("{}{crl_path}", server.uri());
+        let expired = test_crl::build(&iaca, &key, &[], -60);
+        test_crl::seed_cache(&url, &expired, MAX_STALE_AGE / 2);
+
+        let crl = trusting_iaca()
+            .fetch_crl(&url)
+            .await
+            .expect("the stale CRL stands in for the failed fetch");
+
+        assert_eq!(crl, CertificateList::from_der(&expired).unwrap());
+    }
+
+    /// Second half: past the window the expired CRL is gone and the fetch error is reported.
+    #[tokio::test]
+    async fn a_failed_refresh_past_the_stale_window_is_a_fetch_error() {
+        let (iaca, key) = iaca();
+        let server = MockServer::start().await;
+        let crl_path = test_crl::unique_path();
+        serve(&server, &crl_path, ResponseTemplate::new(500), 1).await;
+        let url = format!("{}{crl_path}", server.uri());
+        let expired = test_crl::build(&iaca, &key, &[], -60);
+        test_crl::seed_cache(&url, &expired, MAX_STALE_AGE + Duration::from_secs(1));
+
+        let error = trusting_iaca().fetch_crl(&url).await.unwrap_err();
+
+        assert!(matches!(error, CrlError::Fetch { url: failed, .. } if failed == url));
+    }
+
+    /// A timeout is a failed refresh like any other.
+    #[tokio::test]
+    async fn a_refresh_that_times_out_within_the_stale_window_returns_the_expired_crl() {
+        let (iaca, key) = iaca();
+        let server = MockServer::start().await;
+        let crl_path = test_crl::unique_path();
+        let slow = ResponseTemplate::new(200).set_delay(Duration::from_secs(2));
+        serve(&server, &crl_path, slow, 1).await;
+        let url = format!("{}{crl_path}", server.uri());
+        let expired = test_crl::build(&iaca, &key, &[], -60);
+        test_crl::seed_cache(&url, &expired, MAX_STALE_AGE / 2);
+
+        let fetcher = CrlFetcher {
+            timeout: Duration::from_millis(100),
+            ..trusting_iaca()
+        };
+        let crl = fetcher.fetch_crl(&url).await.unwrap();
+
+        assert_eq!(crl, CertificateList::from_der(&expired).unwrap());
     }
 }

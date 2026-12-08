@@ -1002,4 +1002,49 @@ mod tests {
         assert_eq!(res.errors, None);
         assert!(res.warnings.iter().any(|w| w.contains("revocation status")));
     }
+
+    /// The condition the stale-cache policy rests on. When a refresh fails, the fetcher hands
+    /// isomdl a CRL that is past its `nextUpdate` (see `mdl::revocation`). That CRL says the
+    /// document signer is not revoked, and it no longer has the authority to say so: the
+    /// verification must carry a warning, never pass as a clean revocation check.
+    #[test_log::test(tokio::test(flavor = "multi_thread"))]
+    async fn an_expired_cached_crl_verifies_the_document_with_a_warning() {
+        let (iaca, iaca_key) = iaca();
+        let server = MockServer::start().await;
+        let crl_path = test_crl::unique_path();
+        let url = format!("{}{crl_path}", server.uri());
+        // The refresh fails, so the fetcher falls back to the cached CRL.
+        Mock::given(method("GET"))
+            .and(path(crl_path.as_str()))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let key_alias = KeyAlias(Uuid::new_v4().to_string());
+        let key_manager = Arc::new(RustTestKeyManager::default());
+        key_manager
+            .generate_p256_signing_key(key_alias.clone())
+            .await
+            .unwrap();
+        let (mdl, _) =
+            generate_test_mdl_with_crl_url(key_manager.clone(), key_alias.clone(), &url).unwrap();
+
+        // Genuine, revokes nothing, expired a minute ago, fetched half an hour ago.
+        let expired = test_crl::build(&iaca, &iaca_key, &[], -60);
+        test_crl::seed_cache(&url, &expired, std::time::Duration::from_secs(30 * 60));
+
+        let res = present_to_reader(mdl, key_manager, key_alias).await;
+
+        assert_eq!(res.documents.len(), 1);
+        assert_eq!(res.errors, None);
+        // The reason is the expiry, not the failed fetch: the stale CRL did reach isomdl, and
+        // isomdl refused to rely on it.
+        let warning = res
+            .warnings
+            .iter()
+            .find(|w| w.contains("revocation status"))
+            .expect("an expired CRL must not pass as a clean revocation check");
+        assert!(warning.contains("CRL has expired"), "{warning}");
+    }
 }
