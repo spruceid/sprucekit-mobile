@@ -266,6 +266,7 @@ fun VerifyMDocView(
 
     var documents by remember { mutableStateOf<List<VerifiedDocument>>(emptyList()) }
     var failedDocTypes by remember { mutableStateOf<List<String>>(emptyList()) }
+    var warnings by remember { mutableStateOf<List<String>>(emptyList()) }
     var responseProcessingErrors by remember { mutableStateOf<String?>(null) }
 
     var isBluetoothEnabled by remember {
@@ -320,6 +321,7 @@ fun VerifyMDocView(
                 if (response != null) {
                     documents = response.documents
                     failedDocTypes = response.failedDocTypes
+                    warnings = response.warnings
                     responseProcessingErrors = response.errors
                 }
                 scanProcessState = State.DONE
@@ -457,6 +459,7 @@ fun VerifyMDocView(
         State.DONE -> VerifierMDocResultView(
             documents = documents,
             failedDocTypes = failedDocTypes,
+            warnings = warnings,
             responseProcessingErrors = responseProcessingErrors,
             onClose = ::back,
             logVerification = { title, issuer, status ->

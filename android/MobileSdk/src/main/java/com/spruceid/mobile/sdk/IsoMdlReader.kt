@@ -132,11 +132,14 @@ class IsoMdlReader(
                 com.spruceid.mobile.sdk.rs.handleResponse(session, response, certificateProfiles)
             // Diagnostic: surface what handleResponse produced so a capture can
             // tell "empty/failed parse" from "parsed but unverified". `errors`
-            // is the JSON-encoded per-category error map from isomdl.
+            // is the JSON-encoded per-category error map from isomdl. `warnings`
+            // lists checks that could not be completed (for example an
+            // unreachable CRL) on documents that otherwise verified.
             Log.d(
                 "IsoMdlReader",
                 "handleResponse: verified=${data.documents.map { it.docType }}, " +
                     "failed=${data.failedDocTypes}, " +
+                    "warnings=${data.warnings}, " +
                     "errors=${data.errors}"
             )
             return data

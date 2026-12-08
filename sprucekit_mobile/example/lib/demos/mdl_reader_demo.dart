@@ -461,6 +461,16 @@ class _ResponseView extends StatelessWidget {
               style: const TextStyle(color: Colors.grey),
             ),
           ),
+        // The documents below still verified; a warning means a check such as
+        // revocation could not be completed.
+        for (final warning in response.warnings)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            child: Text(
+              'warning: $warning',
+              style: const TextStyle(color: Colors.orange),
+            ),
+          ),
         const SizedBox(height: 12),
         // One block per verified document, never merged: two documents may
         // share a namespace, and merging would let one overwrite the other.

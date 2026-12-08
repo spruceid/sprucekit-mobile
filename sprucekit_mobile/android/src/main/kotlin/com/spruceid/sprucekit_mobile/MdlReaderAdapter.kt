@@ -398,6 +398,7 @@ internal class MdlReaderAdapter(
         return MdlReadResponse(
             verifiedResponseJson = verifiedJson,
             failedDocTypes = failedDocTypes,
+            warnings = warnings,
             errors = errors,
         )
     }

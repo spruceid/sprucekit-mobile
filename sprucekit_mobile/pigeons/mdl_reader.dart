@@ -104,6 +104,16 @@ class MdlReadResponse {
   /// not verify; the reasons are in [errors]. Never decide anything on these.
   List<String> failedDocTypes;
 
+  /// Checks that could not be completed on documents that otherwise verified,
+  /// for example a certificate revocation list that could not be fetched.
+  ///
+  /// A warning does not fail a document: the affected document is still in
+  /// [verifiedResponseJson]. Per-document warnings are prefixed with the
+  /// document's doctype. Empty when every check ran. An empty list is the
+  /// only way to tell "checked and clean" from "could not check", so show
+  /// these to the user or apply your own policy to them.
+  List<String> warnings;
+
   /// JSON-encoded diagnostics, or null when nothing went wrong. Shaped as:
   /// ```
   /// {
@@ -127,6 +137,7 @@ class MdlReadResponse {
   MdlReadResponse({
     required this.verifiedResponseJson,
     required this.failedDocTypes,
+    required this.warnings,
     this.errors,
   });
 }

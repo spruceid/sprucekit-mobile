@@ -346,6 +346,7 @@ class MdlReaderAdapter: NSObject, MdlReader {
         return MdlReadResponse(
             verifiedResponseJson: verifiedJson,
             failedDocTypes: data.failedDocTypes,
+            warnings: data.warnings,
             errors: data.errors
         )
     }
