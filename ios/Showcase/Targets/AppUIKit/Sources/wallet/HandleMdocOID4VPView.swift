@@ -208,6 +208,9 @@ struct MdocFieldSelector: View {
         case .notYetValid:
             return "This credential is not yet valid. The verifier is likely to "
                 + "reject it, but you can choose to share it anyway."
+        case .invalid:
+            return "This credential's issuer certificate can't be read. The verifier is "
+                + "likely to reject it, but you can choose to share it anyway."
         @unknown default:
             return nil
         }
@@ -438,6 +441,7 @@ func mdocValidityBadgeText(_ status: MdocValidityStatus) -> String? {
     case .valid: return nil
     case .expired: return "Expired"
     case .notYetValid: return "Not yet valid"
+    case .invalid: return "Invalid"
     @unknown default: return nil
     }
 }

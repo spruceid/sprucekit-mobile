@@ -62,11 +62,12 @@ pub enum MdocValidityStatus {
     /// The current time is within `[validFrom, validUntil]` and the document signer certificate's
     /// validity period.
     Valid,
-    /// `validUntil` or the document signer certificate's `notAfter` is in the past, or the
-    /// document signer certificate can't be read.
+    /// `validUntil` or the document signer certificate's `notAfter` is in the past.
     Expired,
     /// `validFrom` or the document signer certificate's `notBefore` is in the future.
     NotYetValid,
+    /// The document signer certificate can't be read.
+    Invalid,
 }
 
 #[derive(uniffi::Object, Debug, Clone)]
@@ -225,7 +226,7 @@ impl Mdoc {
             Ok((not_before, not_after)) => validity_status_at(now, not_before, not_after),
             Err(e) => {
                 tracing::error!("failed to read the document signer certificate validity: {e:#}");
-                MdocValidityStatus::Expired
+                MdocValidityStatus::Invalid
             }
         }
     }
@@ -859,7 +860,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mdoc_without_x5chain_is_expired() {
+    async fn mdoc_without_x5chain_is_invalid() {
         let now = SystemTime::now();
         let mut mdoc = mdoc_with_signer_validity(now - DAY, now + DAY).await;
         mdoc.inner
@@ -868,6 +869,6 @@ mod tests {
             .rest
             .retain(|(label, _)| label != &coset::Label::Int(X5CHAIN_COSE_HEADER_LABEL));
 
-        assert_eq!(mdoc.validity_status(), MdocValidityStatus::Expired);
+        assert_eq!(mdoc.validity_status(), MdocValidityStatus::Invalid);
     }
 }

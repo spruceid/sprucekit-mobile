@@ -27810,14 +27810,17 @@ public enum MdocValidityStatus: Equatable, Hashable {
      */
     case valid
     /**
-     * `validUntil` or the document signer certificate's `notAfter` is in the past, or the
-     * document signer certificate can't be read.
+     * `validUntil` or the document signer certificate's `notAfter` is in the past.
      */
     case expired
     /**
      * `validFrom` or the document signer certificate's `notBefore` is in the future.
      */
     case notYetValid
+    /**
+     * The document signer certificate can't be read.
+     */
+    case invalid
 
 
 
@@ -27845,6 +27848,8 @@ public struct FfiConverterTypeMdocValidityStatus: FfiConverterRustBuffer {
         
         case 3: return .notYetValid
         
+        case 4: return .invalid
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -27863,6 +27868,10 @@ public struct FfiConverterTypeMdocValidityStatus: FfiConverterRustBuffer {
         
         case .notYetValid:
             writeInt(&buf, Int32(3))
+        
+        
+        case .invalid:
+            writeInt(&buf, Int32(4))
         
         }
     }
