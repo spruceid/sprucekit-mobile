@@ -193,6 +193,7 @@ mod tests {
     use x509_cert::{crl::CertificateList, der::Decode};
 
     use super::{test_crl, *};
+    use crate::https::test_support::DevHttp;
 
     fn iaca() -> (x509_cert::Certificate, p256::ecdsa::SigningKey) {
         crate::mdl::util::test_iaca().expect("bundled test IACA loads")
@@ -242,6 +243,8 @@ mod tests {
     #[tokio::test]
     async fn a_fresh_crl_is_fetched_once_and_then_served_from_the_cache() {
         let (iaca, key) = iaca();
+        // wiremock serves plain http, which the SDK refuses unless dev http is on.
+        let _dev_http = DevHttp::set(true).await;
         let server = MockServer::start().await;
         let crl_path = test_crl::unique_path();
         let crl = test_crl::build(&iaca, &key, &[], 3600);
@@ -266,6 +269,8 @@ mod tests {
     #[tokio::test]
     async fn an_expired_crl_is_fetched_again() {
         let (iaca, key) = iaca();
+        // wiremock serves plain http, which the SDK refuses unless dev http is on.
+        let _dev_http = DevHttp::set(true).await;
         let server = MockServer::start().await;
         let crl_path = test_crl::unique_path();
         let crl = test_crl::build(&iaca, &key, &[], -60);
@@ -286,6 +291,8 @@ mod tests {
     #[tokio::test]
     async fn the_request_goes_out_with_no_cache() {
         let (iaca, key) = iaca();
+        // wiremock serves plain http, which the SDK refuses unless dev http is on.
+        let _dev_http = DevHttp::set(true).await;
         let server = MockServer::start().await;
         let crl_path = test_crl::unique_path();
         Mock::given(method("GET"))
@@ -310,6 +317,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_server_error_is_a_fetch_error_naming_the_url() {
+        // wiremock serves plain http, which the SDK refuses unless dev http is on.
+        let _dev_http = DevHttp::set(true).await;
         let server = MockServer::start().await;
         let crl_path = test_crl::unique_path();
         serve(&server, &crl_path, ResponseTemplate::new(500), 1).await;
@@ -321,6 +330,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_body_that_is_not_a_crl_is_a_parse_error() {
+        // wiremock serves plain http, which the SDK refuses unless dev http is on.
+        let _dev_http = DevHttp::set(true).await;
         let server = MockServer::start().await;
         let crl_path = test_crl::unique_path();
         serve(
@@ -338,6 +349,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_slow_server_times_out() {
+        // wiremock serves plain http, which the SDK refuses unless dev http is on.
+        let _dev_http = DevHttp::set(true).await;
         let server = MockServer::start().await;
         let crl_path = test_crl::unique_path();
         let slow = ResponseTemplate::new(200).set_delay(Duration::from_secs(2));
@@ -357,6 +370,8 @@ mod tests {
     #[tokio::test]
     async fn a_failed_refresh_within_the_stale_window_returns_the_expired_crl() {
         let (iaca, key) = iaca();
+        // wiremock serves plain http, which the SDK refuses unless dev http is on.
+        let _dev_http = DevHttp::set(true).await;
         let server = MockServer::start().await;
         let crl_path = test_crl::unique_path();
         let expired = test_crl::build(&iaca, &key, &[], -60);
@@ -383,6 +398,8 @@ mod tests {
     #[tokio::test]
     async fn a_failed_refresh_past_the_stale_window_is_a_fetch_error() {
         let (iaca, key) = iaca();
+        // wiremock serves plain http, which the SDK refuses unless dev http is on.
+        let _dev_http = DevHttp::set(true).await;
         let server = MockServer::start().await;
         let crl_path = test_crl::unique_path();
         serve_then(
@@ -407,6 +424,8 @@ mod tests {
     #[tokio::test]
     async fn a_refresh_that_times_out_within_the_stale_window_returns_the_expired_crl() {
         let (iaca, key) = iaca();
+        // wiremock serves plain http, which the SDK refuses unless dev http is on.
+        let _dev_http = DevHttp::set(true).await;
         let server = MockServer::start().await;
         let crl_path = test_crl::unique_path();
         let expired = test_crl::build(&iaca, &key, &[], -60);

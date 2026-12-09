@@ -664,6 +664,7 @@ mod tests {
 
     use crate::{
         crypto::{KeyAlias, KeyStore, RustTestKeyManager},
+        https::test_support::DevHttp,
         local_store,
         mdl::revocation::{test_crl, CRL_FETCHER},
         util::generate_test_mdl_with_crl_url,
@@ -950,6 +951,8 @@ mod tests {
     #[test_log::test(tokio::test(flavor = "multi_thread"))]
     async fn a_revoked_document_signer_fails_the_document() {
         let (iaca, iaca_key) = iaca();
+        // wiremock serves plain http, which the SDK refuses unless dev http is on.
+        let _dev_http = DevHttp::set(true).await;
         let server = MockServer::start().await;
         let crl_path = test_crl::unique_path();
         let url = format!("{}{crl_path}", server.uri());
@@ -985,6 +988,8 @@ mod tests {
 
     #[test_log::test(tokio::test(flavor = "multi_thread"))]
     async fn an_unreachable_crl_verifies_the_document_with_a_warning() {
+        // wiremock serves plain http, which the SDK refuses unless dev http is on.
+        let _dev_http = DevHttp::set(true).await;
         let server = MockServer::start().await;
         let crl_path = test_crl::unique_path();
         let url = format!("{}{crl_path}", server.uri());
@@ -1013,6 +1018,8 @@ mod tests {
     #[test_log::test(tokio::test(flavor = "multi_thread"))]
     async fn an_expired_cached_crl_verifies_the_document_with_a_warning() {
         let (iaca, iaca_key) = iaca();
+        // wiremock serves plain http, which the SDK refuses unless dev http is on.
+        let _dev_http = DevHttp::set(true).await;
         let server = MockServer::start().await;
         let crl_path = test_crl::unique_path();
         let url = format!("{}{crl_path}", server.uri());
