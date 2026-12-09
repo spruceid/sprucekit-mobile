@@ -322,7 +322,10 @@ public class MdocProximityReader {
         func received(message: Data) {
             backgroundQueue.async {
                 // Nobody is left to report to, so skip the verification.
-                guard !self.isInvalidated else { return }
+                guard !self.isInvalidated else {
+                    self.state = .mdocDisconnected
+                    return
+                }
                 guard case .connected = self.state else { return }
                 do {
                     let response = try Response(data: handleResponse(
