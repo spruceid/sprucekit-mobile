@@ -354,17 +354,6 @@ data class MdlReadResponse (
    */
   val failedDocTypes: List<String>,
   /**
-   * Checks that could not be completed on documents that otherwise verified,
-   * for example a certificate revocation list that could not be fetched.
-   *
-   * A warning does not fail a document: the affected document is still in
-   * [verifiedResponseJson]. Per-document warnings are prefixed with the
-   * document's doctype. Empty when every check ran. An empty list is the
-   * only way to tell "checked and clean" from "could not check", so show
-   * these to the user or apply your own policy to them.
-   */
-  val warnings: List<String>,
-  /**
    * JSON-encoded diagnostics, or null when nothing went wrong. Shaped as:
    * ```
    * {
@@ -391,16 +380,14 @@ data class MdlReadResponse (
     fun fromList(pigeonVar_list: List<Any?>): MdlReadResponse {
       val verifiedResponseJson = pigeonVar_list[0] as String
       val failedDocTypes = pigeonVar_list[1] as List<String>
-      val warnings = pigeonVar_list[2] as List<String>
-      val errors = pigeonVar_list[3] as String?
-      return MdlReadResponse(verifiedResponseJson, failedDocTypes, warnings, errors)
+      val errors = pigeonVar_list[2] as String?
+      return MdlReadResponse(verifiedResponseJson, failedDocTypes, errors)
     }
   }
   fun toList(): List<Any?> {
     return listOf(
       verifiedResponseJson,
       failedDocTypes,
-      warnings,
       errors,
     )
   }
@@ -412,14 +399,13 @@ data class MdlReadResponse (
       return true
     }
     val other = other as MdlReadResponse
-    return MdlReaderPigeonUtils.deepEquals(this.verifiedResponseJson, other.verifiedResponseJson) && MdlReaderPigeonUtils.deepEquals(this.failedDocTypes, other.failedDocTypes) && MdlReaderPigeonUtils.deepEquals(this.warnings, other.warnings) && MdlReaderPigeonUtils.deepEquals(this.errors, other.errors)
+    return MdlReaderPigeonUtils.deepEquals(this.verifiedResponseJson, other.verifiedResponseJson) && MdlReaderPigeonUtils.deepEquals(this.failedDocTypes, other.failedDocTypes) && MdlReaderPigeonUtils.deepEquals(this.errors, other.errors)
   }
 
   override fun hashCode(): Int {
     var result = javaClass.hashCode()
     result = 31 * result + MdlReaderPigeonUtils.deepHash(this.verifiedResponseJson)
     result = 31 * result + MdlReaderPigeonUtils.deepHash(this.failedDocTypes)
-    result = 31 * result + MdlReaderPigeonUtils.deepHash(this.warnings)
     result = 31 * result + MdlReaderPigeonUtils.deepHash(this.errors)
     return result
   }

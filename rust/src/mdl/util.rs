@@ -46,8 +46,6 @@ use x509_cert::{
 
 use crate::crypto::{KeyAlias, KeyStore};
 
-const INTEROP_CRL_URL: &str = "https://interopevent.spruceid.com/interop.crl";
-
 #[derive(Debug, uniffi::Error, thiserror::Error)]
 pub enum MdlUtilError {
     #[error("{0}")]
@@ -164,8 +162,10 @@ fn issue_test_mdoc(
     key_alias: KeyAlias,
     doc_type: &str,
     namespaces: Namespaces,
-    (certificate, signer): (Certificate, p256::ecdsa::SigningKey),
+    signer_validity: Validity,
 ) -> Result<crate::credential::mdoc::Mdoc> {
+    let (certificate, signer) =
+        setup_certificate_chain(signer_validity).context("failed to setup certificate chain")?;
     let key = key_manager
         .get_signing_key(key_alias.clone())
         .context("failed to get signing key")?;
@@ -257,9 +257,13 @@ fn generate_test_mdl_inner(
 ) -> Result<crate::credential::mdoc::Mdoc> {
     tracing::info!("Generating test mDL");
     let namespaces = mdl_namespaces(data).context("failed to build mDL namespaces")?;
-    let chain = setup_certificate_chain(default_signer_validity()?, INTEROP_CRL_URL)
-        .context("failed to setup certificate chain")?;
-    issue_test_mdoc(key_manager, key_alias, MDL_DOCTYPE, namespaces, chain)
+    issue_test_mdoc(
+        key_manager,
+        key_alias,
+        MDL_DOCTYPE,
+        namespaces,
+        default_signer_validity()?,
+    )
 }
 
 #[cfg(test)]
@@ -269,9 +273,13 @@ pub(crate) fn generate_test_mdl_with_signer_validity(
     signer_validity: Validity,
 ) -> Result<crate::credential::mdoc::Mdoc> {
     let namespaces = mdl_namespaces(None).context("failed to build mDL namespaces")?;
-    let chain = setup_certificate_chain(signer_validity, INTEROP_CRL_URL)
-        .context("failed to setup certificate chain")?;
-    issue_test_mdoc(key_manager, key_alias, MDL_DOCTYPE, namespaces, chain)
+    issue_test_mdoc(
+        key_manager,
+        key_alias,
+        MDL_DOCTYPE,
+        namespaces,
+        signer_validity,
+    )
 }
 
 fn mdl_namespaces(data: Option<TestMdlData>) -> Result<Namespaces> {
@@ -409,8 +417,7 @@ fn generate_test_photo_id_inner(
         key_alias,
         PHOTO_ID_DOCTYPE,
         namespaces,
-        setup_certificate_chain(default_signer_validity()?, INTEROP_CRL_URL)
-            .context("failed to setup certificate chain")?,
+        default_signer_validity()?,
     )
 }
 
@@ -602,23 +609,11 @@ fn insert_optional(
     }
 }
 
-#[cfg(test)]
-pub(crate) fn test_iaca() -> Result<(Certificate, p256::ecdsa::SigningKey)> {
-    let certificate =
-        Certificate::from_pem(include_str!("../../tests/res/mdl/iaca-certificate.pem"))?;
-    let key =
-        p256::ecdsa::SigningKey::from_pkcs8_pem(include_str!("../../tests/res/mdl/iaca-key.pem"))?;
-    Ok((certificate, key))
-}
-
 fn default_signer_validity() -> Result<Validity> {
     Ok(Validity::from_now(Duration::from_secs(60 * 60 * 24 * 60))?)
 }
 
-fn setup_certificate_chain(
-    validity: Validity,
-    crl_url: &str,
-) -> Result<(Certificate, p256::ecdsa::SigningKey)> {
+fn setup_certificate_chain(validity: Validity) -> Result<(Certificate, p256::ecdsa::SigningKey)> {
     let iaca_cert_pem = include_str!("../../tests/res/mdl/iaca-certificate.pem");
     let iaca_cert = Certificate::from_pem(iaca_cert_pem)?;
     let iaca_name: Name = iaca_cert.tbs_certificate.subject;
@@ -627,7 +622,7 @@ fn setup_certificate_chain(
 
     let ds_key = p256::ecdsa::SigningKey::random(&mut rand::thread_rng());
     let mut prepared_ds_certificate =
-        prepare_signer_certificate(&ds_key, &iaca_key, iaca_name.clone(), validity, crl_url)?;
+        prepare_signer_certificate(&ds_key, &iaca_key, iaca_name.clone(), validity)?;
     let signature: p256::ecdsa::Signature = iaca_key.sign(&prepared_ds_certificate.finalize()?);
     let ds_certificate: Certificate =
         prepared_ds_certificate.assemble(signature.to_der().to_bitstring()?)?;
@@ -640,7 +635,6 @@ fn prepare_signer_certificate<'s, S>(
     iaca_key: &'s S,
     iaca_name: Name,
     validity: Validity,
-    crl_url: &str,
 ) -> Result<CertificateBuilder<'s, S>>
 where
     S: KeypairRef + DynSignatureAlgorithmIdentifier,
@@ -680,7 +674,11 @@ where
 
     builder.add_extension(&CrlDistributionPoints(vec![DistributionPoint {
         distribution_point: Some(DistributionPointName::FullName(vec![
-            GeneralName::UniformResourceIdentifier(crl_url.to_string().try_into()?),
+            GeneralName::UniformResourceIdentifier(
+                "https://interopevent.spruceid.com/interop.crl"
+                    .to_string()
+                    .try_into()?,
+            ),
         ])),
         reasons: None,
         crl_issuer: None,
@@ -712,22 +710,6 @@ where
     )?]))?;
 
     Ok(builder)
-}
-
-#[cfg(test)]
-pub(crate) fn generate_test_mdl_with_crl_url(
-    key_manager: Arc<dyn KeyStore>,
-    key_alias: KeyAlias,
-    crl_url: &str,
-) -> Result<(
-    crate::credential::mdoc::Mdoc,
-    x509_cert::serial_number::SerialNumber,
-)> {
-    let chain = setup_certificate_chain(default_signer_validity()?, crl_url)?;
-    let serial = chain.0.tbs_certificate.serial_number.clone();
-    let namespaces = mdl_namespaces(None).context("failed to build mDL namespaces")?;
-    let mdl = issue_test_mdoc(key_manager, key_alias, MDL_DOCTYPE, namespaces, chain)?;
-    Ok((mdl, serial))
 }
 
 #[cfg(test)]

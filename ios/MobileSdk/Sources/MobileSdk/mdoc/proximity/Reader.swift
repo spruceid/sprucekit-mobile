@@ -75,7 +75,7 @@ public class MdocProximityReader {
 
     /// Restart the transaction from scratch using the original parameters.
     public func reset() {
-        invalidateHandle()
+        self.handle = nil
         let session: MdlReaderSessionData
         do {
             session = try establishSession(
@@ -120,20 +120,6 @@ public class MdocProximityReader {
 
     /// Begin a graceful disconnection from the mdoc, delegate will be notified when the connection has been shutdown.
     public func disconnect() {
-        invalidateHandle()
-    }
-
-    deinit {
-        invalidateHandle()
-    }
-
-    /// Ends the current session, if any. Once this returns, that session reports nothing more to
-    /// the delegate: not a verification that is still running, and not a late transport event.
-    ///
-    /// Releasing the wrapper is not enough for that. The transport and any queued work keep it
-    /// alive, so it has to be told that it was replaced.
-    private func invalidateHandle() {
-        handle?.invalidate()
         handle = nil
     }
 
@@ -155,13 +141,6 @@ public class MdocProximityReader {
             qos: .userInitiated,
         )
 
-        /// Guards `invalidated`, and is held while the delegate is called. `invalidate()` therefore
-        /// waits for a notification that is in flight on another thread, and nothing is delivered
-        /// after it returns. Recursive so that the delegate may reset or disconnect the reader
-        /// from inside a callback.
-        private let notificationLock = NSRecursiveLock()
-        private var invalidated = false
-
         private var state: InternalState {
             didSet {
                 let state: State =
@@ -179,29 +158,8 @@ public class MdocProximityReader {
                     case .error:
                         .error
                     }
-                notify(state)
+                inner.connectionState(changedTo: state)
             }
-        }
-
-        /// Stop reporting to the delegate, permanently. Safe to call from any thread.
-        func invalidate() {
-            notificationLock.lock()
-            invalidated = true
-            notificationLock.unlock()
-        }
-
-        private var isInvalidated: Bool {
-            notificationLock.lock()
-            defer { notificationLock.unlock() }
-            return invalidated
-        }
-
-        /// The only path to the delegate: every notification is checked against `invalidate()`.
-        private func notify(_ state: State) {
-            notificationLock.lock()
-            defer { notificationLock.unlock() }
-            guard !invalidated else { return }
-            inner.connectionState(changedTo: state)
         }
 
         init(
@@ -225,7 +183,7 @@ public class MdocProximityReader {
         func bleIdent() -> Data { session.bleIdent }
 
         func required(action: RequiredAction) {
-            notify(.action(required: action))
+            inner.connectionState(changedTo: .action(required: action))
         }
 
         func peripheralDidUpdate(state: PeripheralManager.State) {
@@ -290,52 +248,36 @@ public class MdocProximityReader {
 
         func sent(bytesSoFar: Int, outOfTotalBytes: Int) {
             guard case .connected = state else { return }
-            notify(.sendingRequest(bytesSoFar: bytesSoFar, outOfTotalBytes: outOfTotalBytes))
+            inner.connectionState(changedTo: .sendingRequest(bytesSoFar: bytesSoFar, outOfTotalBytes: outOfTotalBytes))
         }
 
         func sent() {
             guard case .connected = state else { return }
-            notify(.sentRequest)
+            inner.connectionState(changedTo: .sentRequest)
         }
 
         func received(bytesSoFar: Int, outOfTotalBytes: Int?) {
             guard case .connected = state else { return }
-            notify(.receivingResponse(bytesSoFar: bytesSoFar, outOfTotalBytes: outOfTotalBytes))
+            inner.connectionState(changedTo:
+                .receivingResponse(bytesSoFar: bytesSoFar, outOfTotalBytes: outOfTotalBytes)
+            )
         }
 
-        /// Verifies the response on `backgroundQueue`, never on the calling thread.
-        ///
-        /// Both transports deliver this callback on the main thread (CoreBluetooth is created with
-        /// `queue: nil`, and the L2CAP streams are scheduled on the main run loop), and
-        /// `handleResponse` blocks: it may fetch a certificate revocation list, with a timeout of
-        /// several seconds per URL. Running it here would freeze the UI, and the user's cancel
-        /// with it.
-        ///
-        /// `backgroundQueue` is serial and also carries the transport state updates, so the
-        /// session stays ordered: a disconnect that follows the response is handled after the
-        /// verification result and cannot replace it. The delegate is notified from that queue,
-        /// like every other state change, and hops to the main thread itself.
-        ///
-        /// The reader may be reset or disconnected while the verification runs. The wrapper is
-        /// invalidated when that happens, so the outcome, success or error, is not reported: it
-        /// belongs to a session the caller has already ended or replaced.
         func received(message: Data) {
-            backgroundQueue.async {
-                // Nobody is left to report to, so skip the verification.
-                guard !self.isInvalidated else { return }
-                guard case .connected = self.state else { return }
-                do {
-                    let response = try Response(data: handleResponse(
-                        state: self.session.state,
-                        response: message,
-                        certificateProfiles: self.certificateProfiles
-                    ))
-                    self.state = .receivedResponse(response)
-                } catch {
-                    print("failed to parse the response: \(error)")
-                    self.state = .error
-                }
+            guard case .connected = state else { return }
+            let response: Response
+            do {
+                response = try Response(data: handleResponse(
+                    state: session.state,
+                    response: message,
+                    certificateProfiles: certificateProfiles
+                ))
+            } catch let err {
+                print("failed to parse the response")
+                self.state = .error
+                return
             }
+            state = .receivedResponse(response)
         }
     }
 

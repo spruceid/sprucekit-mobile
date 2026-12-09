@@ -23,10 +23,7 @@ use isomdl::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{
-    profile::{self, MdocCertificateProfiles},
-    revocation::CRL_FETCHER,
-};
+use super::profile::{self, MdocCertificateProfiles};
 
 #[derive(uniffi::Record)]
 pub struct ReaderApduHandoverDriverInit {
@@ -378,7 +375,6 @@ pub struct MDLReaderResponseData {
     /// Unauthenticated labels, carried only so the UI can name what it could not verify; the
     /// reasons are in [`errors`](Self::errors). Never decide anything on these.
     pub failed_doc_types: Vec<String>,
-    pub warnings: Vec<String>,
     /// Errors that occurred during response processing.
     pub errors: Option<String>,
 }
@@ -506,7 +502,6 @@ impl From<&ResponseValidationOutcome> for ResponseErrors {
 struct DerivedResponse {
     documents: Vec<VerifiedDocument>,
     failed_doc_types: Vec<String>,
-    warnings: Vec<String>,
     errors: Option<String>,
 }
 
@@ -519,18 +514,6 @@ fn derive_response(
             .map_err(|e| MDLReaderResponseError::Generic {
                 value: format!("Could not serialize errors: {e:?}"),
             })?;
-
-    let warnings = outcome
-        .warnings
-        .iter()
-        .map(ToString::to_string)
-        .chain(outcome.documents.iter().flat_map(|document| {
-            document
-                .warnings
-                .iter()
-                .map(move |warning| format!("{}: {warning}", document.doc_type))
-        }))
-        .collect();
 
     let documents = outcome
         .documents
@@ -563,7 +546,6 @@ fn derive_response(
         documents,
         failed_doc_types,
         errors,
-        warnings,
     })
 }
 
@@ -586,17 +568,15 @@ pub fn handle_response(
         profile::resolve(certificate_profiles).map_err(|e| MDLReaderResponseError::Generic {
             value: format!("unable to build certificate profiles: {e}"),
         })?;
-    // Blocking, to avoid turning every caller async. The revocation check may fetch a CRL, so
-    // this can take as long as the fetch timeout for each CRL URL: call it off the UI thread.
-    let validated_response =
-        super::block_on(state.handle_response(&response, &profiles, &*CRL_FETCHER));
+    // blocking to avoid turning all functions async as revocation checks are currently unused due
+    // to `()`
+    let validated_response = super::block_on(state.handle_response(&response, &profiles, &()));
     let derived = derive_response(&validated_response)?;
     Ok(MDLReaderResponseData {
         state: Arc::new(MDLSessionManager(state)),
         documents: derived.documents,
         failed_doc_types: derived.failed_doc_types,
         errors: derived.errors,
-        warnings: derived.warnings,
     })
 }
 
@@ -646,8 +626,6 @@ pub struct MDLDeviceResponseVerification {
     /// Doc types claimed by documents that were evaluated and did not pass. Unauthenticated
     /// labels; see [`MDLReaderResponseData::failed_doc_types`].
     pub failed_doc_types: Vec<String>,
-    /// Revocation warnings.
-    pub warnings: Vec<String>,
     /// Errors that occurred during response processing.
     pub errors: Option<String>,
 }
@@ -738,7 +716,7 @@ pub fn verify_device_response(
         &device_response,
         &session_transcript,
         &config,
-        &*CRL_FETCHER,
+        &(),
         &ephemeral_reader_key,
     ));
 
@@ -746,7 +724,6 @@ pub fn verify_device_response(
     Ok(MDLDeviceResponseVerification {
         documents: derived.documents,
         failed_doc_types: derived.failed_doc_types,
-        warnings: derived.warnings,
         errors: derived.errors,
     })
 }
@@ -756,8 +733,8 @@ mod tests {
     use isomdl::{
         definitions::mso::DigestAlgorithm,
         presentation::authentication::{
-            DocumentError, DocumentWarning, FailedDocument, RejectedDocument, ResponseError,
-            ValidatedDocument, VerifiedMso,
+            DocumentError, FailedDocument, RejectedDocument, ResponseError, ValidatedDocument,
+            VerifiedMso,
         },
     };
     use time::OffsetDateTime;
@@ -852,10 +829,8 @@ mod tests {
             documents,
             failed_doc_types,
             errors,
-            warnings,
         } = derive_response(&outcome).expect("derivation failed");
 
-        assert!(warnings.is_empty());
         assert!(errors.is_none());
         assert!(failed_doc_types.is_empty());
         assert_eq!(documents.len(), 2, "neither document may be dropped");
@@ -892,10 +867,8 @@ mod tests {
             documents,
             failed_doc_types,
             errors,
-            warnings,
         } = derive_response(&outcome).expect("derivation failed");
 
-        assert!(warnings.is_empty());
         assert!(
             documents.is_empty(),
             "a document that failed must contribute no elements"
@@ -923,9 +896,7 @@ mod tests {
             documents,
             failed_doc_types,
             errors,
-            warnings,
         } = derive_response(&rejected_only).expect("derivation failed");
-        assert!(warnings.is_empty());
         assert!(documents.is_empty());
         assert!(failed_doc_types.is_empty());
         let errors = errors.expect("an unrequested doctype must not be dropped silently");
@@ -984,36 +955,6 @@ mod tests {
             errors.contains("profile"),
             "the reason must survive into the payload, not just `DocumentsFailed`: {errors}"
         );
-    }
-
-    /// A CRL that could not be fetched must not fail the document, and must not vanish either:
-    /// without the warning, "could not check" reads the same as "checked and clean".
-    #[test]
-    fn an_unchecked_revocation_is_reported_without_failing_the_document() {
-        let mut document = validated(
-            "org.iso.18013.5.1.mDL",
-            "org.iso.18013.5.1",
-            "given_name",
-            "A",
-        );
-        document.warnings.push(DocumentWarning::Revocation {
-            detail: "all CRL distribution point URLs failed".to_string(),
-        });
-        let mut outcome = outcome();
-        outcome.documents.push(document);
-
-        let DerivedResponse {
-            documents,
-            failed_doc_types,
-            errors,
-            warnings,
-        } = derive_response(&outcome).expect("derivation failed");
-
-        assert_eq!(documents.len(), 1);
-        assert!(failed_doc_types.is_empty());
-        assert!(errors.is_none());
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].starts_with("org.iso.18013.5.1.mDL: revocation status"));
     }
 
     /// Device authentication verifies a signature over a `DeviceAuthentication` structure that

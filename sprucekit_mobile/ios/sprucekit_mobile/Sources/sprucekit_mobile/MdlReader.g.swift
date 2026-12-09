@@ -294,15 +294,6 @@ struct MdlReadResponse: Hashable {
   /// Unauthenticated labels, carried only so the UI can name what it could
   /// not verify; the reasons are in [errors]. Never decide anything on these.
   var failedDocTypes: [String]
-  /// Checks that could not be completed on documents that otherwise verified,
-  /// for example a certificate revocation list that could not be fetched.
-  ///
-  /// A warning does not fail a document: the affected document is still in
-  /// [verifiedResponseJson]. Per-document warnings are prefixed with the
-  /// document's doctype. Empty when every check ran. An empty list is the
-  /// only way to tell "checked and clean" from "could not check", so show
-  /// these to the user or apply your own policy to them.
-  var warnings: [String]
   /// JSON-encoded diagnostics, or null when nothing went wrong. Shaped as:
   /// ```
   /// {
@@ -328,13 +319,11 @@ struct MdlReadResponse: Hashable {
   static func fromList(_ pigeonVar_list: [Any?]) -> MdlReadResponse? {
     let verifiedResponseJson = pigeonVar_list[0] as! String
     let failedDocTypes = pigeonVar_list[1] as! [String]
-    let warnings = pigeonVar_list[2] as! [String]
-    let errors: String? = nilOrValue(pigeonVar_list[3])
+    let errors: String? = nilOrValue(pigeonVar_list[2])
 
     return MdlReadResponse(
       verifiedResponseJson: verifiedResponseJson,
       failedDocTypes: failedDocTypes,
-      warnings: warnings,
       errors: errors
     )
   }
@@ -342,7 +331,6 @@ struct MdlReadResponse: Hashable {
     return [
       verifiedResponseJson,
       failedDocTypes,
-      warnings,
       errors,
     ]
   }
@@ -350,14 +338,13 @@ struct MdlReadResponse: Hashable {
     if Swift.type(of: lhs) != Swift.type(of: rhs) {
       return false
     }
-    return deepEqualsMdlReader(lhs.verifiedResponseJson, rhs.verifiedResponseJson) && deepEqualsMdlReader(lhs.failedDocTypes, rhs.failedDocTypes) && deepEqualsMdlReader(lhs.warnings, rhs.warnings) && deepEqualsMdlReader(lhs.errors, rhs.errors)
+    return deepEqualsMdlReader(lhs.verifiedResponseJson, rhs.verifiedResponseJson) && deepEqualsMdlReader(lhs.failedDocTypes, rhs.failedDocTypes) && deepEqualsMdlReader(lhs.errors, rhs.errors)
   }
 
   func hash(into hasher: inout Hasher) {
     hasher.combine("MdlReadResponse")
     deepHashMdlReader(value: verifiedResponseJson, hasher: &hasher)
     deepHashMdlReader(value: failedDocTypes, hasher: &hasher)
-    deepHashMdlReader(value: warnings, hasher: &hasher)
     deepHashMdlReader(value: errors, hasher: &hasher)
   }
 }

@@ -266,7 +266,6 @@ fun VerifyMDocView(
 
     var documents by remember { mutableStateOf<List<VerifiedDocument>>(emptyList()) }
     var failedDocTypes by remember { mutableStateOf<List<String>>(emptyList()) }
-    var warnings by remember { mutableStateOf<List<String>>(emptyList()) }
     var responseProcessingErrors by remember { mutableStateOf<String?>(null) }
 
     var isBluetoothEnabled by remember {
@@ -317,20 +316,13 @@ fun VerifyMDocView(
     val bleCallback: BLESessionStateDelegate = object : BLESessionStateDelegate() {
         override fun update(state: Map<String, Any>) {
             if (state.containsKey("mdl")) {
-                // This callback runs on the BLE thread, and verification can fetch a CRL over
-                // the network: verify off it, then update the UI on the main thread.
-                val bytes = state["mdl"] as ByteArray
-                val current = reader
-                scope.launch {
-                    val response = current?.verifyResponse(bytes)
-                    if (response != null) {
-                        documents = response.documents
-                        failedDocTypes = response.failedDocTypes
-                        warnings = response.warnings
-                        responseProcessingErrors = response.errors
-                    }
-                    scanProcessState = State.DONE
+                val response = reader?.handleMdlReaderResponseData(state["mdl"] as ByteArray)
+                if (response != null) {
+                    documents = response.documents
+                    failedDocTypes = response.failedDocTypes
+                    responseProcessingErrors = response.errors
                 }
+                scanProcessState = State.DONE
             } else if (state.containsKey("sessionEnded")) {
                 // For example, the holder declined the request.
                 scanProcessState = State.ENDED
@@ -465,7 +457,6 @@ fun VerifyMDocView(
         State.DONE -> VerifierMDocResultView(
             documents = documents,
             failedDocTypes = failedDocTypes,
-            warnings = warnings,
             responseProcessingErrors = responseProcessingErrors,
             onClose = ::back,
             logVerification = { title, issuer, status ->
