@@ -646,7 +646,7 @@ pub struct MDLDeviceResponseVerification {
     /// Doc types claimed by documents that were evaluated and did not pass. Unauthenticated
     /// labels; see [`MDLReaderResponseData::failed_doc_types`].
     pub failed_doc_types: Vec<String>,
-    /// Recovation Warnings.
+    /// Revocation warnings.
     pub warnings: Vec<String>,
     /// Errors that occurred during response processing.
     pub errors: Option<String>,

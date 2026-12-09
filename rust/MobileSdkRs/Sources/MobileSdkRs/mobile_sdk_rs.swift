@@ -18805,7 +18805,7 @@ public struct MdlDeviceResponseVerification: Equatable, Hashable {
      */
     public var failedDocTypes: [String]
     /**
-     * Recovation Warnings.
+     * Revocation warnings.
      */
     public var warnings: [String]
     /**
@@ -18824,7 +18824,7 @@ public struct MdlDeviceResponseVerification: Equatable, Hashable {
          * labels; see [`MDLReaderResponseData::failed_doc_types`].
          */failedDocTypes: [String], 
         /**
-         * Recovation Warnings.
+         * Revocation warnings.
          */warnings: [String], 
         /**
          * Errors that occurred during response processing.
