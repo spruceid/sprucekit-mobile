@@ -3,6 +3,7 @@ use std::{
     sync::Arc,
 };
 
+use anyhow::Context as _;
 use base64::prelude::*;
 use isomdl::{
     cbor,
@@ -10,6 +11,7 @@ use isomdl::{
         device_signed::DeviceNamespaces,
         helpers::{NonEmptyMap, NonEmptyVec, Tag24},
         issuer_signed_dehydrated::{IssuerSignedDehydrated, NameSpacedData},
+        x509::{x5chain::X5CHAIN_COSE_HEADER_LABEL, X5Chain},
         IssuerSigned, IssuerSignedItem, Mso,
     },
     presentation::{device::Document, Stringify},
@@ -18,7 +20,8 @@ use openid4vp::core::{
     credential_format::ClaimFormatDesignation, dcql_query::DcqlCredentialQuery,
     iso_18013_7::get_encryption_jwk_thumbprint, response::parameters::VpTokenItem,
 };
-use time::format_description::well_known::Iso8601;
+use ssi::claims::cose::coset;
+use time::{format_description::well_known::Iso8601, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
@@ -53,14 +56,18 @@ pub struct Element {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 /// The validity of an mdoc relative to the current time, derived from the MSO
-/// `validityInfo` (`validFrom`/`validUntil`).
+/// `validityInfo` (`validFrom`/`validUntil`) and the validity period of the document signer
+/// certificate.
 pub enum MdocValidityStatus {
-    /// The current time is within `[validFrom, validUntil]`.
+    /// The current time is within `[validFrom, validUntil]` and the document signer certificate's
+    /// validity period.
     Valid,
-    /// `validUntil` is in the past.
+    /// `validUntil` or the document signer certificate's `notAfter` is in the past.
     Expired,
-    /// `validFrom` is in the future.
+    /// `validFrom` or the document signer certificate's `notBefore` is in the future.
     NotYetValid,
+    /// The document signer certificate can't be read.
+    Invalid,
 }
 
 #[derive(uniffi::Object, Debug, Clone)]
@@ -205,16 +212,22 @@ impl Mdoc {
             .map_err(|e| MdocDateError::Formatting(format!("{e:?}")))
     }
 
-    /// The validity of this mdoc relative to the current time, derived from `validityInfo`.
+    /// The validity of this mdoc relative to the current time, derived from `validityInfo` and the
+    /// document signer certificate.
     pub fn validity_status(&self) -> MdocValidityStatus {
         let now = time::OffsetDateTime::now_utc();
         let validity_info = &self.inner.mso.validity_info;
-        if now < validity_info.valid_from {
-            MdocValidityStatus::NotYetValid
-        } else if now > validity_info.valid_until {
-            MdocValidityStatus::Expired
-        } else {
-            MdocValidityStatus::Valid
+        let mso_status =
+            validity_status_at(now, validity_info.valid_from, validity_info.valid_until);
+        if mso_status != MdocValidityStatus::Valid {
+            return mso_status;
+        }
+        match self.document_signer_validity() {
+            Ok((not_before, not_after)) => validity_status_at(now, not_before, not_after),
+            Err(e) => {
+                tracing::error!("failed to read the document signer certificate validity: {e:#}");
+                MdocValidityStatus::Invalid
+            }
         }
     }
 
@@ -227,9 +240,41 @@ impl Mdoc {
     }
 }
 
+fn validity_status_at(
+    now: OffsetDateTime,
+    valid_from: OffsetDateTime,
+    valid_until: OffsetDateTime,
+) -> MdocValidityStatus {
+    if now < valid_from {
+        MdocValidityStatus::NotYetValid
+    } else if now > valid_until {
+        MdocValidityStatus::Expired
+    } else {
+        MdocValidityStatus::Valid
+    }
+}
+
 impl Mdoc {
     pub(crate) fn document(&self) -> &Document {
         &self.inner
+    }
+
+    fn document_signer_validity(&self) -> anyhow::Result<(OffsetDateTime, OffsetDateTime)> {
+        let x5chain = self
+            .inner
+            .issuer_auth
+            .unprotected
+            .rest
+            .iter()
+            .find(|(label, _)| label == &coset::Label::Int(X5CHAIN_COSE_HEADER_LABEL))
+            .map(|(_, value)| value.clone())
+            .context("issuerAuth has no x5chain header")?;
+        let x5chain = X5Chain::from_cbor(x5chain).context("failed to decode the x5chain")?;
+        let validity = &x5chain.end_entity_certificate().tbs_certificate.validity;
+        Ok((
+            validity.not_before.to_system_time().into(),
+            validity.not_after.to_system_time().into(),
+        ))
     }
 
     pub(crate) fn new_from_parts(inner: Document, key_alias: KeyAlias) -> Self {
@@ -616,11 +661,26 @@ fn to_json_for_display(value: &ciborium::Value) -> Option<serde_json::Value> {
 mod tests {
     use base64::{prelude::BASE64_STANDARD, Engine};
 
+    use std::{
+        sync::Arc,
+        time::{Duration, SystemTime},
+    };
+
+    use isomdl::definitions::x509::x5chain::X5CHAIN_COSE_HEADER_LABEL;
+    use ssi::claims::cose::coset;
+    use x509_cert::time::{Time, Validity};
+
     use crate::{
-        credential::{mdoc::Mdoc, Credential, CredentialFormat},
-        crypto::KeyAlias,
+        credential::{
+            mdoc::{Mdoc, MdocValidityStatus},
+            Credential, CredentialFormat,
+        },
+        crypto::{KeyAlias, RustTestKeyManager},
+        mdl::util::generate_test_mdl_with_signer_validity,
         CredentialType,
     };
+
+    const DAY: Duration = Duration::from_secs(60 * 60 * 24);
 
     const B64_AUTH_DATA: &str = include_str!("../../../tests/examples/auth_data.txt");
     const B64_PROVISIONED_DATA: &str = include_str!("../../../tests/examples/provision_data.txt");
@@ -766,5 +826,49 @@ mod tests {
                 );
             }
         }
+    }
+
+    async fn mdoc_with_signer_validity(not_before: SystemTime, not_after: SystemTime) -> Mdoc {
+        let key_manager = Arc::new(RustTestKeyManager::default());
+        let key_alias = KeyAlias(uuid::Uuid::new_v4().to_string());
+        key_manager
+            .generate_p256_signing_key(key_alias.clone())
+            .await
+            .expect("key generation failed");
+        let validity = Validity {
+            not_before: Time::try_from(not_before).unwrap(),
+            not_after: Time::try_from(not_after).unwrap(),
+        };
+        generate_test_mdl_with_signer_validity(key_manager, key_alias, validity)
+            .expect("test mDL generation failed")
+    }
+
+    #[tokio::test]
+    async fn mdoc_with_expired_signer_certificate_is_expired() {
+        let now = SystemTime::now();
+        let mdoc = mdoc_with_signer_validity(now - DAY * 2, now - DAY).await;
+
+        assert_eq!(mdoc.validity_status(), MdocValidityStatus::Expired);
+    }
+
+    #[tokio::test]
+    async fn mdoc_with_not_yet_valid_signer_certificate_is_not_yet_valid() {
+        let now = SystemTime::now();
+        let mdoc = mdoc_with_signer_validity(now + DAY, now + DAY * 2).await;
+
+        assert_eq!(mdoc.validity_status(), MdocValidityStatus::NotYetValid);
+    }
+
+    #[tokio::test]
+    async fn mdoc_without_x5chain_is_invalid() {
+        let now = SystemTime::now();
+        let mut mdoc = mdoc_with_signer_validity(now - DAY, now + DAY).await;
+        mdoc.inner
+            .issuer_auth
+            .unprotected
+            .rest
+            .retain(|(label, _)| label != &coset::Label::Int(X5CHAIN_COSE_HEADER_LABEL));
+
+        assert_eq!(mdoc.validity_status(), MdocValidityStatus::Invalid);
     }
 }

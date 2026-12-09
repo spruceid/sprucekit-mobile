@@ -162,9 +162,10 @@ fn issue_test_mdoc(
     key_alias: KeyAlias,
     doc_type: &str,
     namespaces: Namespaces,
+    signer_validity: Validity,
 ) -> Result<crate::credential::mdoc::Mdoc> {
     let (certificate, signer) =
-        setup_certificate_chain().context("failed to setup certificate chain")?;
+        setup_certificate_chain(signer_validity).context("failed to setup certificate chain")?;
     let key = key_manager
         .get_signing_key(key_alias.clone())
         .context("failed to get signing key")?;
@@ -256,7 +257,29 @@ fn generate_test_mdl_inner(
 ) -> Result<crate::credential::mdoc::Mdoc> {
     tracing::info!("Generating test mDL");
     let namespaces = mdl_namespaces(data).context("failed to build mDL namespaces")?;
-    issue_test_mdoc(key_manager, key_alias, MDL_DOCTYPE, namespaces)
+    issue_test_mdoc(
+        key_manager,
+        key_alias,
+        MDL_DOCTYPE,
+        namespaces,
+        default_signer_validity()?,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn generate_test_mdl_with_signer_validity(
+    key_manager: Arc<dyn KeyStore>,
+    key_alias: KeyAlias,
+    signer_validity: Validity,
+) -> Result<crate::credential::mdoc::Mdoc> {
+    let namespaces = mdl_namespaces(None).context("failed to build mDL namespaces")?;
+    issue_test_mdoc(
+        key_manager,
+        key_alias,
+        MDL_DOCTYPE,
+        namespaces,
+        signer_validity,
+    )
 }
 
 fn mdl_namespaces(data: Option<TestMdlData>) -> Result<Namespaces> {
@@ -389,7 +412,13 @@ fn generate_test_photo_id_inner(
 ) -> Result<crate::credential::mdoc::Mdoc> {
     tracing::info!("Generating test Photo ID");
     let namespaces = photo_id_namespaces(data).context("failed to build Photo ID namespaces")?;
-    issue_test_mdoc(key_manager, key_alias, PHOTO_ID_DOCTYPE, namespaces)
+    issue_test_mdoc(
+        key_manager,
+        key_alias,
+        PHOTO_ID_DOCTYPE,
+        namespaces,
+        default_signer_validity()?,
+    )
 }
 
 fn default_test_photo_id_data() -> TestPhotoIdData {
@@ -580,7 +609,11 @@ fn insert_optional(
     }
 }
 
-fn setup_certificate_chain() -> Result<(Certificate, p256::ecdsa::SigningKey)> {
+fn default_signer_validity() -> Result<Validity> {
+    Ok(Validity::from_now(Duration::from_secs(60 * 60 * 24 * 60))?)
+}
+
+fn setup_certificate_chain(validity: Validity) -> Result<(Certificate, p256::ecdsa::SigningKey)> {
     let iaca_cert_pem = include_str!("../../tests/res/mdl/iaca-certificate.pem");
     let iaca_cert = Certificate::from_pem(iaca_cert_pem)?;
     let iaca_name: Name = iaca_cert.tbs_certificate.subject;
@@ -589,7 +622,7 @@ fn setup_certificate_chain() -> Result<(Certificate, p256::ecdsa::SigningKey)> {
 
     let ds_key = p256::ecdsa::SigningKey::random(&mut rand::thread_rng());
     let mut prepared_ds_certificate =
-        prepare_signer_certificate(&ds_key, &iaca_key, iaca_name.clone())?;
+        prepare_signer_certificate(&ds_key, &iaca_key, iaca_name.clone(), validity)?;
     let signature: p256::ecdsa::Signature = iaca_key.sign(&prepared_ds_certificate.finalize()?);
     let ds_certificate: Certificate =
         prepared_ds_certificate.assemble(signature.to_der().to_bitstring()?)?;
@@ -601,6 +634,7 @@ fn prepare_signer_certificate<'s, S>(
     signer_key: &'s S,
     iaca_key: &'s S,
     iaca_name: Name,
+    validity: Validity,
 ) -> Result<CertificateBuilder<'s, S>>
 where
     S: KeypairRef + DynSignatureAlgorithmIdentifier,
@@ -619,8 +653,7 @@ where
             issuer: Some(iaca_name),
         },
         rand::random::<u64>().into(),
-        // Document signer certificate valid for sixty days.
-        Validity::from_now(Duration::from_secs(60 * 60 * 24 * 60))?,
+        validity,
         "CN=SpruceID Test DS,C=US,ST=NY,O=SpruceID".parse()?,
         spki,
         iaca_key,
