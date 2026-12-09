@@ -160,8 +160,14 @@ fun VerifyKioskView(navController: NavController) {
     val bleCallback: BLESessionStateDelegate = object : BLESessionStateDelegate() {
         override fun update(state: Map<String, Any>) {
             if (state.containsKey("mdl")) {
-                reader?.handleMdlReaderResponseData(state["mdl"] as ByteArray)
-                kioskState = KioskState.SUCCESS
+                // This callback runs on the BLE thread, and verification can fetch a CRL over
+                // the network: verify off it, then update the UI on the main thread.
+                val bytes = state["mdl"] as ByteArray
+                val current = reader
+                scope.launch {
+                    current?.verifyResponse(bytes)
+                    kioskState = KioskState.SUCCESS
+                }
             }
         }
 

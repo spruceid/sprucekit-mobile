@@ -317,14 +317,20 @@ fun VerifyMDocView(
     val bleCallback: BLESessionStateDelegate = object : BLESessionStateDelegate() {
         override fun update(state: Map<String, Any>) {
             if (state.containsKey("mdl")) {
-                val response = reader?.handleMdlReaderResponseData(state["mdl"] as ByteArray)
-                if (response != null) {
-                    documents = response.documents
-                    failedDocTypes = response.failedDocTypes
-                    warnings = response.warnings
-                    responseProcessingErrors = response.errors
+                // This callback runs on the BLE thread, and verification can fetch a CRL over
+                // the network: verify off it, then update the UI on the main thread.
+                val bytes = state["mdl"] as ByteArray
+                val current = reader
+                scope.launch {
+                    val response = current?.verifyResponse(bytes)
+                    if (response != null) {
+                        documents = response.documents
+                        failedDocTypes = response.failedDocTypes
+                        warnings = response.warnings
+                        responseProcessingErrors = response.errors
+                    }
+                    scanProcessState = State.DONE
                 }
-                scanProcessState = State.DONE
             } else if (state.containsKey("sessionEnded")) {
                 // For example, the holder declined the request.
                 scanProcessState = State.ENDED
