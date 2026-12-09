@@ -33,6 +33,7 @@ import com.spruceid.mobilesdkexample.ui.theme.ColorStone950
 import com.spruceid.mobilesdkexample.ui.theme.Inter
 import com.spruceid.mobilesdkexample.utils.ErrorToast
 import com.spruceid.mobilesdkexample.utils.SimpleAlertDialog
+import com.spruceid.mobilesdkexample.utils.WarningToast
 import com.spruceid.mobilesdkexample.utils.credentialTypeDisplayName
 import org.json.JSONObject
 
@@ -69,6 +70,9 @@ private fun claimedIssuer(namespaces: JSONObject): String? {
 fun VerifierMDocResultView(
     documents: List<VerifiedDocument>,
     failedDocTypes: List<String>,
+    // Checks that could not be completed, such as an unreachable CRL. The documents they refer
+    // to still verified, so these are shown alongside the result and never in place of it.
+    warnings: List<String> = emptyList(),
     responseProcessingErrors: String? = null,
     onClose: () -> Unit,
     logVerification: (String, String, String) -> Unit,
@@ -149,6 +153,12 @@ fun VerifierMDocResultView(
                         }
                     }
                 )
+                if (warnings.isNotEmpty()) {
+                    SimpleAlertDialog(
+                        message = warnings.joinToString("\n\n"),
+                        trigger = { WarningToast("Verification warnings") }
+                    )
+                }
             }
 
             sections.forEach { section ->

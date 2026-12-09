@@ -373,6 +373,7 @@ public struct MDocReaderView: View {
                 VerifierMdocResultView(
                     documents: r.data.documents,
                     failedDocTypes: r.data.failedDocTypes,
+                    warnings: r.data.warnings,
                     responseProcessingErrors: r.data.errors,
                     onClose: {
                         onCancel()

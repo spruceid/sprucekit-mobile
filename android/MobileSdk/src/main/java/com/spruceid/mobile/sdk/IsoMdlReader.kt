@@ -13,6 +13,8 @@ import com.spruceid.mobile.sdk.rs.VerifiedDocument
 import com.spruceid.mobile.sdk.rs.establishSession
 import com.spruceid.mobile.sdk.rs.ReaderHandover
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * @param requestedItems data elements to request, keyed by document type, then namespace, then
@@ -116,6 +118,13 @@ class IsoMdlReader(
         }
     }
 
+    /**
+     * Verifies the holder's response and returns the documents that passed.
+     *
+     * Blocking: verification can fetch certificate revocation lists over the network, for up
+     * to several seconds per CRL URL. Never call this on the main thread or from a
+     * [BLESessionStateDelegate] callback, which runs on the BLE thread. Use [verifyResponse].
+     */
     fun handleResponse(response: ByteArray): List<VerifiedDocument> {
         try {
             val responseData =
@@ -126,17 +135,27 @@ class IsoMdlReader(
         }
     }
 
+    /**
+     * Verifies the holder's response.
+     *
+     * Blocking: verification can fetch certificate revocation lists over the network, for up
+     * to several seconds per CRL URL. Never call this on the main thread or from a
+     * [BLESessionStateDelegate] callback, which runs on the BLE thread. Use [verifyResponse].
+     */
     fun handleMdlReaderResponseData(response: ByteArray): MdlReaderResponseData {
         try {
             val data =
                 com.spruceid.mobile.sdk.rs.handleResponse(session, response, certificateProfiles)
             // Diagnostic: surface what handleResponse produced so a capture can
             // tell "empty/failed parse" from "parsed but unverified". `errors`
-            // is the JSON-encoded per-category error map from isomdl.
+            // is the JSON-encoded per-category error map from isomdl. `warnings`
+            // lists checks that could not be completed (for example an
+            // unreachable CRL) on documents that otherwise verified.
             Log.d(
                 "IsoMdlReader",
                 "handleResponse: verified=${data.documents.map { it.docType }}, " +
                     "failed=${data.failedDocTypes}, " +
+                    "warnings=${data.warnings}, " +
                     "errors=${data.errors}"
             )
             return data
@@ -145,6 +164,18 @@ class IsoMdlReader(
             throw e
         }
     }
+
+    /**
+     * Verifies the holder's response on [Dispatchers.IO], as [handleMdlReaderResponseData] does,
+     * without blocking the caller. Safe to start from a [BLESessionStateDelegate] callback:
+     * launch it in a coroutine there, and the BLE thread is released at once.
+     *
+     * @throws MdlReaderResponseException if the response cannot be processed at all. A
+     *   response whose documents fail verification is not an exception: those failures are in
+     *   the returned [MdlReaderResponseData].
+     */
+    suspend fun verifyResponse(response: ByteArray): MdlReaderResponseData =
+        withContext(Dispatchers.IO) { handleMdlReaderResponseData(response) }
 
     private fun updateResponseData(data: ByteArray): Boolean {
         // Handle mDL response when Reader is Central (Client)

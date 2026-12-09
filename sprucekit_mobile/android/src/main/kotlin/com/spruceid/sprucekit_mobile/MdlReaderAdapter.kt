@@ -25,6 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Adapter implementing the MdlReader Pigeon interface for Android.
@@ -56,6 +57,14 @@ internal class MdlReaderAdapter(
 
     private var nfcEngagement: NfcReaderEngagement? = null
     private var reader: IsoMdlReader? = null
+
+    /**
+     * The BLE events of the current session, handled in order on the main
+     * thread. Replaced for each session and closed by [cleanupInternal], so
+     * it also tells a current session's events from those of one that was
+     * cancelled.
+     */
+    private var session: SessionEventQueue? = null
     private var flutterCallback: MdlReaderCallback? = null
     private var currentState: MdlReaderStateUpdate =
         MdlReaderStateUpdate(state = MdlReaderState.UNINITIALIZED)
@@ -212,17 +221,24 @@ internal class MdlReaderAdapter(
             return
         }
 
+        // BLE callbacks fire on Android's Bluetooth executor, not main, and
+        // Pigeon callbacks must run on main. The queue hops to main and keeps
+        // the session's events in order while a response is being verified
+        // off the main thread.
+        val session = SessionEventQueue(mainScope) { e ->
+            Log.e(TAG, "BLE session event failed", e)
+        }
+        this.session = session
+
         val bleCallback = object : BLESessionStateDelegate() {
             override fun update(state: Map<String, Any>) {
-                // Hop to main thread; BLE callbacks fire on Android's
-                // Bluetooth executor, not main, and Pigeon callbacks must
-                // run on main.
-                mainScope.launch { handleBleStateUpdate(state) }
+                session.post { handleBleStateUpdate(session, state) }
             }
 
             override fun error(error: Exception) {
                 Log.e(TAG, "BLE error", error)
-                mainScope.launch {
+                session.post {
+                    if (session !== this@MdlReaderAdapter.session) return@post
                     updateState(
                         MdlReaderStateUpdate(
                             state = MdlReaderState.ERROR,
@@ -269,8 +285,21 @@ internal class MdlReaderAdapter(
      * We call [IsoMdlReader.handleMdlReaderResponseData] here to run the
      * full Rust `handleResponse` (decrypt + parse + verify issuer signature
      * + verify cert chain to trust anchor + verify device auth).
+     *
+     * That call blocks: it may fetch a certificate revocation list, with a
+     * timeout of several seconds per URL. It runs on [Dispatchers.IO] so the
+     * main thread stays free for the UI and for [cancel]; a slow fetch on
+     * main risks an ANR. This function suspends meanwhile, and [session]
+     * holds the session's later events until it returns.
+     *
+     * Events of a session that is no longer current are dropped, including a
+     * verification result that arrives after [cancel].
      */
-    private fun handleBleStateUpdate(state: Map<String, Any>) {
+    private suspend fun handleBleStateUpdate(
+        session: SessionEventQueue,
+        state: Map<String, Any>,
+    ) {
+        if (session !== this.session) return
         when {
             state.containsKey("mdl") -> {
                 val raw = state["mdl"] as? ByteArray
@@ -294,15 +323,20 @@ internal class MdlReaderAdapter(
                     )
                     return
                 }
-                try {
-                    val parsed = current.handleMdlReaderResponseData(raw)
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { current.handleMdlReaderResponseData(raw).toPigeon() }
+                }
+                // Back on main. The session may have been cancelled or
+                // replaced while the response was being verified.
+                if (session !== this.session) return
+                result.onSuccess { response ->
                     updateState(
                         MdlReaderStateUpdate(
                             state = MdlReaderState.SUCCESS,
-                            response = parsed.toPigeon(),
+                            response = response,
                         ),
                     )
-                } catch (e: Exception) {
+                }.onFailure { e ->
                     Log.e(TAG, "handleResponse failed", e)
                     updateState(
                         MdlReaderStateUpdate(
@@ -364,6 +398,8 @@ internal class MdlReaderAdapter(
     private fun cleanupInternal() {
         nfcEngagement?.release()
         nfcEngagement = null
+        session?.close()
+        session = null
         reader = null
     }
 
@@ -398,6 +434,7 @@ internal class MdlReaderAdapter(
         return MdlReadResponse(
             verifiedResponseJson = verifiedJson,
             failedDocTypes = failedDocTypes,
+            warnings = warnings,
             errors = errors,
         )
     }

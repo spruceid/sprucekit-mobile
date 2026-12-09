@@ -216,6 +216,7 @@ class MdlReadResponse {
   MdlReadResponse({
     required this.verifiedResponseJson,
     required this.failedDocTypes,
+    required this.warnings,
     this.errors,
   });
 
@@ -228,6 +229,16 @@ class MdlReadResponse {
   /// Unauthenticated labels, carried only so the UI can name what it could
   /// not verify; the reasons are in [errors]. Never decide anything on these.
   List<String> failedDocTypes;
+
+  /// Checks that could not be completed on documents that otherwise verified,
+  /// for example a certificate revocation list that could not be fetched.
+  ///
+  /// A warning does not fail a document: the affected document is still in
+  /// [verifiedResponseJson]. Per-document warnings are prefixed with the
+  /// document's doctype. Empty when every check ran. An empty list is the
+  /// only way to tell "checked and clean" from "could not check", so show
+  /// these to the user or apply your own policy to them.
+  List<String> warnings;
 
   /// JSON-encoded diagnostics, or null when nothing went wrong. Shaped as:
   /// ```
@@ -253,6 +264,7 @@ class MdlReadResponse {
     return <Object?>[
       verifiedResponseJson,
       failedDocTypes,
+      warnings,
       errors,
     ];
   }
@@ -265,7 +277,8 @@ class MdlReadResponse {
     return MdlReadResponse(
       verifiedResponseJson: result[0]! as String,
       failedDocTypes: (result[1]! as List<Object?>).cast<String>(),
-      errors: result[2] as String?,
+      warnings: (result[2]! as List<Object?>).cast<String>(),
+      errors: result[3] as String?,
     );
   }
 
@@ -278,7 +291,7 @@ class MdlReadResponse {
     if (identical(this, other)) {
       return true;
     }
-    return _deepEquals(verifiedResponseJson, other.verifiedResponseJson) && _deepEquals(failedDocTypes, other.failedDocTypes) && _deepEquals(errors, other.errors);
+    return _deepEquals(verifiedResponseJson, other.verifiedResponseJson) && _deepEquals(failedDocTypes, other.failedDocTypes) && _deepEquals(warnings, other.warnings) && _deepEquals(errors, other.errors);
   }
 
   @override

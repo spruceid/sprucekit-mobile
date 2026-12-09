@@ -30,6 +30,9 @@ private struct MdocResultSection: Identifiable {
 struct VerifierMdocResultView: View {
     let documents: [VerifiedDocument]
     let failedDocTypes: [String]
+    /// Checks that could not be completed, such as an unreachable CRL. The documents they refer
+    /// to still verified, so these are shown alongside the result and never in place of it.
+    let warnings: [String]
     let responseProcessingErrors: String?
     var onClose: () -> Void
     var logVerification: (String, String, String) -> Void
@@ -44,16 +47,19 @@ struct VerifierMdocResultView: View {
     var issuer: String
 
     @State var showResponseProcessingErrors = false
+    @State var showWarnings = false
 
     init(
         documents: [VerifiedDocument],
         failedDocTypes: [String],
+        warnings: [String] = [],
         responseProcessingErrors: String?,
         onClose: @escaping () -> Void,
         logVerification: @escaping (String, String, String) -> Void
     ) {
         self.documents = documents
         self.failedDocTypes = failedDocTypes
+        self.warnings = warnings
         self.responseProcessingErrors = responseProcessingErrors
         self.onClose = onClose
         self.logVerification = logVerification
@@ -99,6 +105,12 @@ struct VerifierMdocResultView: View {
                             showResponseProcessingErrors = true
                         }
                 }
+                if !warnings.isEmpty {
+                    ToastWarning(message: "Verification warnings")
+                        .onTapGesture {
+                            showWarnings = true
+                        }
+                }
                 ForEach(sections) { section in
                     // A single document is already named by the header, so only label sections
                     // when there is more than one to tell apart.
@@ -133,6 +145,12 @@ struct VerifierMdocResultView: View {
             SimpleAlertDialog(
                 isPresented: $showResponseProcessingErrors,
                 message: responseProcessingErrors
+            )
+        })
+        .overlay(content: {
+            SimpleAlertDialog(
+                isPresented: $showWarnings,
+                message: warnings.joined(separator: "\n\n")
             )
         })
     }
