@@ -654,7 +654,10 @@ mod tests {
     use isomdl::{
         definitions::{
             device_request::{self, DataElements},
-            x509::trust_anchor::{PemTrustAnchor, TrustAnchorRegistry, TrustPurpose},
+            x509::{
+                revocation::RevocationFetcher,
+                trust_anchor::{PemTrustAnchor, TrustAnchorRegistry, TrustPurpose},
+            },
         },
         presentation::reader,
     };
@@ -662,7 +665,7 @@ mod tests {
     use crate::{
         crypto::{KeyAlias, KeyStore, RustTestKeyManager},
         local_store,
-        mdl::revocation::test_crl,
+        mdl::revocation::{test_crl, CRL_FETCHER},
         util::generate_test_mdl_with_crl_url,
         ReaderHandover,
     };
@@ -1003,17 +1006,26 @@ mod tests {
         assert!(res.warnings.iter().any(|w| w.contains("revocation status")));
     }
 
-    /// The condition the stale-cache policy rests on. When a refresh fails, the fetcher hands
-    /// isomdl a CRL that is past its `nextUpdate` (see `mdl::revocation`). That CRL says the
-    /// document signer is not revoked, and it no longer has the authority to say so: the
-    /// verification must carry a warning, never pass as a clean revocation check.
+    /// The condition isomdl's stale-on-error policy rests on. When a refresh fails, the fetcher
+    /// hands isomdl a CRL that is past its `nextUpdate`. That CRL says the document signer is not
+    /// revoked, and it no longer has the authority to say so: the verification must carry a
+    /// warning, never pass as a clean revocation check.
     #[test_log::test(tokio::test(flavor = "multi_thread"))]
     async fn an_expired_cached_crl_verifies_the_document_with_a_warning() {
         let (iaca, iaca_key) = iaca();
         let server = MockServer::start().await;
         let crl_path = test_crl::unique_path();
         let url = format!("{}{crl_path}", server.uri());
-        // The refresh fails, so the fetcher falls back to the cached CRL.
+        // Genuine, revokes nothing, expired a minute ago: served once, to fill the cache. The
+        // refresh then fails, so the fetcher falls back to the cached CRL.
+        let expired = test_crl::build(&iaca, &iaca_key, &[], -60);
+        Mock::given(method("GET"))
+            .and(path(crl_path.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(expired))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
         Mock::given(method("GET"))
             .and(path(crl_path.as_str()))
             .respond_with(ResponseTemplate::new(500))
@@ -1030,9 +1042,10 @@ mod tests {
         let (mdl, _) =
             generate_test_mdl_with_crl_url(key_manager.clone(), key_alias.clone(), &url).unwrap();
 
-        // Genuine, revokes nothing, expired a minute ago, fetched half an hour ago.
-        let expired = test_crl::build(&iaca, &iaca_key, &[], -60);
-        test_crl::seed_cache(&url, &expired, std::time::Duration::from_secs(30 * 60));
+        CRL_FETCHER
+            .fetch_crl(&url)
+            .await
+            .expect("the expired CRL is fetched and cached");
 
         let res = present_to_reader(mdl, key_manager, key_alias).await;
 
