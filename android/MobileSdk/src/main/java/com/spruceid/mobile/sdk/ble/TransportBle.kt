@@ -28,7 +28,8 @@ class TransportBle {
         ident: ByteArray,
         updateRequestData: ((data: ByteArray) -> Boolean)? = null,
         callback: BLESessionStateDelegate?,
-        encodedEDeviceKeyBytes: ByteArray
+        encodedEDeviceKeyBytes: ByteArray,
+        peripheralCentralListener: PeripheralCentralListener? = null,
     ) {
 
         /**
@@ -76,7 +77,7 @@ class TransportBle {
             logger.d("Selecting Peripheral Server Holder")
 
             transportBlePeripheralServerHolder = TransportBlePeripheralServerHolder(
-                application, serviceUUID, updateRequestData, callback
+                application, serviceUUID, updateRequestData, callback, peripheralCentralListener
             )
             transportBlePeripheralServerHolder.start()
         }
@@ -106,6 +107,15 @@ class TransportBle {
 
         if (this::transportBlePeripheralServerHolder.isInitialized) {
             transportBlePeripheralServerHolder.send(payload)
+        }
+    }
+
+    /**
+     * Holder in peripheral server mode: drop the current central and keep advertising.
+     */
+    fun dropCentral() {
+        if (this::transportBlePeripheralServerHolder.isInitialized) {
+            transportBlePeripheralServerHolder.dropCentral()
         }
     }
 

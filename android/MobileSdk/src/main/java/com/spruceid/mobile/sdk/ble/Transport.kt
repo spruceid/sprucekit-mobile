@@ -55,6 +55,8 @@ class Transport(
      * @param updateRequestData Callback for processing incoming data requests
      * @param callback Delegate for BLE session state updates
      * @param encodedEDeviceKeyBytes Encoded device key for reader authentication
+     * @param peripheralCentralListener Holder in peripheral server mode: decides whether a central
+     *   that goes away before a session is established is dropped (see [PreSessionGuard])
      */
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     fun initialize(
@@ -65,7 +67,8 @@ class Transport(
         ident: ByteArray,
         updateRequestData: ((data: ByteArray) -> Boolean)? = null,
         callback: BLESessionStateDelegate?,
-        encodedEDeviceKeyBytes: ByteArray = ByteArray(0)
+        encodedEDeviceKeyBytes: ByteArray = ByteArray(0),
+        peripheralCentralListener: PeripheralCentralListener? = null,
     ) {
         logger.i("Initializing transport: $deviceRetrieval/$deviceRetrievalOption")
         this.callback = callback
@@ -98,7 +101,8 @@ class Transport(
                         ident,
                         updateRequestData,
                         callback,
-                        encodedEDeviceKeyBytes
+                        encodedEDeviceKeyBytes,
+                        peripheralCentralListener
                     )
                 }
 
@@ -142,6 +146,15 @@ class Transport(
 
         logger.logDataTransfer("Sending", payload.size)
         transportBLE.send(payload)
+    }
+
+    /**
+     * Holder in peripheral server mode: drop the current central and keep advertising, for a
+     * central that failed before a session was established (see [PreSessionGuard]).
+     */
+    fun dropCentral() {
+        logger.i("Dropping the current central")
+        transportBLE.dropCentral()
     }
 
     /**

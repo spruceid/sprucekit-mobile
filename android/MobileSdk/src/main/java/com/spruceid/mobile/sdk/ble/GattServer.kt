@@ -267,6 +267,11 @@ class GattServer(
                             callback.onPeerConnected()
                         }
                     } else if (value[0].toInt() == 0x02) {
+                        if (currentConnection == null && !isReaderServer) {
+                            // No central started, so there is no session to end.
+                            logger.i("Ignoring END (0x02) from ${device.address}: no central started")
+                            return
+                        }
                         callback.onTransportSpecificSessionTermination()
                     } else {
                         callback.onError(Error("Invalid byte ${value[0]} for state characteristic"))
@@ -809,6 +814,70 @@ class GattServer(
         }
     }
 
+    /**
+     * Drop the current central but keep the server and its service, so that another central can
+     * connect and write State `0x01`. Used in the Holder role for a central that failed before a
+     * session was established (see [PreSessionGuard]).
+     *
+     * The link is released, the receive and send buffers are cleared, and an L2CAP channel from
+     * that central is closed. The L2CAP server keeps listening.
+     */
+    fun dropCurrentCentral() {
+        val device = currentConnection ?: return
+        currentConnection = null
+        logger.i("Dropping central ${device.address}")
+
+        clearCentralState()
+
+        synchronized(heldLinks) { heldLinks.remove(device.address) }
+        try {
+            gattServer?.cancelConnection(device)
+        } catch (error: SecurityException) {
+            logger.w("Could not release the link to ${device.address}: ${error.message}")
+        }
+    }
+
+    /**
+     * Get ready for another central after the current one disconnected, so that the server and
+     * its service stay up. Used in the Holder role when the disconnect came before a session was
+     * established (see [PreSessionGuard]).
+     *
+     * Clears what the disconnected central left behind, as [dropCurrentCentral] does: a partial
+     * message in the receive buffer, the send queue, and its L2CAP channel. The L2CAP server
+     * keeps listening. Does nothing if another central already wrote State `0x01`.
+     */
+    fun clearAfterPeerDisconnected() {
+        if (currentConnection != null) return
+        logger.i("Clearing the disconnected central's state")
+        clearCentralState()
+    }
+
+    /**
+     * Clear the receive and send buffers and close the current L2CAP channel, then accept the
+     * next L2CAP connection. Called once the central they belong to is gone.
+     */
+    private fun clearCentralState() {
+        reset()
+        synchronized(queueLock) {
+            writeIsOutstanding = false
+        }
+
+        val socket = l2capSocket
+        if (socket != null) {
+            l2capSocket = null
+            try {
+                socket.close()
+            } catch (e: IOException) {
+                logger.i("Error closing the previous central's L2CAP socket: ${e.message}")
+            }
+            if (usingL2CAP && l2capServerSocket != null) {
+                threadPool.launchIO {
+                    acceptL2CAPConnection()
+                }
+            }
+        }
+    }
+
     /** Hold the link to [device] once. See [heldLinks]. */
     private fun holdLink(device: BluetoothDevice) {
         val server = gattServer ?: return
@@ -1007,8 +1076,11 @@ class GattServer(
     @SuppressLint("DefaultLocale")
     private fun readL2CAPData() {
         val buffer = ByteArray(L2CAP_BUFFER_SIZE)
+        // The socket this thread reads. If its central is dropped, [l2capSocket] changes and
+        // nothing more from it is delivered.
+        val socket = l2capSocket
         val inputStream = try {
-            l2capSocket?.inputStream
+            socket?.inputStream
         } catch (e: IOException) {
             callback.onError(Error("Failed to get L2CAP input stream: ${e.message}"))
             return
@@ -1026,7 +1098,7 @@ class GattServer(
         var firstDataTime: Long = 0  // Track when first data arrived for accurate timing
 
         try {
-            while (!Thread.currentThread().isInterrupted && l2capSocket?.isConnected == true) {
+            while (!Thread.currentThread().isInterrupted && socket?.isConnected == true && l2capSocket === socket) {
                 // Use available() to check if data is ready without blocking indefinitely
                 if (inputStream.available() > 0) {
                     val bytesRead =
@@ -1079,7 +1151,7 @@ class GattServer(
                             }
 
                             logger.i("L2CAP message complete: ${message.size} bytes")
-                            callback.onMessageReceived(message)
+                            if (l2capSocket === socket) callback.onMessageReceived(message)
                             messageBuffer.reset()
                         }
                     }
@@ -1098,7 +1170,7 @@ class GattServer(
             Thread.currentThread().interrupt()
             logger.i("L2CAP read thread interrupted")
         } catch (e: IOException) {
-            if (!Thread.currentThread().isInterrupted) {
+            if (!Thread.currentThread().isInterrupted && l2capSocket === socket) {
                 callback.onError(Error("L2CAP read error: ${e.message}"))
             }
         } finally {
@@ -1124,7 +1196,7 @@ class GattServer(
                 }
 
                 logger.i("L2CAP final message: ${message.size} bytes")
-                callback.onMessageReceived(message)
+                if (l2capSocket === socket) callback.onMessageReceived(message)
             }
             logger.i("L2CAP read thread ending")
         }

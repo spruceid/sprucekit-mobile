@@ -7,6 +7,14 @@ protocol Transport {
 
     /// Signal the end of the session to the other party (ISO 18013-5 transport-specific session termination).
     func signalEnd()
+
+    /// mdoc peripheral server mode: drop the connected central and wait for another one. For a central that failed
+    /// before a session was established. Other transports do nothing.
+    func dropCentral()
+}
+
+extension Transport {
+    func dropCentral() {}
 }
 
 protocol TransportCallback: NSObject {

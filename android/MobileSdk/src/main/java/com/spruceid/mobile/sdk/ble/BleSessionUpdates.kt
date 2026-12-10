@@ -38,6 +38,14 @@ internal object BleSessionUpdates {
      */
     fun sessionEnded(): Map<String, Any> = mapOf("sessionEnded" to "")
 
+    /**
+     * Holder in peripheral server mode: a central failed before a session was established and
+     * was dropped. The session goes on and the holder keeps advertising. [count] centrals were
+     * dropped so far in this session.
+     */
+    fun centralDropped(count: Int, reason: String): Map<String, Any> =
+        mapOf("centralDropped" to mapOf("count" to count, "reason" to reason))
+
     /** Scan/connection attempt timed out. */
     fun timeout(): Map<String, Any> = mapOf("timeout" to "")
 
