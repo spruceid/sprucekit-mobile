@@ -145,24 +145,29 @@ internal class CredentialPackAdapter(private val context: Context) : CredentialP
 
                 var doctype: String? = null
                 var vct: String? = null
-                val claimsJson: String = when {
-                    parsed.asMsoMdoc() != null -> {
-                        val mdoc = parsed.asMsoMdoc()!!
-                        doctype = mdoc.doctype()
-                        mdoc.jsonEncodedDetailsAll().toString()
+                // The preview is thrown away, so its credential is wiped once the claims are read.
+                val claimsJson: String = try {
+                    when {
+                        parsed.asMsoMdoc() != null -> {
+                            val mdoc = parsed.asMsoMdoc()!!
+                            doctype = mdoc.doctype()
+                            mdoc.jsonEncodedDetailsAll().toString()
+                        }
+                        parsed.asJwtVc() != null -> parsed.asJwtVc()!!.credentialClaims().toString()
+                        parsed.asJsonVc() != null -> parsed.asJsonVc()!!.credentialClaims().toString()
+                        parsed.asSdJwt() != null -> parsed.asSdJwt()!!.credentialClaims().toString()
+                        parsed.asDcSdJwt() != null -> {
+                            val dcSdJwt = parsed.asDcSdJwt()!!
+                            vct = dcSdJwt.vct()
+                            dcSdJwt.credentialClaims().toString()
+                        }
+                        parsed.asCwt() != null -> parsed.asCwt()!!.credentialClaims().toString()
+                        else -> throw IllegalStateException(
+                            "Parsed credential did not match any known format accessor"
+                        )
                     }
-                    parsed.asJwtVc() != null -> parsed.asJwtVc()!!.credentialClaims().toString()
-                    parsed.asJsonVc() != null -> parsed.asJsonVc()!!.credentialClaims().toString()
-                    parsed.asSdJwt() != null -> parsed.asSdJwt()!!.credentialClaims().toString()
-                    parsed.asDcSdJwt() != null -> {
-                        val dcSdJwt = parsed.asDcSdJwt()!!
-                        vct = dcSdJwt.vct()
-                        dcSdJwt.credentialClaims().toString()
-                    }
-                    parsed.asCwt() != null -> parsed.asCwt()!!.credentialClaims().toString()
-                    else -> throw IllegalStateException(
-                        "Parsed credential did not match any known format accessor"
-                    )
+                } finally {
+                    parsed.wipe()
                 }
 
                 callback(Result.success(ParsedCredentialPreview(
@@ -229,12 +234,17 @@ internal class CredentialPackAdapter(private val context: Context) : CredentialP
                 val pack = packs[packId]
                 if (pack != null) {
                     pack.remove(storageManager, userHash)
+                    // Out of the shared map first, so no other adapter picks up wiped credentials.
+                    packs.remove(packId)
+                    pack.wipe()
                 } else {
                     // Pack not in memory — load from storage so we can remove its credentials too
                     val uuid = runCatching { UUID.fromString(packId) }.getOrNull()
                     if (uuid != null) {
-                        SdkCredentialPack.load(storageManager, uuid, userHash)
-                            ?.remove(storageManager, userHash)
+                        SdkCredentialPack.load(storageManager, uuid, userHash)?.let {
+                            it.remove(storageManager, userHash)
+                            it.wipe()
+                        }
                     }
                 }
                 packs.remove(packId)
@@ -249,6 +259,10 @@ internal class CredentialPackAdapter(private val context: Context) : CredentialP
 
     override fun releasePack(packId: String) {
         packs.remove(packId)
+    }
+
+    override fun wipePack(packId: String) {
+        packs.remove(packId)?.wipe()
     }
 
     override fun listPacks(): List<String> {

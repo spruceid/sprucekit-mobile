@@ -60,6 +60,7 @@ use openidvp_draft18::{
 use serde_json::{json, Value as Json};
 use sha2::{Digest, Sha256};
 use url::Url;
+use zeroize::Zeroizing;
 
 use super::{
     build_response::build_response,
@@ -767,10 +768,11 @@ fn build_draft18_dcql_response(
     dcql_query: &Draft18DcqlQuery,
     device_response: isomdl::definitions::DeviceResponse,
 ) -> Result<Draft18AuthorizationResponse> {
-    let device_response = BASE64_URL_SAFE_NO_PAD.encode(
+    // The CBOR holds the disclosed claims, so it is zeroized once encoded.
+    let device_response = BASE64_URL_SAFE_NO_PAD.encode(Zeroizing::new(
         isomdl::cbor::to_vec(&device_response)
             .context("failed to encode device response as CBOR")?,
-    );
+    ));
 
     let credential_query_id = dcql_query
         .credentials()
@@ -790,9 +792,14 @@ fn build_draft18_dcql_response(
         payload["state"] = json!(state?.0);
     }
 
+    // The payload carries the device response with the disclosed claims, so only its keys are
+    // logged.
     tracing::info!(
-        "Submitting draft18 DCQL response payload: {}",
-        serde_json::to_string(&payload).unwrap_or_else(|_| "<payload serialization failed>".into())
+        "Submitting draft18 DCQL response payload keys={:?}",
+        payload
+            .as_object()
+            .map(|obj| obj.keys().collect::<Vec<_>>())
+            .unwrap_or_default()
     );
 
     build_draft18_encrypted_response(request, payload)
@@ -804,9 +811,10 @@ fn build_draft18_presentation_definition_response(
     device_response: isomdl::definitions::DeviceResponse,
     mdoc_generated_nonce: &str,
 ) -> Result<Draft18AuthorizationResponse> {
-    let device_response = BASE64_URL_SAFE_NO_PAD.encode(
+    // The CBOR holds the disclosed claims, so it is zeroized once encoded.
+    let device_response = BASE64_URL_SAFE_NO_PAD.encode(Zeroizing::new(
         cbor::to_vec(&device_response).context("failed to encode device response as CBOR")?,
-    );
+    ));
 
     let presentation_submission = Draft18PresentationSubmission::new(
         uuid::Uuid::new_v4(),

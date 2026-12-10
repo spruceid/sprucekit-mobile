@@ -1,4 +1,4 @@
-use crate::credential::Credential;
+use crate::credential::{Credential, Wipeable};
 use crate::crypto::KeyAlias;
 use crate::http_client::HttpClient;
 use crate::verifier::crypto::{CoseP256Verifier, Crypto, DefaultVerifier};
@@ -21,6 +21,7 @@ use std::sync::Arc;
 use time::{Date, OffsetDateTime};
 use time_macros::format_description;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use cose_rs::sign1::VerificationResult;
 use uniffi::deps::anyhow::anyhow;
@@ -29,7 +30,7 @@ use x509_cert::{certificate::CertificateInner, der::Encode};
 #[derive(uniffi::Object, Debug, Clone)]
 pub struct Cwt {
     id: Uuid,
-    payload: Vec<u8>,
+    payload: Wipeable<Vec<u8>>,
     cwt: CoseSign1,
     claims: ClaimsSet,
     key_alias: Option<KeyAlias>,
@@ -40,13 +41,13 @@ impl Cwt {
     #[uniffi::constructor]
     pub fn new_from_bytes(payload: Vec<u8>) -> Result<Arc<Self>, CwtError> {
         let id = Uuid::new_v4();
-        Ok(Self::from_bytes(id, payload)?.into())
+        Ok(Self::from_bytes(id, Zeroizing::new(payload))?.into())
     }
 
     #[uniffi::constructor]
     pub fn new_from_base10(payload: String) -> Result<Arc<Self>, CwtError> {
         let id = Uuid::new_v4();
-        Ok(Self::from_base10(id, payload.as_bytes().to_vec())?.into())
+        Ok(Self::from_base10(id, payload.into_bytes())?.into())
     }
 
     /// The VdcCollection ID for this credential.
@@ -218,7 +219,9 @@ impl Cwt {
 }
 
 impl Cwt {
-    pub(crate) fn from_bytes(id: Uuid, bytes: Vec<u8>) -> Result<Self, CwtError> {
+    /// Parses a CWT from its COSE bytes. The bytes become the stored payload,
+    /// and they are zeroized if parsing fails.
+    pub(crate) fn from_bytes(id: Uuid, mut bytes: Zeroizing<Vec<u8>>) -> Result<Self, CwtError> {
         let cwt: CoseSign1 =
             serde_cbor::from_slice(&bytes).map_err(|e| CwtError::CborDecoding(e.to_string()))?;
 
@@ -229,24 +232,32 @@ impl Cwt {
 
         Ok(Cwt {
             id,
-            payload: bytes,
+            payload: Wipeable::new(std::mem::take(&mut *bytes)),
             cwt,
             claims,
             key_alias: None,
         })
     }
 
+    /// Parses a CWT from its base10 QR form. The input becomes the stored
+    /// payload, and the decoded byte buffers are zeroized on return. The big
+    /// integer used to decode the base10 digits is not.
     pub(crate) fn from_base10(id: Uuid, payload: Vec<u8>) -> Result<Self, CwtError> {
-        let raw_payload = payload.clone();
-        let payload =
-            String::from_utf8(payload).map_err(|e| CwtError::CwsPayloadDecode(e.to_string()))?;
-        let base10_str = payload.strip_prefix('9').ok_or(CwtError::Base10Decode)?;
-        let compressed_cwt_bytes = BigUint::from_str_radix(base10_str, 10)
-            .map_err(|_| CwtError::Base10Decode)?
-            .to_bytes_be();
+        let mut payload = Zeroizing::new(payload);
+        let base10_str = std::str::from_utf8(&payload)
+            .map_err(|e| CwtError::CwsPayloadDecode(e.to_string()))?
+            .strip_prefix('9')
+            .ok_or(CwtError::Base10Decode)?;
+        let compressed_cwt_bytes = Zeroizing::new(
+            BigUint::from_str_radix(base10_str, 10)
+                .map_err(|_| CwtError::Base10Decode)?
+                .to_bytes_be(),
+        );
 
-        let cwt_bytes = miniz_oxide::inflate::decompress_to_vec(&compressed_cwt_bytes)
-            .map_err(|e| CwtError::Decompression(e.to_string()))?;
+        let cwt_bytes = Zeroizing::new(
+            miniz_oxide::inflate::decompress_to_vec(&compressed_cwt_bytes)
+                .map_err(|e| CwtError::Decompression(e.to_string()))?,
+        );
 
         let cwt: CoseSign1 = serde_cbor::from_slice(&cwt_bytes)
             .map_err(|e| CwtError::CborDecoding(e.to_string()))?;
@@ -258,7 +269,7 @@ impl Cwt {
 
         Ok(Cwt {
             id,
-            payload: raw_payload,
+            payload: Wipeable::new(std::mem::take(&mut *payload)),
             cwt,
             claims,
             key_alias: None,
@@ -516,7 +527,14 @@ impl Cwt {
     }
 
     pub fn payload(&self) -> Vec<u8> {
-        self.payload.clone()
+        self.payload.with(Vec::clone)
+    }
+
+    /// Zeroizes the raw payload in place. The parsed COSE structure and claims
+    /// are third party types that cannot be zeroized, so they stay in memory
+    /// until the last reference to this credential is dropped.
+    pub(crate) fn wipe(&self) {
+        self.payload.wipe();
     }
 }
 

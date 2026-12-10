@@ -465,6 +465,18 @@ class CredentialPack {
     fun list(): List<ParsedCredential> = this.credentials
 
     /**
+     * End of life call: zeroizes the raw encodings of every credential in this pack, see
+     * `ParsedCredential.wipe()` for what each format wipes.
+     *
+     * Call it when the pack is no longer needed, for example after [remove] or on sign out, and do
+     * not use the pack after. The credentials are shared objects, so a presentation or another
+     * pack that holds one of them sees it wiped too. The pack is not changed in storage.
+     */
+    fun wipe() {
+        list().forEach { it.wipe() }
+    }
+
+    /**
      * Persists the CredentialPack in the StorageManager, and persists all Credentials in the
      * VdcCollection.
      *
@@ -485,13 +497,21 @@ class CredentialPack {
         val vdcCollection = VdcCollection(storage)
         try {
             list().forEach {
-                if (vdcCollection.get(it.id()) == null) {
+                val stored = vdcCollection.get(it.id())
+                if (stored == null) {
                     Log.d(
                         "sprucekit", "Saving credential '${it.id()}' " +
                                 "to the VdcCollection"
                     )
-                    vdcCollection.add(it.intoGenericForm())
+                    // The FFI call copies the payload into Rust, so this copy can be zeroed.
+                    val credential = it.intoGenericForm()
+                    try {
+                        vdcCollection.add(credential)
+                    } finally {
+                        credential.payload.fill(0)
+                    }
                 } else {
+                    stored.payload.fill(0)
                     Log.d(
                         "sprucekit", "Skipped saving credential '${it.id()}' " +
                                 "to the VdcCollection as it already exists"
@@ -744,6 +764,9 @@ class CredentialPackContents {
                         )
                         unloadedCredentialIds.add(it)
                         return@mapNotNull null
+                    } finally {
+                        // Parsing copies the payload into Rust, so this copy is no longer needed.
+                        credential.payload.fill(0)
                     }
                 }
                 .toMutableList()
@@ -753,6 +776,9 @@ class CredentialPackContents {
 
     @Throws(SavingException::class)
     internal suspend fun save(storage: StorageManagerInterface, scope: String? = null) {
+        // The array is not zeroed after the write. It holds only ids, and a
+        // StorageManagerInterface implementation may keep the array it is given (an in-memory
+        // store does), so zeroing it would erase the stored pack.
         try {
             storage.add(storageKey(scope), toBytes())
         } catch (e: Exception) {

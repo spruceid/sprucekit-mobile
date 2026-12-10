@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::credential::{Credential, CredentialFormat};
+use crate::credential::{Credential, CredentialFormat, Wipeable};
 use crate::crypto::KeyAlias;
 use crate::CredentialType;
 
@@ -29,7 +29,7 @@ const DEFAULT_TYPE: &str = "OpticalBarcodeCredential";
 pub struct OpticalBarcodeCred {
     id: Uuid,
     /// Verbatim JSON-LD VC bytes as received from the issuer.
-    raw_jsonld: String,
+    raw_jsonld: Wipeable<String>,
     /// Cached `type` value, extracted from the JSON-LD `type` array. The most
     /// specific (non-`VerifiableCredential`) entry wins; falls back to
     /// `OpticalBarcodeCredential` if the array contains only generic types.
@@ -53,7 +53,7 @@ impl OpticalBarcodeCred {
         let cred_type = extract_type(&value)?;
         Ok(Arc::new(Self {
             id,
-            raw_jsonld: jsonld,
+            raw_jsonld: Wipeable::new(jsonld),
             cred_type,
         }))
     }
@@ -64,7 +64,7 @@ impl OpticalBarcodeCred {
 
     /// Verbatim JSON-LD VC string, as received from the issuer.
     pub fn raw_jsonld(&self) -> String {
-        self.raw_jsonld.clone()
+        self.raw_jsonld.with(String::clone)
     }
 
     pub fn r#type(&self) -> CredentialType {
@@ -121,13 +121,18 @@ impl OpticalBarcodeCred {
         Self::new_with_id(credential.id, jsonld)
     }
 
+    /// Zeroizes the verbatim JSON-LD in place.
+    pub(crate) fn wipe(&self) {
+        self.raw_jsonld.wipe();
+    }
+
     /// Encode as the generic [`Credential`] form for storage.
     pub(crate) fn to_credential(&self) -> Credential {
         Credential {
             id: self.id,
             format: CredentialFormat::OpticalBarcodeCredential,
             r#type: self.cred_type.clone(),
-            payload: self.raw_jsonld.as_bytes().to_vec(),
+            payload: self.raw_jsonld.with(|jsonld| jsonld.as_bytes().to_vec()),
             key_alias: None,
         }
     }
@@ -275,6 +280,16 @@ mod tests {
         assert_eq!(rehydrated.id(), original.id());
         assert_eq!(rehydrated.r#type().0, original.r#type().0);
         assert_eq!(rehydrated.raw_jsonld(), original.raw_jsonld());
+    }
+
+    #[test]
+    fn wipe_clears_raw_jsonld_for_every_handle() {
+        let cred = OpticalBarcodeCred::new(sample_jsonld()).expect("parse");
+        let parsed =
+            crate::credential::ParsedCredential::new_optical_barcode_credential(cred.clone());
+        parsed.wipe();
+        assert!(cred.raw_jsonld().is_empty());
+        assert!(cred.to_credential().payload.is_empty());
     }
 
     #[test]
