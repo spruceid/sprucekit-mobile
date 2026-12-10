@@ -298,6 +298,37 @@ enum class MdlNfcAvailability(val raw: Int) {
 }
 
 /**
+ * Outcome of ISO 18013-5 reader authentication for a request
+ *
+ * Informational: the SDK does not filter the requested items on it, because
+ * ISO 18013-5 7.2.1 says an mDL shall not require reader authentication for
+ * mandatory data elements. The app decides what to show or allow.
+ */
+enum class MdlReaderAuthenticationStatus(val raw: Int) {
+  /**
+   * The reader signed the request with a certificate that chains to one of
+   * the reader trust anchors, and the signature verified.
+   */
+  VALID(0),
+  /**
+   * The reader signed the request, but the signature or its certificate
+   * chain did not verify.
+   */
+  INVALID(1),
+  /**
+   * Not checked: the reader did not sign the request, or no reader trust
+   * anchors were given.
+   */
+  UNCHECKED(2);
+
+  companion object {
+    fun ofRaw(raw: Int): MdlReaderAuthenticationStatus? {
+      return values().firstOrNull { it.raw == raw }
+    }
+  }
+}
+
+/**
  * Requested item from a namespace
  *
  * Generated class from Pigeon that represents data sent in messages.
@@ -444,7 +475,30 @@ data class MdlPresentationStateUpdate (
   /** Error message (only set when state is error) */
   val error: String? = null,
   /** NFC detail for an NFC tap based presentation, see [MdlNfcPhase] */
-  val nfcPhase: MdlNfcPhase? = null
+  val nfcPhase: MdlNfcPhase? = null,
+  /**
+   * Common name of the reader certificate (only set together with
+   * [itemsRequests])
+   *
+   * Null unless [readerAuthentication] is
+   * [MdlReaderAuthenticationStatus.valid]: an unverified name is only who the
+   * request claims to be from.
+   */
+  val readerName: String? = null,
+  /**
+   * Reader authentication outcome (only set together with [itemsRequests])
+   *
+   * [MdlReaderAuthenticationStatus.unchecked] means the reader did not sign
+   * the request or no reader trust anchors were given. Informational: the SDK
+   * does not filter [itemsRequests] on it (ISO 18013-5 7.2.1).
+   */
+  val readerAuthentication: MdlReaderAuthenticationStatus? = null,
+  /**
+   * Why [readerAuthentication] is not
+   * [MdlReaderAuthenticationStatus.valid], for logs and support (only set
+   * together with [itemsRequests]). Never an identity to show the user.
+   */
+  val readerAuthenticationErrors: String? = null
 )
  {
   companion object {
@@ -454,7 +508,10 @@ data class MdlPresentationStateUpdate (
       val itemsRequests = pigeonVar_list[2] as List<MdlItemsRequest>?
       val error = pigeonVar_list[3] as String?
       val nfcPhase = pigeonVar_list[4] as MdlNfcPhase?
-      return MdlPresentationStateUpdate(state, qrCodeUri, itemsRequests, error, nfcPhase)
+      val readerName = pigeonVar_list[5] as String?
+      val readerAuthentication = pigeonVar_list[6] as MdlReaderAuthenticationStatus?
+      val readerAuthenticationErrors = pigeonVar_list[7] as String?
+      return MdlPresentationStateUpdate(state, qrCodeUri, itemsRequests, error, nfcPhase, readerName, readerAuthentication, readerAuthenticationErrors)
     }
   }
   fun toList(): List<Any?> {
@@ -464,6 +521,9 @@ data class MdlPresentationStateUpdate (
       itemsRequests,
       error,
       nfcPhase,
+      readerName,
+      readerAuthentication,
+      readerAuthenticationErrors,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -474,7 +534,7 @@ data class MdlPresentationStateUpdate (
       return true
     }
     val other = other as MdlPresentationStateUpdate
-    return MdlPresentationPigeonUtils.deepEquals(this.state, other.state) && MdlPresentationPigeonUtils.deepEquals(this.qrCodeUri, other.qrCodeUri) && MdlPresentationPigeonUtils.deepEquals(this.itemsRequests, other.itemsRequests) && MdlPresentationPigeonUtils.deepEquals(this.error, other.error) && MdlPresentationPigeonUtils.deepEquals(this.nfcPhase, other.nfcPhase)
+    return MdlPresentationPigeonUtils.deepEquals(this.state, other.state) && MdlPresentationPigeonUtils.deepEquals(this.qrCodeUri, other.qrCodeUri) && MdlPresentationPigeonUtils.deepEquals(this.itemsRequests, other.itemsRequests) && MdlPresentationPigeonUtils.deepEquals(this.error, other.error) && MdlPresentationPigeonUtils.deepEquals(this.nfcPhase, other.nfcPhase) && MdlPresentationPigeonUtils.deepEquals(this.readerName, other.readerName) && MdlPresentationPigeonUtils.deepEquals(this.readerAuthentication, other.readerAuthentication) && MdlPresentationPigeonUtils.deepEquals(this.readerAuthenticationErrors, other.readerAuthenticationErrors)
   }
 
   override fun hashCode(): Int {
@@ -484,6 +544,9 @@ data class MdlPresentationStateUpdate (
     result = 31 * result + MdlPresentationPigeonUtils.deepHash(this.itemsRequests)
     result = 31 * result + MdlPresentationPigeonUtils.deepHash(this.error)
     result = 31 * result + MdlPresentationPigeonUtils.deepHash(this.nfcPhase)
+    result = 31 * result + MdlPresentationPigeonUtils.deepHash(this.readerName)
+    result = 31 * result + MdlPresentationPigeonUtils.deepHash(this.readerAuthentication)
+    result = 31 * result + MdlPresentationPigeonUtils.deepHash(this.readerAuthenticationErrors)
     return result
   }
 }
@@ -589,31 +652,36 @@ private open class MdlPresentationPigeonCodec : StandardMessageCodec() {
         }
       }
       132.toByte() -> {
-        return (readValue(buffer) as? List<Any?>)?.let {
-          MdlNamespaceItem.fromList(it)
+        return (readValue(buffer) as Long?)?.let {
+          MdlReaderAuthenticationStatus.ofRaw(it.toInt())
         }
       }
       133.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          MdlNamespaceRequest.fromList(it)
+          MdlNamespaceItem.fromList(it)
         }
       }
       134.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          MdlItemsRequest.fromList(it)
+          MdlNamespaceRequest.fromList(it)
         }
       }
       135.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          MdlPresentationStateUpdate.fromList(it)
+          MdlItemsRequest.fromList(it)
         }
       }
       136.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          MdlPresentationSuccess.fromList(it)
+          MdlPresentationStateUpdate.fromList(it)
         }
       }
       137.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          MdlPresentationSuccess.fromList(it)
+        }
+      }
+      138.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
           MdlPresentationError.fromList(it)
         }
@@ -635,28 +703,32 @@ private open class MdlPresentationPigeonCodec : StandardMessageCodec() {
         stream.write(131)
         writeValue(stream, value.raw.toLong())
       }
-      is MdlNamespaceItem -> {
+      is MdlReaderAuthenticationStatus -> {
         stream.write(132)
-        writeValue(stream, value.toList())
+        writeValue(stream, value.raw.toLong())
       }
-      is MdlNamespaceRequest -> {
+      is MdlNamespaceItem -> {
         stream.write(133)
         writeValue(stream, value.toList())
       }
-      is MdlItemsRequest -> {
+      is MdlNamespaceRequest -> {
         stream.write(134)
         writeValue(stream, value.toList())
       }
-      is MdlPresentationStateUpdate -> {
+      is MdlItemsRequest -> {
         stream.write(135)
         writeValue(stream, value.toList())
       }
-      is MdlPresentationSuccess -> {
+      is MdlPresentationStateUpdate -> {
         stream.write(136)
         writeValue(stream, value.toList())
       }
-      is MdlPresentationError -> {
+      is MdlPresentationSuccess -> {
         stream.write(137)
+        writeValue(stream, value.toList())
+      }
+      is MdlPresentationError -> {
+        stream.write(138)
         writeValue(stream, value.toList())
       }
       else -> super.writeValue(stream, value)
@@ -709,9 +781,13 @@ interface MdlPresentation {
    *
    * @param packId The credential pack ID containing the mDL
    * @param credentialId The credential ID of the mDL to present
+   * @param readerTrustAnchors PEM-encoded reader CA certificates to
+   *   authenticate the reader's request against. Null or empty reports
+   *   reader authentication as unchecked. Per ISO 18013-5 9.3.3 these come
+   *   from the issuing authority. The SDK ships none.
    * @return Result indicating success or error
    */
-  fun initializeQrPresentation(packId: String, credentialId: String, callback: (Result<MdlPresentationResult>) -> Unit)
+  fun initializeQrPresentation(packId: String, credentialId: String, readerTrustAnchors: List<String>?, callback: (Result<MdlPresentationResult>) -> Unit)
   /**
    * Whether this device can present over an NFC tap
    *
@@ -739,9 +815,10 @@ interface MdlPresentation {
    *
    * @param packId The credential pack ID containing the mDL
    * @param credentialId The credential ID of the mDL to present
+   * @param readerTrustAnchors See [initializeQrPresentation]
    * @return Result indicating success or error
    */
-  fun initializeNfcPresentation(packId: String, credentialId: String, callback: (Result<MdlPresentationResult>) -> Unit)
+  fun initializeNfcPresentation(packId: String, credentialId: String, readerTrustAnchors: List<String>?, callback: (Result<MdlPresentationResult>) -> Unit)
   /**
    * Get the current QR code URI for the presentation
    *
@@ -782,7 +859,8 @@ interface MdlPresentation {
             val args = message as List<Any?>
             val packIdArg = args[0] as String
             val credentialIdArg = args[1] as String
-            api.initializeQrPresentation(packIdArg, credentialIdArg) { result: Result<MdlPresentationResult> ->
+            val readerTrustAnchorsArg = args[2] as List<String>?
+            api.initializeQrPresentation(packIdArg, credentialIdArg, readerTrustAnchorsArg) { result: Result<MdlPresentationResult> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(MdlPresentationPigeonUtils.wrapError(error))
@@ -833,7 +911,8 @@ interface MdlPresentation {
             val args = message as List<Any?>
             val packIdArg = args[0] as String
             val credentialIdArg = args[1] as String
-            api.initializeNfcPresentation(packIdArg, credentialIdArg) { result: Result<MdlPresentationResult> ->
+            val readerTrustAnchorsArg = args[2] as List<String>?
+            api.initializeNfcPresentation(packIdArg, credentialIdArg, readerTrustAnchorsArg) { result: Result<MdlPresentationResult> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(MdlPresentationPigeonUtils.wrapError(error))
