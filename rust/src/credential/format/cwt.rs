@@ -614,3 +614,28 @@ pub enum CwtError {
     #[error("Status index out of bounds")]
     StatusIndexOutOfBounds,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::credential::{CredentialEncodingError, ParsedCredential};
+
+    // RFC 8392 appendix A.3: a signed CWT.
+    const RFC8392_COSE_SIGN1: &str = "d28443a10126a104524173796d6d657472696345434453413235365850a70175636f61703a2f2f61732e6578616d706c652e636f6d02656572696b77037818636f61703a2f2f6c696768742e6578616d706c652e636f6d041a5612aeb0051a5610d9f0061a5610d9f007420b7158405427c1ff28d23fbad1f29c4c7c6a555e601d6fa29f9179bc3d7438bacaca5acd08c8d4d4f96131680c429a01f85951ecee743a52b9b63632c57209120e1c9e30";
+
+    #[test]
+    fn wipe_clears_the_payload_and_blocks_storage() {
+        let bytes = hex::decode(RFC8392_COSE_SIGN1).unwrap();
+        let cwt = Cwt::new_from_bytes(bytes.clone()).expect("parse");
+        let parsed = ParsedCredential::new_cwt(cwt.clone());
+        assert_eq!(parsed.into_generic_form().expect("encode").payload, bytes);
+
+        parsed.wipe();
+        assert!(cwt.payload().is_empty());
+        assert!(parsed.as_cwt().unwrap().payload().is_empty());
+        assert!(matches!(
+            parsed.into_generic_form(),
+            Err(CredentialEncodingError::Wiped)
+        ));
+    }
+}

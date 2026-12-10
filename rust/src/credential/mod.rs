@@ -397,14 +397,21 @@ impl ParsedCredential {
                 payload: vc.to_json_bytes()?,
                 key_alias: vc.key_alias(),
             }),
-            ParsedCredentialInner::Cwt(cwt) => Ok(Credential {
-                id: cwt.id(),
-                format: CredentialFormat::Cwt,
-                r#type: cwt.r#type(),
-                payload: cwt.payload(),
-                key_alias: cwt.key_alias(),
-            }),
-            ParsedCredentialInner::OpticalBarcodeCredential(cred) => Ok(cred.to_credential()),
+            ParsedCredentialInner::Cwt(cwt) => {
+                // A parsed CWT never has an empty payload, so an empty one was wiped.
+                let payload = cwt.payload();
+                if payload.is_empty() {
+                    return Err(CredentialEncodingError::Wiped);
+                }
+                Ok(Credential {
+                    id: cwt.id(),
+                    format: CredentialFormat::Cwt,
+                    r#type: cwt.r#type(),
+                    payload,
+                    key_alias: cwt.key_alias(),
+                })
+            }
+            ParsedCredentialInner::OpticalBarcodeCredential(cred) => cred.to_credential(),
         }
     }
 
@@ -427,8 +434,9 @@ impl ParsedCredential {
     ///   `as_cwt()` and similar accessors and presentable credentials built
     ///   from this credential. After the wipe, accessors for the wiped
     ///   material return empty values. For `cwt` and
-    ///   `optical_barcode_credential`, `into_generic_form` then returns an
-    ///   empty payload that must not be stored. JWT VCs keep the compact JWS
+    ///   `optical_barcode_credential`, `into_generic_form` then fails with
+    ///   `CredentialEncodingError::Wiped`, so the credential cannot be saved
+    ///   with an empty payload. JWT VCs keep the compact JWS
     ///   and `ldp_vc` keeps its raw JSON, so for those formats the full
     ///   credential stays in memory until it is dropped.
     /// - Parsed structures (claims, COSE and JWS structures, mdoc documents,
@@ -824,6 +832,8 @@ pub enum CredentialEncodingError {
     VpToken(String),
     #[error(transparent)]
     Presentation(#[from] PresentationError),
+    #[error("the credential was wiped and cannot be encoded")]
+    Wiped,
 }
 
 #[derive(Debug, uniffi::Error, thiserror::Error)]

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::credential::{Credential, CredentialFormat, Wipeable};
+use crate::credential::{Credential, CredentialEncodingError, CredentialFormat, Wipeable};
 use crate::crypto::KeyAlias;
 use crate::CredentialType;
 
@@ -126,15 +126,20 @@ impl OpticalBarcodeCred {
         self.raw_jsonld.wipe();
     }
 
-    /// Encode as the generic [`Credential`] form for storage.
-    pub(crate) fn to_credential(&self) -> Credential {
-        Credential {
+    /// Encode as the generic [`Credential`] form for storage. Fails after a
+    /// wipe, since a parsed credential never has an empty JSON-LD.
+    pub(crate) fn to_credential(&self) -> Result<Credential, CredentialEncodingError> {
+        let payload = self.raw_jsonld.with(|jsonld| jsonld.as_bytes().to_vec());
+        if payload.is_empty() {
+            return Err(CredentialEncodingError::Wiped);
+        }
+        Ok(Credential {
             id: self.id,
             format: CredentialFormat::OpticalBarcodeCredential,
             r#type: self.cred_type.clone(),
-            payload: self.raw_jsonld.with(|jsonld| jsonld.as_bytes().to_vec()),
+            payload,
             key_alias: None,
-        }
+        })
     }
 }
 
@@ -268,7 +273,7 @@ mod tests {
     #[test]
     fn roundtrip_via_credential() {
         let original = OpticalBarcodeCred::new(sample_jsonld()).expect("parse");
-        let credential = original.to_credential();
+        let credential = original.to_credential().expect("encode");
         assert_eq!(
             credential.format,
             CredentialFormat::OpticalBarcodeCredential
@@ -289,7 +294,10 @@ mod tests {
             crate::credential::ParsedCredential::new_optical_barcode_credential(cred.clone());
         parsed.wipe();
         assert!(cred.raw_jsonld().is_empty());
-        assert!(cred.to_credential().payload.is_empty());
+        assert!(matches!(
+            parsed.into_generic_form(),
+            Err(CredentialEncodingError::Wiped)
+        ));
     }
 
     #[test]

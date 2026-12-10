@@ -715,4 +715,19 @@ mod tests {
             .unwrap()
             .starts_with("u2V0B"));
     }
+
+    #[test]
+    fn wipe_clears_the_credential_string_and_keeps_the_raw_json() {
+        let vc = JsonVc::new_from_json(
+            include_str!("../../../tests/examples/alumni_vc.json").to_string(),
+        )
+        .expect("parse");
+        let stored = vc.to_json_bytes().expect("encode");
+        let parsed = crate::credential::ParsedCredential::new_ldp_vc(vc.clone());
+        parsed.wipe();
+
+        assert!(vc.credential_as_json_encoded_utf8_string().is_empty());
+        // The raw JSON is not wiped, so the credential can still be stored.
+        assert_eq!(parsed.into_generic_form().expect("encode").payload, stored);
+    }
 }

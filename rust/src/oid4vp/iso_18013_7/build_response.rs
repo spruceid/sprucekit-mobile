@@ -20,7 +20,8 @@ pub fn build_response(
     dcql_query: &DcqlQuery,
     device_response: DeviceResponse,
 ) -> Result<AuthorizationResponse> {
-    // The CBOR holds the disclosed claims, so it is zeroized once encoded.
+    // Only the CBOR buffer is zeroized. The base64url string and the
+    // vp_token built from it hold the same claims and are not.
     let device_response = BASE64_URL_SAFE_NO_PAD.encode(Zeroizing::new(
         cbor::to_vec(&device_response).context("failed to encode device response as CBOR")?,
     ));

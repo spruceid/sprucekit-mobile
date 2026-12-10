@@ -360,3 +360,26 @@ pub enum JwtVcInitError {
     #[error("failed to decode JWT payload as base64-encoded JSON")]
     PayloadDecoding,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::credential::ParsedCredential;
+
+    #[test]
+    fn wipe_clears_the_decoded_strings_and_keeps_the_jws() {
+        let jws = include_str!("../../../tests/examples/mdl.jwt")
+            .trim()
+            .to_string();
+        let vc = JwtVc::new_from_compact_jws(jws.clone()).expect("parse");
+        let parsed = ParsedCredential::new_jwt_vc_json(vc.clone());
+        parsed.wipe();
+
+        assert!(vc.credential_as_json_encoded_utf8_string().is_empty());
+        assert!(vc.jws_header_as_json_encoded_utf8_string().is_empty());
+        assert!(vc.jws_payload_as_json_encoded_utf8_string().is_empty());
+        // The compact JWS is not wiped, so the credential can still be stored.
+        let stored = parsed.into_generic_form().expect("encode");
+        assert_eq!(stored.payload, jws.into_bytes());
+    }
+}

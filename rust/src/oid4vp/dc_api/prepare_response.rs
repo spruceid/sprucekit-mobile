@@ -12,7 +12,8 @@ use zeroize::Zeroizing;
 ///
 /// See: https://openid.net/specs/openid-4-verifiable-presentations-1_0.html#section-8.1
 pub fn vp_token(request_id: String, device_response: DeviceResponse) -> Result<Json> {
-    // The CBOR holds the disclosed claims, so it is zeroized once encoded.
+    // Only the CBOR buffer is zeroized. The base64url string and the
+    // vp_token built from it hold the same claims and are not.
     let device_response_b64 = BASE64_URL_SAFE_NO_PAD.encode(Zeroizing::new(
         cbor::to_vec(&device_response).context("failed to encode device response as CBOR")?,
     ));

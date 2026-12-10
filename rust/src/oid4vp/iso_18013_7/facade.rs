@@ -768,7 +768,8 @@ fn build_draft18_dcql_response(
     dcql_query: &Draft18DcqlQuery,
     device_response: isomdl::definitions::DeviceResponse,
 ) -> Result<Draft18AuthorizationResponse> {
-    // The CBOR holds the disclosed claims, so it is zeroized once encoded.
+    // Only the CBOR buffer is zeroized. The base64url string and the
+    // vp_token built from it hold the same claims and are not.
     let device_response = BASE64_URL_SAFE_NO_PAD.encode(Zeroizing::new(
         isomdl::cbor::to_vec(&device_response)
             .context("failed to encode device response as CBOR")?,
@@ -811,7 +812,8 @@ fn build_draft18_presentation_definition_response(
     device_response: isomdl::definitions::DeviceResponse,
     mdoc_generated_nonce: &str,
 ) -> Result<Draft18AuthorizationResponse> {
-    // The CBOR holds the disclosed claims, so it is zeroized once encoded.
+    // Only the CBOR buffer is zeroized. The base64url string and the
+    // vp_token built from it hold the same claims and are not.
     let device_response = BASE64_URL_SAFE_NO_PAD.encode(Zeroizing::new(
         cbor::to_vec(&device_response).context("failed to encode device response as CBOR")?,
     ));

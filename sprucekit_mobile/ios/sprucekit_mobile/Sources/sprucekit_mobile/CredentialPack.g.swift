@@ -699,7 +699,9 @@ protocol CredentialPack {
   /// progress: the credentials are shared with it and it would see them wiped.
   /// Data already returned to Dart, such as `rawCredential` or claims, is not
   /// wiped. mdoc and SD-JWT credentials hold their material in types that
-  /// cannot be zeroized, see the native `ParsedCredential.wipe()`.
+  /// cannot be zeroized, and JWT VC and LDP VC credentials keep the full
+  /// credential until they are dropped, see the native
+  /// `ParsedCredential.wipe()`.
   ///
   /// @param packId The pack identifier. An unknown id does nothing.
   func wipePack(packId: String) throws
@@ -1019,7 +1021,9 @@ class CredentialPackSetup {
     /// progress: the credentials are shared with it and it would see them wiped.
     /// Data already returned to Dart, such as `rawCredential` or claims, is not
     /// wiped. mdoc and SD-JWT credentials hold their material in types that
-    /// cannot be zeroized, see the native `ParsedCredential.wipe()`.
+    /// cannot be zeroized, and JWT VC and LDP VC credentials keep the full
+    /// credential until they are dropped, see the native
+    /// `ParsedCredential.wipe()`.
     ///
     /// @param packId The pack identifier. An unknown id does nothing.
     let wipePackChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.sprucekit_mobile.CredentialPack.wipePack\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)

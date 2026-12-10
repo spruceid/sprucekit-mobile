@@ -2,6 +2,7 @@ package com.spruceid.mobile.sdk
 
 import android.util.Log
 import com.spruceid.mobile.sdk.rs.CredentialDecodingException
+import com.spruceid.mobile.sdk.rs.CredentialEncodingException
 import com.spruceid.mobile.sdk.rs.Cwt
 import com.spruceid.mobile.sdk.rs.IetfSdJwtVc
 import com.spruceid.mobile.sdk.rs.IssuanceServiceClient
@@ -471,6 +472,10 @@ class CredentialPack {
      * Call it when the pack is no longer needed, for example after [remove] or on sign out, and do
      * not use the pack after. The credentials are shared objects, so a presentation or another
      * pack that holds one of them sees it wiped too. The pack is not changed in storage.
+     *
+     * JWT VC and LDP VC credentials keep the full credential (the compact JWS or the raw JSON, and
+     * the parsed claims) in memory until they are dropped. After the wipe, CWT and optical barcode
+     * credentials that are not already in the VdcCollection cannot be saved: [save] throws.
      */
     fun wipe() {
         list().forEach { it.wipe() }
@@ -518,6 +523,8 @@ class CredentialPack {
                     )
                 }
             }
+        } catch (e: CredentialEncodingException) {
+            throw SavingException("failed to encode a credential for the VdcCollection", e)
         } catch (e: VdcCollectionException) {
             throw SavingException("failed to store credentials in VdcCollection", e)
         }

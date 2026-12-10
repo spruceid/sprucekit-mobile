@@ -12692,8 +12692,9 @@ public protocol ParsedCredentialProtocol: AnyObject, Sendable {
      * `as_cwt()` and similar accessors and presentable credentials built
      * from this credential. After the wipe, accessors for the wiped
      * material return empty values. For `cwt` and
-     * `optical_barcode_credential`, `into_generic_form` then returns an
-     * empty payload that must not be stored. JWT VCs keep the compact JWS
+     * `optical_barcode_credential`, `into_generic_form` then fails with
+     * `CredentialEncodingError::Wiped`, so the credential cannot be saved
+     * with an empty payload. JWT VCs keep the compact JWS
      * and `ldp_vc` keeps its raw JSON, so for those formats the full
      * credential stays in memory until it is dropped.
      * - Parsed structures (claims, COSE and JWS structures, mdoc documents,
@@ -13060,8 +13061,9 @@ open func type() -> CredentialType  {
      * `as_cwt()` and similar accessors and presentable credentials built
      * from this credential. After the wipe, accessors for the wiped
      * material return empty values. For `cwt` and
-     * `optical_barcode_credential`, `into_generic_form` then returns an
-     * empty payload that must not be stored. JWT VCs keep the compact JWS
+     * `optical_barcode_credential`, `into_generic_form` then fails with
+     * `CredentialEncodingError::Wiped`, so the credential cannot be saved
+     * with an empty payload. JWT VCs keep the compact JWS
      * and `ldp_vc` keeps its raw JSON, so for those formats the full
      * credential stays in memory until it is dropped.
      * - Parsed structures (claims, COSE and JWS structures, mdoc documents,
@@ -22894,6 +22896,7 @@ public enum CredentialEncodingError: Swift.Error, Equatable, Hashable, Foundatio
     )
     case Presentation(PresentationError
     )
+    case Wiped
 
     
 
@@ -22938,6 +22941,7 @@ public struct FfiConverterTypeCredentialEncodingError: FfiConverterRustBuffer {
         case 5: return .Presentation(
             try FfiConverterTypePresentationError.read(from: &buf)
             )
+        case 6: return .Wiped
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -22974,6 +22978,10 @@ public struct FfiConverterTypeCredentialEncodingError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(5))
             FfiConverterTypePresentationError.write(v1, into: &buf)
             
+        
+        case .Wiped:
+            writeInt(&buf, Int32(6))
+        
         }
     }
 }
@@ -37763,7 +37771,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_parsedcredential_type() != 55745) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_parsedcredential_wipe() != 15653) {
+    if (uniffi_mobile_sdk_rs_checksum_method_parsedcredential_wipe() != 21794) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_presentablecredential_as_parsed_credential() != 51100) {

@@ -410,8 +410,8 @@ impl Mdoc {
             CredentialEncodingError::VpToken(format!("Failed to build device response: {e}"))
         })?;
 
-        // Encode as base64url. The CBOR holds the disclosed claims, so it is
-        // zeroized once encoded.
+        // Encode as base64url. Only the CBOR buffer is zeroized. The base64url
+        // string and the vp_token built from it hold the same claims and are not.
         let device_response_bytes =
             Zeroizing::new(cbor::to_vec(&device_response).map_err(|e| {
                 CredentialEncodingError::VpToken(format!("Failed to encode device response: {e}"))

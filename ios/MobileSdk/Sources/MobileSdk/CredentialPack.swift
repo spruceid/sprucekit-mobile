@@ -574,6 +574,10 @@ public class CredentialPack {
     /// or on sign out, and do not use the pack after. The credentials are shared objects, so a
     /// presentation or another pack that holds one of them sees it wiped too. The pack is not
     /// changed in storage.
+    ///
+    /// JWT VC and LDP VC credentials keep the full credential (the compact JWS or the raw JSON, and
+    /// the parsed claims) in memory until they are dropped. After the wipe, CWT and optical barcode
+    /// credentials that are not already in the VdcCollection cannot be saved: `save` throws.
     public func wipe() {
         credentials.forEach { $0.wipe() }
     }

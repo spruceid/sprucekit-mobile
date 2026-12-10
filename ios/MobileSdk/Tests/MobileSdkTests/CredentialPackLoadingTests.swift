@@ -395,4 +395,41 @@ final class CredentialPackLoadingTests: XCTestCase {
             // Expected: the read error is not skipped once the task is cancelled.
         }
     }
+
+    // MARK: - CredentialPack.wipe
+
+    func testWipeClearsTheDecodedStringsAndLeavesStorageIntact() async throws {
+        let storage = FakeStorageManager()
+        let pack = CredentialPack()
+        let credential = try XCTUnwrap(pack.addJwtVc(jwtVc: try JwtVc.newFromCompactJws(jws: jwtVc)).first)
+        try await pack.save(storageManager: storage)
+
+        pack.wipe()
+
+        let wiped = try XCTUnwrap(credential.asJwtVc())
+        XCTAssertTrue(wiped.credentialAsJsonEncodedUtf8String().isEmpty)
+        XCTAssertTrue(wiped.jwsPayloadAsJsonEncodedUtf8String().isEmpty)
+        // The zero fill after save and load only touches local copies, so the stored pack loads.
+        let loaded = try await CredentialPack.load(storageManager: storage, id: pack.id)
+        let reloaded = try XCTUnwrap(loaded?.list().first?.asJwtVc())
+        XCTAssertFalse(reloaded.credentialAsJsonEncodedUtf8String().isEmpty)
+    }
+
+    func testWipedOpticalBarcodeCredentialIsNotSaved() async throws {
+        let jsonld = #"{"type":["VerifiableCredential","OpticalBarcodeCredential"],"#
+            + #""credentialSubject":{"type":"MachineReadableZone"}}"#
+        let credential = ParsedCredential.newOpticalBarcodeCredential(cred: try OpticalBarcodeCred(jsonld: jsonld))
+        let pack = CredentialPack(id: UUID(), credentials: [credential])
+
+        pack.wipe()
+
+        do {
+            try await pack.save(storageManager: FakeStorageManager())
+            XCTFail("expected save to throw")
+        } catch CredentialPackError.credentialStorage(_, let reason) {
+            guard case CredentialEncodingError.Wiped = reason else {
+                return XCTFail("unexpected reason \(reason)")
+            }
+        }
+    }
 }
