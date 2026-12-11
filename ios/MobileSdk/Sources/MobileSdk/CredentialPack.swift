@@ -567,6 +567,21 @@ public class CredentialPack {
         return credentials
     }
 
+    /// End of life call: zeroizes the raw encodings of every credential in this pack, see
+    /// `ParsedCredential.wipe()` for what each format wipes.
+    ///
+    /// Call it when the pack is no longer needed, for example after `remove(storageManager:scope:)`
+    /// or on sign out, and do not use the pack after. The credentials are shared objects, so a
+    /// presentation or another pack that holds one of them sees it wiped too. The pack is not
+    /// changed in storage.
+    ///
+    /// JWT VC and LDP VC credentials keep the full credential (the compact JWS or the raw JSON, and
+    /// the parsed claims) in memory until they are dropped. After the wipe, CWT and optical barcode
+    /// credentials that are not already in the VdcCollection cannot be saved: `save` throws.
+    public func wipe() {
+        credentials.forEach { $0.wipe() }
+    }
+
     /// Persists the CredentialPack in the StorageManager, and persists all credentials in the VdcCollection.
     ///
     /// If a credential already exists in the VdcCollection (matching on id), then it will be skipped without updating.
@@ -581,10 +596,13 @@ public class CredentialPack {
         let vdcCollection = VdcCollection(engine: storageManager)
         for credential in list() {
             do {
-                if (try await vdcCollection.get(id: credential.id())) == nil {
-                    try await vdcCollection.add(
-                        credential: try credential.intoGenericForm()
-                    )
+                if var stored = try await vdcCollection.get(id: credential.id()) {
+                    stored.payload.zeroize()
+                } else {
+                    // The FFI call copies the payload into Rust, so this copy can be zeroed.
+                    var generic = try credential.intoGenericForm()
+                    defer { generic.payload.zeroize() }
+                    try await vdcCollection.add(credential: generic)
                 }
             } catch {
                 throw CredentialPackError.credentialStorage(
@@ -669,7 +687,8 @@ public class CredentialPack {
         scope: String? = nil
     ) async throws -> CredentialPack? {
         let key = CredentialPackContents.storageKey(id: id, scope: scope)
-        guard let data = try await storageManager.get(key: key) else { return nil }
+        guard var data = try await storageManager.get(key: key) else { return nil }
+        defer { data.zeroize() }
         let contents = try CredentialPackContents(fromBytes: data)
         return try await contents.load(
             vdcCollection: VdcCollection(engine: storageManager)
@@ -769,7 +788,7 @@ public struct CredentialPackContents {
         for credentialId in self.credentials {
             do {
                 guard
-                    let credential = try await vdcCollection.get(
+                    var credential = try await vdcCollection.get(
                         id: credentialId
                     )
                 else {
@@ -778,6 +797,8 @@ public struct CredentialPackContents {
                     )
                     continue
                 }
+                // Parsing copies the payload into Rust, so this copy is no longer needed.
+                defer { credential.payload.zeroize() }
                 credentials.append(
                     try ParsedCredential.parseFromCredential(
                         credential: credential
@@ -835,11 +856,12 @@ public struct CredentialPackContents {
             // Log the pack id only: a scoped key embeds the scope, which can identify the user.
             let packId = file.dropFirst(prefix.count)
             do {
-                guard let contents = try await storageManager.get(key: file)
+                guard var contents = try await storageManager.get(key: file)
                 else {
                     print("skipping CredentialPack '\(packId)': listed but missing from storage")
                     continue
                 }
+                defer { contents.zeroize() }
                 packs.append(try CredentialPackContents(fromBytes: contents))
             } catch {
                 try rethrowIfCancelled(error)
@@ -861,7 +883,10 @@ public struct CredentialPackContents {
     }
 
     public func save(storageManager: StorageManagerInterface, scope: String? = nil) async throws {
-        let bytes = try self.toBytes()
+        // A storage manager that keeps the value shares this buffer, so copy on write leaves its
+        // bytes intact and only this copy is zeroed.
+        var bytes = try self.toBytes()
+        defer { bytes.zeroize() }
         do {
             try await storageManager.add(key: Self.storageKey(id: self.id, scope: scope), value: bytes)
         } catch {

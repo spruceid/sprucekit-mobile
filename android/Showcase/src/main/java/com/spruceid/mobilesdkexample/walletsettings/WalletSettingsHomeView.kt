@@ -279,6 +279,8 @@ fun WalletSettingsHomeBody(
                                 )
                             )
                         }
+                        // The pack is deleted and logged, so its credentials are wiped from memory.
+                        credentialPack.wipe()
                     })
                     hacApplicationsViewModel.deleteAllApplications()
                     showDeleteDialog = false

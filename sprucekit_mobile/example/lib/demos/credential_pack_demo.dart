@@ -115,6 +115,140 @@ class _CredentialPackDemoState extends State<CredentialPackDemo> {
     }
   }
 
+  Future<void> _savePack() async {
+    final packId = _currentPackId;
+    if (packId == null) {
+      setState(() => _error = 'Create a pack first');
+      return;
+    }
+
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    try {
+      final result = await _api.savePack(packId, null, null);
+      setState(() {
+        _loading = false;
+        switch (result) {
+          case CredentialOperationSuccess():
+            _message = 'Pack saved: $packId';
+          case CredentialOperationError(:final message):
+            _error = message;
+        }
+      });
+    } catch (e) {
+      setState(() {
+        _error = e.toString();
+        _loading = false;
+      });
+    }
+  }
+
+  /// Loads every saved pack from storage and shows the last one. A wipe only
+  /// clears memory, so a saved pack comes back with its credentials intact.
+  Future<void> _loadSavedPacks() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    try {
+      final packIds = await _api.loadAllPacks(null, null);
+      if (packIds.isEmpty) {
+        setState(() {
+          _currentPackId = null;
+          _credentials = [];
+          _message = 'No saved packs';
+          _loading = false;
+        });
+        return;
+      }
+      final packId = packIds.last;
+      final credentials = await _api.listCredentials(packId);
+      setState(() {
+        _currentPackId = packId;
+        _credentials = credentials;
+        _message =
+            'Loaded ${packIds.length} pack(s). Showing $packId '
+            '(${credentials.length} credential(s))';
+        _loading = false;
+      });
+    } catch (e) {
+      setState(() {
+        _error = e.toString();
+        _loading = false;
+      });
+    }
+  }
+
+  /// Deletes every saved pack and its credentials from storage. Deleting also
+  /// wipes them from memory.
+  Future<void> _clearStorage() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    try {
+      final packIds = await _api.loadAllPacks(null, null);
+      for (final packId in packIds) {
+        final result = await _api.deletePack(packId, null, null);
+        if (result is CredentialOperationError) {
+          setState(() {
+            _error = result.message;
+            _loading = false;
+          });
+          return;
+        }
+      }
+      setState(() {
+        _currentPackId = null;
+        _credentials = [];
+        _message = 'Storage cleared: ${packIds.length} pack(s) deleted';
+        _loading = false;
+      });
+    } catch (e) {
+      setState(() {
+        _error = e.toString();
+        _loading = false;
+      });
+    }
+  }
+
+  /// Ends the life of the pack's credentials, as an app does on sign out:
+  /// their raw encodings are zeroized in native memory and the pack is
+  /// dropped from memory. A saved pack stays in storage and can be loaded
+  /// again.
+  Future<void> _wipePack() async {
+    final packId = _currentPackId;
+    if (packId == null) {
+      setState(() => _error = 'Create a pack first');
+      return;
+    }
+
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    try {
+      await _api.wipePack(packId);
+      setState(() {
+        _currentPackId = null;
+        _credentials = [];
+        _message = 'Pack wiped: $packId';
+        _loading = false;
+      });
+    } catch (e) {
+      setState(() {
+        _error = e.toString();
+        _loading = false;
+      });
+    }
+  }
+
   Future<void> _listPacks() async {
     setState(() {
       _loading = true;
@@ -179,6 +313,26 @@ class _CredentialPackDemoState extends State<CredentialPackDemo> {
                   onPressed: _loading ? null : _listCredentials,
                   icon: const Icon(Icons.refresh),
                   label: const Text('Refresh'),
+                ),
+                ElevatedButton.icon(
+                  onPressed: _loading ? null : _savePack,
+                  icon: const Icon(Icons.save),
+                  label: const Text('Save Pack'),
+                ),
+                ElevatedButton.icon(
+                  onPressed: _loading ? null : _wipePack,
+                  icon: const Icon(Icons.delete_sweep),
+                  label: const Text('Wipe Pack'),
+                ),
+                ElevatedButton.icon(
+                  onPressed: _loading ? null : _loadSavedPacks,
+                  icon: const Icon(Icons.restore),
+                  label: const Text('Load Saved Packs'),
+                ),
+                ElevatedButton.icon(
+                  onPressed: _loading ? null : _clearStorage,
+                  icon: const Icon(Icons.delete_forever),
+                  label: const Text('Clear Storage'),
                 ),
               ],
             ),

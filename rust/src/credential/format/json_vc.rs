@@ -3,7 +3,7 @@
 use crate::{
     credential::{
         status::{BitStringStatusListResolver, Status, StatusListError},
-        Credential, CredentialEncodingError, CredentialFormat, VcdmVersion,
+        Credential, CredentialEncodingError, CredentialFormat, VcdmVersion, Wipeable,
     },
     crypto::KeyAlias,
     oid4vp::{
@@ -40,6 +40,7 @@ use ssi::{
     JsonPointerBuf,
 };
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 const ACCEPTED_CRYPTOSUITES: &[&str] = &["ecdsa-rdfc-2019"];
 
@@ -72,7 +73,7 @@ pub enum JsonVcEncodingError {
 pub struct JsonVc {
     id: Uuid,
     pub(crate) raw: Json,
-    credential_string: String,
+    credential_string: Wipeable<String>,
     parsed: AnyJsonCredential,
     key_alias: Option<KeyAlias>,
 }
@@ -83,6 +84,7 @@ impl JsonVc {
     /// Construct a new credential from UTF-8 encoded JSON.
     pub fn new_from_json(utf8_json_string: String) -> Result<Arc<Self>, JsonVcInitError> {
         let id = Uuid::new_v4();
+        let utf8_json_string = Zeroizing::new(utf8_json_string);
         let json = serde_json::from_str(&utf8_json_string)
             .map_err(|_| JsonVcInitError::JsonStringDecoding)?;
         Self::from_json(id, json, None)
@@ -105,6 +107,7 @@ impl JsonVc {
         utf8_json_string: String,
         key_alias: KeyAlias,
     ) -> Result<Arc<Self>, JsonVcInitError> {
+        let utf8_json_string = Zeroizing::new(utf8_json_string);
         let json = serde_json::from_str(&utf8_json_string)
             .map_err(|_| JsonVcInitError::JsonStringDecoding)?;
         Self::from_json(id, json, Some(key_alias))
@@ -130,7 +133,7 @@ impl JsonVc {
 
     /// Access the W3C VCDM credential as a JSON encoded UTF-8 string.
     pub fn credential_as_json_encoded_utf8_string(&self) -> String {
-        self.credential_string.clone()
+        self.credential_string.with(String::clone)
     }
 
     /// The type of this credential. Note that if there is more than one type (i.e. `types()`
@@ -159,11 +162,19 @@ impl JsonVc {
         serde_json::to_vec(&self.raw).map_err(|_| JsonVcEncodingError::JsonBytesEncoding)
     }
 
+    /// Zeroizes the JSON encoded credential string in place. The parsed JSON
+    /// is a third party type that cannot be zeroized, so it stays in memory
+    /// until the last reference to this credential is dropped.
+    pub(crate) fn wipe(&self) {
+        self.credential_string.wipe();
+    }
+
     fn from_json_bytes(
         id: Uuid,
         raw: Vec<u8>,
         key_alias: Option<KeyAlias>,
     ) -> Result<Arc<Self>, JsonVcInitError> {
+        let raw = Zeroizing::new(raw);
         let json = serde_json::from_slice(&raw).map_err(|_| JsonVcInitError::JsonBytesDecoding)?;
         Self::from_json(id, json, key_alias)
     }
@@ -184,7 +195,7 @@ impl JsonVc {
         Ok(Arc::new(Self {
             id,
             raw,
-            credential_string,
+            credential_string: Wipeable::new(credential_string),
             parsed,
             key_alias,
         }))
@@ -703,5 +714,20 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("u2V0B"));
+    }
+
+    #[test]
+    fn wipe_clears_the_credential_string_and_keeps_the_raw_json() {
+        let vc = JsonVc::new_from_json(
+            include_str!("../../../tests/examples/alumni_vc.json").to_string(),
+        )
+        .expect("parse");
+        let stored = vc.to_json_bytes().expect("encode");
+        let parsed = crate::credential::ParsedCredential::new_ldp_vc(vc.clone());
+        parsed.wipe();
+
+        assert!(vc.credential_as_json_encoded_utf8_string().is_empty());
+        // The raw JSON is not wiped, so the credential can still be stored.
+        assert_eq!(parsed.into_generic_form().expect("encode").payload, stored);
     }
 }

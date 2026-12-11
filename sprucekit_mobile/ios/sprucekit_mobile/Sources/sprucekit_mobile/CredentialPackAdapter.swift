@@ -155,6 +155,8 @@ class CredentialPackAdapter: CredentialPack {
                         keyAlias: previewAlias
                     )
                 }
+                // The preview is thrown away, so its credential is wiped once the claims are read.
+                defer { parsed.wipe() }
 
                 var doctype: String? = nil
                 var vct: String? = nil
@@ -284,6 +286,11 @@ class CredentialPackAdapter: CredentialPack {
 
                 if let pack = pack {
                     try await pack.remove(storageManager: storageManager, scope: userHash)
+                    // Out of the shared map first, so no other adapter picks up wiped credentials.
+                    lock.lock()
+                    packs.removeValue(forKey: packId)
+                    lock.unlock()
+                    pack.wipe()
                 } else if let uuid = UUID(uuidString: packId),
                           let loaded = try await SpruceIDMobileSdk.CredentialPack.load(
                               storageManager: storageManager,
@@ -292,11 +299,11 @@ class CredentialPackAdapter: CredentialPack {
                           ) {
                     // Pack not in memory — load from storage so we can remove its credentials too
                     try await loaded.remove(storageManager: storageManager, scope: userHash)
+                    loaded.wipe()
+                    lock.lock()
+                    packs.removeValue(forKey: packId)
+                    lock.unlock()
                 }
-
-                lock.lock()
-                packs.removeValue(forKey: packId)
-                lock.unlock()
 
                 completion(.success(CredentialOperationSuccess(unused: nil)))
             } catch {
@@ -311,6 +318,13 @@ class CredentialPackAdapter: CredentialPack {
         lock.lock()
         packs.removeValue(forKey: packId)
         lock.unlock()
+    }
+
+    func wipePack(packId: String) throws {
+        lock.lock()
+        let pack = packs.removeValue(forKey: packId)
+        lock.unlock()
+        pack?.wipe()
     }
 
     func listPacks() throws -> [String] {

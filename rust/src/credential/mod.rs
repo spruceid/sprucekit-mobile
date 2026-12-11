@@ -32,10 +32,12 @@ mod raw;
 pub mod status;
 pub mod status_20240406;
 mod verification;
+mod wipe;
 
 pub use format::*;
 pub use raw::*;
 pub use verification::*;
+pub(crate) use wipe::Wipeable;
 
 /// An unparsed credential, retrieved from storage.
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
@@ -253,7 +255,7 @@ impl ParsedCredential {
                 Ok(ParsedCredential::new_dc_sd_jwt(sd_jwt))
             }
             CredentialFormat::Cwt => {
-                let cwt = Cwt::from_base10(id, credential.as_bytes().into())?.into();
+                let cwt = Cwt::from_base10(id, credential.into_bytes())?.into();
                 Ok(ParsedCredential::new_cwt(cwt))
             }
             CredentialFormat::OpticalBarcodeCredential => {
@@ -395,14 +397,69 @@ impl ParsedCredential {
                 payload: vc.to_json_bytes()?,
                 key_alias: vc.key_alias(),
             }),
-            ParsedCredentialInner::Cwt(cwt) => Ok(Credential {
-                id: cwt.id(),
-                format: CredentialFormat::Cwt,
-                r#type: cwt.r#type(),
-                payload: cwt.payload(),
-                key_alias: cwt.key_alias(),
-            }),
-            ParsedCredentialInner::OpticalBarcodeCredential(cred) => Ok(cred.to_credential()),
+            ParsedCredentialInner::Cwt(cwt) => {
+                // A parsed CWT never has an empty payload, so an empty one was wiped.
+                let payload = cwt.payload();
+                if payload.is_empty() {
+                    return Err(CredentialEncodingError::Wiped);
+                }
+                Ok(Credential {
+                    id: cwt.id(),
+                    format: CredentialFormat::Cwt,
+                    r#type: cwt.r#type(),
+                    payload,
+                    key_alias: cwt.key_alias(),
+                })
+            }
+            ParsedCredentialInner::OpticalBarcodeCredential(cred) => cred.to_credential(),
+        }
+    }
+
+    /// End of life call: zeroizes, in place, the raw credential encodings this
+    /// credential owns. Call it when the credential is no longer needed, for
+    /// example after it is deleted or on sign out, and do not use it after.
+    ///
+    /// What is wiped depends on the format:
+    /// - `cwt`: the raw payload.
+    /// - `jwt_vc_json` and `jwt_vc_json-ld`: the decoded credential, header and
+    ///   payload JSON strings. The compact JWS is not wiped.
+    /// - `ldp_vc`: the JSON encoded credential string.
+    /// - `optical_barcode_credential`: the verbatim JSON-LD.
+    /// - `mso_mdoc`, `vcdm2_sd_jwt` and `dc+sd-jwt`: nothing. Their material
+    ///   is held in third party types that cannot be zeroized.
+    ///
+    /// Limits:
+    /// - The wipe is shared. The format object sits behind an `Arc`, so every
+    ///   handle to it sees the wiped buffers, including handles returned by
+    ///   `as_cwt()` and similar accessors and presentable credentials built
+    ///   from this credential. After the wipe, accessors for the wiped
+    ///   material return empty values. For `cwt` and
+    ///   `optical_barcode_credential`, `into_generic_form` then fails with
+    ///   `CredentialEncodingError::Wiped`, so the credential cannot be saved
+    ///   with an empty payload. JWT VCs keep the compact JWS
+    ///   and `ldp_vc` keeps its raw JSON, so for those formats the full
+    ///   credential stays in memory until it is dropped.
+    /// - Parsed structures (claims, COSE and JWS structures, mdoc documents,
+    ///   SD-JWT buffers) are third party types. They are not zeroized and stay
+    ///   in memory until the last `Arc` clone of the format object is dropped,
+    ///   and then they are freed without being overwritten.
+    /// - This call does not free the object. Kotlin callers should still call
+    ///   `close()` (or `destroy()`), and Swift callers should drop their
+    ///   references, so the Rust side can drop it.
+    /// - Copies already handed to the platform (for example the `payload` of a
+    ///   `Credential` returned by `into_generic_form`, or strings returned by
+    ///   accessors) are owned by the platform and are not wiped by this call.
+    pub fn wipe(&self) {
+        match &self.inner {
+            ParsedCredentialInner::JwtVcJson(arc) | ParsedCredentialInner::JwtVcJsonLd(arc) => {
+                arc.wipe()
+            }
+            ParsedCredentialInner::LdpVc(arc) => arc.wipe(),
+            ParsedCredentialInner::Cwt(arc) => arc.wipe(),
+            ParsedCredentialInner::OpticalBarcodeCredential(arc) => arc.wipe(),
+            ParsedCredentialInner::MsoMdoc(_)
+            | ParsedCredentialInner::VCDM2SdJwt(_)
+            | ParsedCredentialInner::DcSdJwt(_) => {}
         }
     }
 
@@ -775,6 +832,8 @@ pub enum CredentialEncodingError {
     VpToken(String),
     #[error(transparent)]
     Presentation(#[from] PresentationError),
+    #[error("the credential was wiped and cannot be encoded")]
+    Wiped,
 }
 
 #[derive(Debug, uniffi::Error, thiserror::Error)]

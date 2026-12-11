@@ -258,6 +258,11 @@ abstract class CredentialPack {
 
   /// Delete a credential pack
   ///
+  /// The pack's credentials are wiped in native memory after the delete, as
+  /// [wipePack] does. Do not call it while a presentation that uses the pack
+  /// is in progress: the credentials are shared with it and it would see them
+  /// wiped.
+  ///
   /// @param packId The pack identifier
   /// @param appGroupId Optional App Group ID (iOS) for persistent storage
   /// @param userHash Optional user hash for per-user isolation (null = device-global key)
@@ -274,6 +279,22 @@ abstract class CredentialPack {
   ///
   /// @param packId The pack identifier
   void releasePack(String packId);
+
+  /// Wipe a credential pack: zeroizes, in native memory, the raw encodings of
+  /// its credentials, then drops it from memory as [releasePack] does.
+  /// Storage is not changed, so the pack can be loaded again.
+  ///
+  /// Call it when the pack's credentials are no longer needed, for example on
+  /// sign out. Do not call it while a presentation that uses the pack is in
+  /// progress: the credentials are shared with it and it would see them wiped.
+  /// Data already returned to Dart, such as `rawCredential` or claims, is not
+  /// wiped. mdoc and SD-JWT credentials hold their material in types that
+  /// cannot be zeroized, and JWT VC and LDP VC credentials keep the full
+  /// credential until they are dropped, see the native
+  /// `ParsedCredential.wipe()`.
+  ///
+  /// @param packId The pack identifier. An unknown id does nothing.
+  void wipePack(String packId);
 
   /// Get all credential pack IDs
   ///

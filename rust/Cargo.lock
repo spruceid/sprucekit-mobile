@@ -3557,6 +3557,7 @@ dependencies = [
  "w3c-vc-barcodes",
  "wiremock",
  "x509-cert",
+ "zeroize",
 ]
 
 [[package]]

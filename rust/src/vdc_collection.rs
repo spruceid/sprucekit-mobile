@@ -8,6 +8,7 @@ use futures::StreamExt;
 use thiserror::Error;
 use tracing::info;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 /// Internal prefix for credential keys.
 const KEY_PREFIX: &str = "Credential.";
@@ -53,6 +54,10 @@ impl VdcCollection {
     }
 
     /// Add a credential to the set.
+    ///
+    /// The encoded credential is handed to the storage manager. A Kotlin or
+    /// Swift storage manager receives a copy across the FFI, and both this
+    /// buffer and the transfer buffer are freed without being zeroized.
     pub async fn add(&self, credential: &Credential) -> Result<(), VdcCollectionError> {
         let val = match serde_cbor::to_vec(&credential) {
             Ok(x) => x,
@@ -70,14 +75,17 @@ impl VdcCollection {
     }
 
     /// Get a credential from the store.
+    ///
+    /// The encoded bytes read from storage are zeroized once decoded. The
+    /// returned credential owns its own copy of the payload.
     pub async fn get(&self, id: Uuid) -> Result<Option<Credential>, VdcCollectionError> {
         let raw = match self.storage.get(Self::id_to_key(id)).await {
-            Ok(Some(x)) => x,
+            Ok(Some(x)) => Zeroizing::new(x.0),
             Ok(None) => return Ok(None),
             Err(e) => return Err(VdcCollectionError::LoadFailed(e)),
         };
 
-        match serde_cbor::de::from_slice(&raw.0) {
+        match serde_cbor::de::from_slice(&raw) {
             Ok(Some(x)) => Ok(Some(x)),
             _ => Err(VdcCollectionError::DeserializeFailed),
         }

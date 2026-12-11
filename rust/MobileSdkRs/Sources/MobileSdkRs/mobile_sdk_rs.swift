@@ -12674,6 +12674,44 @@ public protocol ParsedCredentialProtocol: AnyObject, Sendable {
      */
     func type()  -> CredentialType
     
+    /**
+     * End of life call: zeroizes, in place, the raw credential encodings this
+     * credential owns. Call it when the credential is no longer needed, for
+     * example after it is deleted or on sign out, and do not use it after.
+     *
+     * What is wiped depends on the format:
+     * - `cwt`: the raw payload.
+     * - `jwt_vc_json` and `jwt_vc_json-ld`: the decoded credential, header and
+     * payload JSON strings. The compact JWS is not wiped.
+     * - `ldp_vc`: the JSON encoded credential string.
+     * - `optical_barcode_credential`: the verbatim JSON-LD.
+     * - `mso_mdoc`, `vcdm2_sd_jwt` and `dc+sd-jwt`: nothing. Their material
+     * is held in third party types that cannot be zeroized.
+     *
+     * Limits:
+     * - The wipe is shared. The format object sits behind an `Arc`, so every
+     * handle to it sees the wiped buffers, including handles returned by
+     * `as_cwt()` and similar accessors and presentable credentials built
+     * from this credential. After the wipe, accessors for the wiped
+     * material return empty values. For `cwt` and
+     * `optical_barcode_credential`, `into_generic_form` then fails with
+     * `CredentialEncodingError::Wiped`, so the credential cannot be saved
+     * with an empty payload. JWT VCs keep the compact JWS
+     * and `ldp_vc` keeps its raw JSON, so for those formats the full
+     * credential stays in memory until it is dropped.
+     * - Parsed structures (claims, COSE and JWS structures, mdoc documents,
+     * SD-JWT buffers) are third party types. They are not zeroized and stay
+     * in memory until the last `Arc` clone of the format object is dropped,
+     * and then they are freed without being overwritten.
+     * - This call does not free the object. Kotlin callers should still call
+     * `close()` (or `destroy()`), and Swift callers should drop their
+     * references, so the Rust side can drop it.
+     * - Copies already handed to the platform (for example the `payload` of a
+     * `Credential` returned by `into_generic_form`, or strings returned by
+     * accessors) are owned by the platform and are not wiped by this call.
+     */
+    func wipe() 
+    
 }
 /**
  * A credential that has been parsed as a known variant.
@@ -13003,6 +13041,49 @@ open func type() -> CredentialType  {
             self.uniffiCloneHandle(),$0
     )
 })
+}
+    
+    /**
+     * End of life call: zeroizes, in place, the raw credential encodings this
+     * credential owns. Call it when the credential is no longer needed, for
+     * example after it is deleted or on sign out, and do not use it after.
+     *
+     * What is wiped depends on the format:
+     * - `cwt`: the raw payload.
+     * - `jwt_vc_json` and `jwt_vc_json-ld`: the decoded credential, header and
+     * payload JSON strings. The compact JWS is not wiped.
+     * - `ldp_vc`: the JSON encoded credential string.
+     * - `optical_barcode_credential`: the verbatim JSON-LD.
+     * - `mso_mdoc`, `vcdm2_sd_jwt` and `dc+sd-jwt`: nothing. Their material
+     * is held in third party types that cannot be zeroized.
+     *
+     * Limits:
+     * - The wipe is shared. The format object sits behind an `Arc`, so every
+     * handle to it sees the wiped buffers, including handles returned by
+     * `as_cwt()` and similar accessors and presentable credentials built
+     * from this credential. After the wipe, accessors for the wiped
+     * material return empty values. For `cwt` and
+     * `optical_barcode_credential`, `into_generic_form` then fails with
+     * `CredentialEncodingError::Wiped`, so the credential cannot be saved
+     * with an empty payload. JWT VCs keep the compact JWS
+     * and `ldp_vc` keeps its raw JSON, so for those formats the full
+     * credential stays in memory until it is dropped.
+     * - Parsed structures (claims, COSE and JWS structures, mdoc documents,
+     * SD-JWT buffers) are third party types. They are not zeroized and stay
+     * in memory until the last `Arc` clone of the format object is dropped,
+     * and then they are freed without being overwritten.
+     * - This call does not free the object. Kotlin callers should still call
+     * `close()` (or `destroy()`), and Swift callers should drop their
+     * references, so the Rust side can drop it.
+     * - Copies already handed to the platform (for example the `payload` of a
+     * `Credential` returned by `into_generic_form`, or strings returned by
+     * accessors) are owned by the platform and are not wiped by this call.
+     */
+open func wipe()  {try! rustCall() {
+    uniffi_mobile_sdk_rs_fn_method_parsedcredential_wipe(
+            self.uniffiCloneHandle(),$0
+    )
+}
 }
     
 
@@ -16141,6 +16222,10 @@ public protocol VdcCollectionProtocol: AnyObject, Sendable {
     
     /**
      * Add a credential to the set.
+     *
+     * The encoded credential is handed to the storage manager. A Kotlin or
+     * Swift storage manager receives a copy across the FFI, and both this
+     * buffer and the transfer buffer are freed without being zeroized.
      */
     func add(credential: Credential) async throws 
     
@@ -16166,6 +16251,9 @@ public protocol VdcCollectionProtocol: AnyObject, Sendable {
     
     /**
      * Get a credential from the store.
+     *
+     * The encoded bytes read from storage are zeroized once decoded. The
+     * returned credential owns its own copy of the payload.
      */
     func get(id: Uuid) async throws  -> Credential?
     
@@ -16241,6 +16329,10 @@ public convenience init(engine: StorageManagerInterface) {
     
     /**
      * Add a credential to the set.
+     *
+     * The encoded credential is handed to the storage manager. A Kotlin or
+     * Swift storage manager receives a copy across the FFI, and both this
+     * buffer and the transfer buffer are freed without being zeroized.
      */
 open func add(credential: Credential)async throws   {
     return
@@ -16342,6 +16434,9 @@ open func dump()async   {
     
     /**
      * Get a credential from the store.
+     *
+     * The encoded bytes read from storage are zeroized once decoded. The
+     * returned credential owns its own copy of the payload.
      */
 open func get(id: Uuid)async throws  -> Credential?  {
     return
@@ -22817,6 +22912,7 @@ public enum CredentialEncodingError: Swift.Error, Equatable, Hashable, Foundatio
     )
     case Presentation(PresentationError
     )
+    case Wiped
 
     
 
@@ -22861,6 +22957,7 @@ public struct FfiConverterTypeCredentialEncodingError: FfiConverterRustBuffer {
         case 5: return .Presentation(
             try FfiConverterTypePresentationError.read(from: &buf)
             )
+        case 6: return .Wiped
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -22897,6 +22994,10 @@ public struct FfiConverterTypeCredentialEncodingError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(5))
             FfiConverterTypePresentationError.write(v1, into: &buf)
             
+        
+        case .Wiped:
+            writeInt(&buf, Int32(6))
+        
         }
     }
 }
@@ -37735,6 +37836,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_parsedcredential_type() != 55745) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_mobile_sdk_rs_checksum_method_parsedcredential_wipe() != 21794) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_mobile_sdk_rs_checksum_method_presentablecredential_as_parsed_credential() != 51100) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -38632,7 +38736,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_vcalmholder_submit_presentation() != 8604) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_vdccollection_add() != 62104) {
+    if (uniffi_mobile_sdk_rs_checksum_method_vdccollection_add() != 40784) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_vdccollection_all_entries() != 18198) {
@@ -38647,7 +38751,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_vdccollection_dump() != 56992) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_vdccollection_get() != 35380) {
+    if (uniffi_mobile_sdk_rs_checksum_method_vdccollection_get() != 31525) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_crypto_p256_verify() != 52510) {

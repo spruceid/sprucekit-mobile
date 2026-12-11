@@ -102,6 +102,8 @@ struct WalletHomeBody: View {
                             additionalInformation: ""
                         )
                     }
+                // The pack is deleted and logged, so its credentials are wiped from memory.
+                credentialPack.wipe()
             } catch {
                 // TODO: display error message
                 print(error)
