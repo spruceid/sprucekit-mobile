@@ -11,6 +11,8 @@ class PeripheralManager: NSObject & Transport {
     private var l2capPsm: CBL2CAPPSM?
 
     private let characteristics: Characteristics
+    /// Kept to go back to waiting for a central after one is dropped.
+    private var ready: Ready?
 
     private var state: InternalState = .initializing {
         didSet {
@@ -95,6 +97,9 @@ class PeripheralManager: NSObject & Transport {
         case connected
         /// The Central has disconnected.
         case disconnected
+        /// The connected Central unsubscribed from a characteristic, so it most likely went away. The state does not
+        /// change: the participant decides (see `dropCentral()`).
+        case centralLost
         /// An unrecoverable error occurred.
         case error
     }
@@ -103,6 +108,32 @@ class PeripheralManager: NSObject & Transport {
         guard characteristics.state.value != connectionStateEnd else { return }
         characteristics.state.value = connectionStateEnd
         peripheralManager.updateValue(connectionStateEnd, for: characteristics.state, onSubscribedCentrals: nil)
+    }
+
+    /// Drop the connected central, or forget the one that wrote State `0x02`, and wait for another central. The
+    /// service stays published and advertising goes on. The dropped central is sent State `0x02`.
+    func dropCentral() {
+        DispatchQueue.main.async {
+            guard let ready = self.ready else { return }
+            switch self.state {
+            case let .connected(connected):
+                print("dropping central \(connected.central.identifier)")
+                connected.l2capManager?.close()
+                ready.openl2capChannels.removeValue(forKey: connected.central.identifier)
+                self.peripheralManager.updateValue(
+                    connectionStateEnd,
+                    for: self.characteristics.state,
+                    onSubscribedCentrals: [connected.central]
+                )
+            case .disconnected:
+                break
+            default:
+                return
+            }
+            // A State 0x02 from the dropped central must not keep `signalEnd()` from signalling the next one.
+            self.characteristics.state.value = nil
+            self.state = .ready(ready)
+        }
     }
 
     func send(message: Data) -> Bool {
@@ -200,13 +231,15 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
 
         print("Peripheral started advertising...")
 
-        state = .ready(Ready(
+        let ready = Ready(
             details: PeripheralServerDetails(
                 serviceUuid: serviceUuid.uuidString,
                 // JW: As far as I can tell, Apple does not provide API access to the device address.
                 bleDeviceAddress: nil
             )
-        ))
+        )
+        self.ready = ready
+        state = .ready(ready)
     }
 
     func peripheralManager(_: CBPeripheralManager, didOpen channel: CBL2CAPChannel?, error: (any Error)?) {
@@ -252,6 +285,16 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
                 peripheral.respond(to: request, withResult: .writeNotPermitted)
             }
         }
+    }
+
+    func peripheralManager(
+        _: CBPeripheralManager,
+        central: CBCentral,
+        didUnsubscribeFrom characteristic: CBCharacteristic
+    ) {
+        guard case let .connected(connected) = state, connected.central.identifier == central.identifier else { return }
+        print("the connected central unsubscribed from \(characteristic.uuid)")
+        participant.peripheralDidUpdateState(state: .centralLost)
     }
 
     // Invoked after a failed attempt to update the value of a characteristic, when the peripheral is
@@ -304,13 +347,13 @@ private extension PeripheralManager {
             print("no data was written to state characteristic")
             return
         }
-        characteristics.state.value = updatedValue
         switch updatedValue {
         case connectionStateStart:
             guard case let .ready(ready) = state else {
                 print("'start' was written to state characteristic during an invalid state: \(state)")
                 return
             }
+            characteristics.state.value = updatedValue
             print("connected to \(request.central.identifier)")
             let central = request.central
             let mtu = min(request.central.maximumUpdateValueLength, 515)
@@ -324,6 +367,20 @@ private extension PeripheralManager {
                 l2capManager: l2capManager,
             ))
         case connectionStateEnd:
+            // Only the connected central can end the session: another central could otherwise end it for the reader.
+            guard case let .connected(connected) = state,
+                  connected.central.identifier == request.central.identifier
+            else {
+                print("ignoring 'end' from '\(request.central.identifier)', which is not the connected central")
+                return
+            }
+            characteristics.state.value = updatedValue
+            if case .mdoc = participant {
+                // The session is over, or this central gets dropped: its L2CAP channel must deliver nothing more.
+                // `dropCentral()` cannot close it later, the connected state is gone.
+                connected.l2capManager?.close()
+                ready?.openl2capChannels.removeValue(forKey: connected.central.identifier)
+            }
             state = .disconnected
         default:
             print("an unrecognized value was written to state characteristic: \(updatedValue)")
@@ -333,6 +390,11 @@ private extension PeripheralManager {
     func handleClient2ServerCharacteristicUpdate(_ request: CBATTRequest) {
         guard case let .connected(connected) = state else {
             print("the client wrote to client2Server characteristic during an invalid state: \(state)")
+            return
+        }
+        guard connected.central.identifier == request.central.identifier else {
+            print("ignoring a client2Server write from '\(request.central.identifier)', "
+                + "which is not the connected central")
             return
         }
         guard let value = request.value else {
@@ -498,7 +560,7 @@ private enum Participant {
     func transportDelegate() -> TransportCallback {
         switch self {
         case let .mdoc(inner):
-            inner
+            inner.callback(for: .peripheralServer)
         case let .reader(inner):
             inner
         }

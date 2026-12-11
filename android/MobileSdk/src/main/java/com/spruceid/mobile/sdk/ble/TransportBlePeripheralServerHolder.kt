@@ -10,6 +10,21 @@ import com.spruceid.mobile.sdk.BLESessionStateDelegate
 import java.util.*
 
 /**
+ * Lets the presentation decide what happens to a central before a session is established, in
+ * peripheral server mode. See [PreSessionGuard].
+ */
+interface PeripheralCentralListener {
+    /** A central wrote State `0x01` (or opened L2CAP), and the holder now talks to it. */
+    fun onCentralStarted()
+
+    /**
+     * The current central disconnected or wrote State `0x02` ([reason] says which). Return true
+     * to keep advertising for another central, false to end the transport.
+     */
+    fun onCentralLost(reason: String): Boolean
+}
+
+/**
  * The responsibility of this class is to advertise data and be available for connection. AKA Holder.
  * 18013-5 section 8.3.3.1.1.4 Table 12.
  */
@@ -17,7 +32,8 @@ class TransportBlePeripheralServerHolder(
     private var application: String,
     private var serviceUUID: UUID,
     private var updateRequestData: ((data: ByteArray) -> Boolean)?,
-    private var callback: BLESessionStateDelegate? = null
+    private var callback: BLESessionStateDelegate? = null,
+    private val centralListener: PeripheralCentralListener? = null,
 ) {
 
     private val stateMachine = BleConnectionStateMachine.getInstance(BleConnectionStateMachineInstanceType.SERVER)
@@ -92,12 +108,17 @@ class TransportBlePeripheralServerHolder(
                     )
                 }
                 emitter.connected()
+                centralListener?.onCentralStarted()
             }
 
             override fun onPeerDisconnected() {
                 logger.d(
                     "Peer Disconnected"
                 )
+                if (keepAdvertisingAfter("disconnected before a session was established")) {
+                    gattServer.clearAfterPeerDisconnected()
+                    return
+                }
                 // Transition to disconnected state
                 stateMachine.transitionTo(BleConnectionStateMachine.State.DISCONNECTED)
                 gattServer.stop()
@@ -114,6 +135,10 @@ class TransportBlePeripheralServerHolder(
             }
 
             override fun onTransportSpecificSessionTermination() {
+                if (keepAdvertisingAfter("ended before a session was established")) {
+                    gattServer.dropCurrentCentral()
+                    return
+                }
                 // Transition to disconnected state on termination
                 stateMachine.transitionTo(BleConnectionStateMachine.State.DISCONNECTED)
                 gattServer.stop()
@@ -160,6 +185,38 @@ class TransportBlePeripheralServerHolder(
             stateMachine.transitionTo(BleConnectionStateMachine.State.ERROR, error.message)
             throw error
         }
+    }
+
+    /**
+     * Ask [centralListener] whether to keep advertising after the current central went away.
+     * If so, the server waits for another central.
+     */
+    private fun keepAdvertisingAfter(reason: String): Boolean {
+        if (centralListener?.onCentralLost(reason) != true) return false
+        prepareForNextCentral()
+        return true
+    }
+
+    /**
+     * Drop the current central and keep advertising, so that another central can connect. For a
+     * central that failed before a session was established.
+     */
+    fun dropCentral() {
+        gattServer.dropCurrentCentral()
+        prepareForNextCentral()
+    }
+
+    private fun prepareForNextCentral() {
+        // CONNECTED or DISCONNECTED -> CONNECTING, so that the next central can become CONNECTED.
+        if (!stateMachine.isInState(BleConnectionStateMachine.State.CONNECTING)) {
+            if (stateMachine.isInState(BleConnectionStateMachine.State.CONNECTED)) {
+                stateMachine.transitionTo(BleConnectionStateMachine.State.DISCONNECTED)
+            }
+            stateMachine.transitionTo(BleConnectionStateMachine.State.CONNECTING)
+        }
+        // Some controllers stop connectable advertising once a central connects.
+        blePeripheral.stopAdvertise()
+        blePeripheral.advertise()
     }
 
     /**
