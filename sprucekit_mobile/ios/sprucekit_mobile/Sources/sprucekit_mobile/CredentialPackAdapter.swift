@@ -300,11 +300,10 @@ class CredentialPackAdapter: CredentialPack {
                     // Pack not in memory — load from storage so we can remove its credentials too
                     try await loaded.remove(storageManager: storageManager, scope: userHash)
                     loaded.wipe()
+                    lock.lock()
+                    packs.removeValue(forKey: packId)
+                    lock.unlock()
                 }
-
-                lock.lock()
-                packs.removeValue(forKey: packId)
-                lock.unlock()
 
                 completion(.success(CredentialOperationSuccess(unused: nil)))
             } catch {

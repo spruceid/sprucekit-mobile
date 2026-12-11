@@ -246,8 +246,8 @@ internal class CredentialPackAdapter(private val context: Context) : CredentialP
                             it.wipe()
                         }
                     }
+                    packs.remove(packId)
                 }
-                packs.remove(packId)
                 callback(Result.success(CredentialOperationSuccess(unused = null)))
             } catch (e: Exception) {
                 callback(Result.success(CredentialOperationError(

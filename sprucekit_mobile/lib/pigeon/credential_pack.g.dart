@@ -805,7 +805,9 @@ class CredentialPack {
   /// Delete a credential pack
   ///
   /// The pack's credentials are wiped in native memory after the delete, as
-  /// [wipePack] does.
+  /// [wipePack] does. Do not call it while a presentation that uses the pack
+  /// is in progress: the credentials are shared with it and it would see them
+  /// wiped.
   ///
   /// @param packId The pack identifier
   /// @param appGroupId Optional App Group ID (iOS) for persistent storage
