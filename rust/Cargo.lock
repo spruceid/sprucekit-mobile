@@ -582,6 +582,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "btree-indexmap"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d2249ba417c019e75df87f4b4a55b2d28b8656bcc99d940547463f876a4c47d"
+dependencies = [
+ "equivalent",
+ "raw-btree",
+]
+
+[[package]]
 name = "btree-range-map"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2518,6 +2528,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "into-owned-trait"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6af8e21836513a074ff8338e53a54f3fb5f76684543b644d550c57a33b90c7c7"
+
+[[package]]
 name = "inventory"
 version = "0.3.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2879,8 +2895,8 @@ dependencies = [
  "json-ld-expansion",
  "json-ld-serialization",
  "json-ld-syntax",
- "json-syntax",
- "locspan",
+ "json-syntax 0.12.5",
+ "locspan 0.8.2",
  "rdf-types",
  "thiserror 1.0.69",
 ]
@@ -2900,7 +2916,7 @@ dependencies = [
  "json-ld-core",
  "json-ld-expansion",
  "json-ld-syntax",
- "json-syntax",
+ "json-syntax 0.12.5",
  "langtag",
  "mown",
  "rdf-types",
@@ -2936,7 +2952,7 @@ dependencies = [
  "indexmap 2.14.0",
  "iref",
  "json-ld-syntax",
- "json-syntax",
+ "json-syntax 0.12.5",
  "langtag",
  "linked-data",
  "log",
@@ -2966,7 +2982,7 @@ dependencies = [
  "json-ld-context-processing",
  "json-ld-core",
  "json-ld-syntax",
- "json-syntax",
+ "json-syntax 0.12.5",
  "langtag",
  "mown",
  "rdf-types",
@@ -2982,7 +2998,7 @@ dependencies = [
  "indexmap 2.14.0",
  "iref",
  "json-ld-core",
- "json-syntax",
+ "json-syntax 0.12.5",
  "linked-data",
  "rdf-types",
  "thiserror 1.0.69",
@@ -3001,9 +3017,9 @@ dependencies = [
  "hashbrown 0.13.2",
  "indexmap 2.14.0",
  "iref",
- "json-syntax",
+ "json-syntax 0.12.5",
  "langtag",
- "locspan",
+ "locspan 0.8.2",
  "rdf-types",
  "serde",
  "smallvec",
@@ -3045,14 +3061,32 @@ dependencies = [
  "hashbrown 0.12.3",
  "indexmap 1.9.3",
  "json-number",
- "locspan",
+ "locspan 0.8.2",
  "locspan-derive",
  "ryu-js",
  "serde",
  "serde_json",
  "smallstr",
  "smallvec",
- "utf8-decode",
+ "utf8-decode 1.0.1",
+]
+
+[[package]]
+name = "json-syntax"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a77d52c04b5ef283ff6843702206599110495080b0d26aef81a3f0bbca30b16"
+dependencies = [
+ "btree-indexmap",
+ "decoded-char",
+ "into-owned-trait",
+ "lexical",
+ "locspan 1.0.0",
+ "serde",
+ "smallstr",
+ "smallvec",
+ "str-newtype",
+ "utf8-decode 2.0.0",
 ]
 
 [[package]]
@@ -3311,7 +3345,7 @@ dependencies = [
  "educe 0.4.23",
  "im",
  "iref",
- "json-syntax",
+ "json-syntax 0.12.5",
  "linked-data-derive",
  "rdf-types",
  "serde",
@@ -3376,6 +3410,12 @@ checksum = "33890449fcfac88e94352092944bf321f55e5deb4e289a6f51c87c55731200a0"
 dependencies = [
  "serde",
 ]
+
+[[package]]
+name = "locspan"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d42592fb7a375293700f9f09f5e9f708253ef95add08b260907fbf348818934"
 
 [[package]]
 name = "locspan-derive"
@@ -3516,7 +3556,7 @@ dependencies = [
  "jni",
  "josekit",
  "jpeg-decoder",
- "json-syntax",
+ "json-syntax 0.13.1",
  "log",
  "miniz_oxide 0.7.4",
  "mobile-toolkit",
@@ -3926,7 +3966,7 @@ dependencies = [
  "async-trait",
  "base64 0.21.7",
  "http",
- "json-syntax",
+ "json-syntax 0.12.5",
  "jsonschema",
  "openid4vp-frontend 0.1.0 (git+https://github.com/spruceid/openid4vp?branch=skit-draft18-backport)",
  "p256",
@@ -3956,7 +3996,7 @@ dependencies = [
  "ciborium",
  "http",
  "josekit",
- "json-syntax",
+ "json-syntax 0.12.5",
  "jsonschema",
  "openid4vp-frontend 0.1.0 (git+https://github.com/spruceid/openid4vp?rev=995dc0e)",
  "p256",
@@ -4092,7 +4132,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bf1bdcc492c285a50bed60860dfa00b50baf1f60c73c7d6b435b01a2a11fd6ff"
 dependencies = [
  "thiserror 1.0.69",
- "utf8-decode",
+ "utf8-decode 1.0.1",
 ]
 
 [[package]]
@@ -5605,9 +5645,9 @@ source = "git+https://github.com/spruceid/ssi?branch=fix%2Fmultiproof-select-0.1
 dependencies = [
  "educe 0.4.23",
  "iref",
- "json-syntax",
+ "json-syntax 0.12.5",
  "linked-data",
- "locspan",
+ "locspan 0.8.2",
  "pin-project",
  "rdf-types",
  "serde",
@@ -5765,7 +5805,7 @@ source = "git+https://github.com/spruceid/ssi?branch=fix%2Fmultiproof-select-0.1
 dependencies = [
  "chrono",
  "iref",
- "json-syntax",
+ "json-syntax 0.12.5",
  "linked-data",
  "rdf-types",
  "serde",
@@ -5799,9 +5839,9 @@ dependencies = [
  "futures",
  "hex",
  "iref",
- "json-syntax",
+ "json-syntax 0.12.5",
  "linked-data",
- "locspan",
+ "locspan 0.8.2",
  "multibase 0.9.2",
  "rdf-types",
  "self_cell",
@@ -5836,11 +5876,11 @@ dependencies = [
  "getrandom 0.2.17",
  "hex",
  "iref",
- "json-syntax",
+ "json-syntax 0.12.5",
  "k256",
  "lazy_static",
  "linked-data",
- "locspan",
+ "locspan 0.8.2",
  "multibase 0.9.2",
  "p256",
  "p384",
@@ -5943,7 +5983,7 @@ dependencies = [
  "hex",
  "indexmap 2.14.0",
  "iref",
- "json-syntax",
+ "json-syntax 0.12.5",
  "keccak-hash",
  "linked-data",
  "rdf-types",
@@ -5961,7 +6001,7 @@ dependencies = [
  "hex",
  "indexmap 2.14.0",
  "iref",
- "json-syntax",
+ "json-syntax 0.12.5",
  "keccak-hash",
  "linked-data",
  "rdf-types",
@@ -5979,7 +6019,7 @@ dependencies = [
  "combination",
  "iref",
  "json-ld",
- "json-syntax",
+ "json-syntax 0.12.5",
  "lazy_static",
  "linked-data",
  "serde",
@@ -5998,7 +6038,7 @@ dependencies = [
  "combination",
  "iref",
  "json-ld",
- "json-syntax",
+ "json-syntax 0.12.5",
  "lazy_static",
  "linked-data",
  "serde",
@@ -6017,7 +6057,7 @@ dependencies = [
  "base64 0.12.3",
  "ed25519-dalek",
  "getrandom 0.2.17",
- "json-syntax",
+ "json-syntax 0.12.5",
  "k256",
  "lazy_static",
  "linked-data",
@@ -6049,7 +6089,7 @@ dependencies = [
  "bs58 0.4.0",
  "ed25519-dalek",
  "getrandom 0.2.17",
- "json-syntax",
+ "json-syntax 0.12.5",
  "k256",
  "lazy_static",
  "linked-data",
@@ -6109,7 +6149,7 @@ dependencies = [
  "chrono",
  "hashbrown 0.14.5",
  "iref",
- "json-syntax",
+ "json-syntax 0.12.5",
  "ordered-float 4.6.0",
  "serde",
  "serde_json",
@@ -6284,7 +6324,7 @@ dependencies = [
  "educe 0.4.23",
  "flate2",
  "iref",
- "json-syntax",
+ "json-syntax 0.12.5",
  "linked-data",
  "rdf-types",
  "reqwest",
@@ -6335,7 +6375,7 @@ dependencies = [
  "futures",
  "hex",
  "iref",
- "json-syntax",
+ "json-syntax 0.12.5",
  "k256",
  "linked-data",
  "multibase 0.9.2",
@@ -6393,7 +6433,7 @@ source = "git+https://github.com/spruceid/ssi?branch=fix%2Fmultiproof-select-0.1
 dependencies = [
  "async-trait",
  "iref",
- "json-syntax",
+ "json-syntax 0.12.5",
  "rdf-types",
  "serde",
  "serde_json",
@@ -6451,6 +6491,28 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "str-newtype"
+version = "3.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e01394665356c31b7ba02896a40deb28b59aa84ed6874a5d4923e96b9330f4a"
+dependencies = [
+ "str-newtype-derive",
+]
+
+[[package]]
+name = "str-newtype-derive"
+version = "3.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c8f0eaf2142be9e15d5b0224ca86d304fe353e08ab7f545e5f9e294ed4530af8"
+dependencies = [
+ "proc-macro-error",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+ "thiserror 1.0.69",
+]
 
 [[package]]
 name = "strsim"
@@ -7283,6 +7345,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca61eb27fa339aa08826a29f03e87b99b4d8f0fc2255306fd266bb1b6a9de498"
 
 [[package]]
+name = "utf8-decode"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7932c10aa1600e9ddee027024aa9c0d397a103478253bf3fd6cea6dd03161b8a"
+
+[[package]]
 name = "utf8_iter"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7347,7 +7415,7 @@ dependencies = [
  "cbor-ld",
  "csv",
  "iref",
- "json-syntax",
+ "json-syntax 0.12.5",
  "lazy_static",
  "serde",
  "sha2 0.10.9",
