@@ -128,6 +128,8 @@ rustls-platform-verifier = "0.7"
 
 
 [dev-dependencies]
+# Already in the tree through isomdl; the holder tests build a signed reader request with it.
+coset = "0.3.8"
 rstest = "0.28.0"
 test-log = { version = "0.2.17", features = ["trace"] }
 uniffi = { workspace = true, features = ["bindgen-tests"] }

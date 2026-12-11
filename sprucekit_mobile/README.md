@@ -96,6 +96,38 @@ flutter:
     enable-swift-package-manager: false
 ```
 
+## Reader authentication (mDL presentation)
+
+A reader can sign its request with a reader certificate (ISO 18013-5 9.1.4).
+To check that signature, pass the reader CA certificates you trust, PEM
+encoded, when you start the presentation:
+
+```dart
+await MdlPresentation().initializeQrPresentation(
+  packId,
+  credentialId,
+  readerTrustAnchors: [readerCaPem],
+);
+```
+
+`initializeNfcPresentation` takes the same parameter. The SDK ships no reader
+CA certificates: per ISO 18013-5 9.3.3 they come from the issuing authority.
+A certificate that does not parse makes the presentation fail to start.
+
+The `selectingNamespaces` update carries the result next to `itemsRequests`:
+
+| Field | Meaning |
+|---|---|
+| `readerAuthentication` | `valid`: the request is signed by a reader certificate that chains to one of your trust anchors. `invalid`: the request is signed, but the signature or the chain did not verify. `unchecked`: the reader did not sign the request, or you gave no trust anchors. |
+| `readerName` | The common name of the reader certificate. Null unless `readerAuthentication` is `valid`. |
+| `readerAuthenticationErrors` | Why the result is not `valid`, for logs and support. Do not show it as the reader's identity. |
+
+The result is informational. The SDK does not remove requested items when the
+reader is not authenticated, because ISO 18013-5 7.2.1 does not allow an mDL
+to require reader authentication for mandatory data elements. The wallet
+decides what to show, for example a warning for an `invalid` or `unchecked`
+reader.
+
 ## NFC tap-to-share (Android)
 
 `MdlPresentation.initializeNfcPresentation` presents an mDL after a reader

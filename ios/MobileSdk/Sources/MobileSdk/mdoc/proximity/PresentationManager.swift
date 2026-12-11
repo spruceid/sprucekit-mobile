@@ -7,6 +7,7 @@ import SpruceIDMobileSdkRs
 /// Dropping this class or calling `.disconnect()` will ensure that the underlying transmission services are cleaned up.
 public class MdocProximityPresentationManager {
     private let mdoc: Mdoc, delegate: Delegate, engagement: DeviceEngagement, transmissionModes: [TransmissionOption]
+    private let readerTrustAnchors: [String]?
 
     private var handle: DelegateWrapper?
 
@@ -30,13 +31,17 @@ public class MdocProximityPresentationManager {
             .bleMdocCentralMode(L2CAPUsage.disableL2CAP),
             .bleMdocPeripheralMode(L2CAPUsage.disableL2CAP)
         ],
-        authenticationContext: LAContext? = nil
+        authenticationContext: LAContext? = nil,
+        /// PEM-encoded reader CA certificates to authenticate the reader's request against (ISO/IEC 18013-5 9.1.4).
+        /// If `nil` or empty, reader authentication is reported as unchecked.
+        readerTrustAnchors: [String]? = nil
     ) {
         self.mdoc = mdoc
         self.delegate = delegate
         self.engagement = engagement
         self.transmissionModes = transmissionModes
         self.authenticationContext = authenticationContext
+        self.readerTrustAnchors = readerTrustAnchors
         reset()
     }
 
@@ -52,7 +57,12 @@ public class MdocProximityPresentationManager {
 
         var central: CentralManager?
         var peripheral: PeripheralManager?
-        let handle = DelegateWrapper(delegate: delegate, mdoc: mdoc, engagement: engagement)
+        let handle = DelegateWrapper(
+            delegate: delegate,
+            mdoc: mdoc,
+            engagement: engagement,
+            readerTrustAnchors: readerTrustAnchors
+        )
         handle.authenticationContext = authenticationContext
 
         switch engagement {
@@ -116,6 +126,7 @@ public class MdocProximityPresentationManager {
         private let inner: Delegate
         private let mdoc: Mdoc
         private let engagement: DeviceEngagement
+        private let readerTrustAnchors: [String]?
         var authenticationContext: LAContext?
 
         private let backgroundQueue = DispatchQueue(
@@ -168,10 +179,11 @@ public class MdocProximityPresentationManager {
             }
         }
 
-        init(delegate: Delegate, mdoc: Mdoc, engagement: DeviceEngagement) {
+        init(delegate: Delegate, mdoc: Mdoc, engagement: DeviceEngagement, readerTrustAnchors: [String]? = nil) {
             inner = delegate
             self.mdoc = mdoc
             self.engagement = engagement
+            self.readerTrustAnchors = readerTrustAnchors
             backgroundQueue.suspend()
         }
 
@@ -309,6 +321,7 @@ public class MdocProximityPresentationManager {
                     centralClientMode: initializing.centralDetails,
                     peripheralServerMode: peripheralServerMode,
                     engagement: engagementData,
+                    readerTrustAnchors: readerTrustAnchors,
                 )
             } catch {
                 print("unexpected error preparing the session: \(error.localizedDescription)")
@@ -342,10 +355,12 @@ public class MdocProximityPresentationManager {
                 return
             }
             let readerName = try? connected.session.readerName()
+            let readerAuthentication = try? connected.session.readerAuthentication()
             inner.connectionState(changedTo: .receivedRequest(
                 request: Request(
                     items: request,
                     readerName: readerName,
+                    readerAuthentication: readerAuthentication,
                     responder: self
                 )
             ))
@@ -473,19 +488,31 @@ public class MdocProximityPresentationManager {
 
         /// The requested items.
         public let items: [ItemsRequest]
+        /// The reader's common name if reader authentication is `.valid`, otherwise "Unknown Reader".
         public let readerName: String?
+        /// The outcome of ISO/IEC 18013-5 reader authentication for this request. Informational: the requested
+        /// items are not filtered on it (ISO/IEC 18013-5 7.2.1). `.unchecked` means the reader did not sign the
+        /// request or no reader trust anchors were given.
+        public let readerAuthentication: ReaderAuthentication?
         private let responder: DelegateWrapper?
 
-        fileprivate init(items: [ItemsRequest], readerName: String?, responder: DelegateWrapper) {
+        fileprivate init(
+            items: [ItemsRequest],
+            readerName: String?,
+            readerAuthentication: ReaderAuthentication?,
+            responder: DelegateWrapper
+        ) {
             self.items = items
             self.readerName = readerName
+            self.readerAuthentication = readerAuthentication
             self.responder = responder
         }
 
         /// Public init for SwiftUI previews and testing
-        public init(items: [ItemsRequest], readerName: String?) {
+        public init(items: [ItemsRequest], readerName: String?, readerAuthentication: ReaderAuthentication? = nil) {
             self.items = items
             self.readerName = readerName
+            self.readerAuthentication = readerAuthentication
             self.responder = nil
         }
 
@@ -503,6 +530,7 @@ public class MdocProximityPresentationManager {
 
         public static func == (lhs: Request, rhs: Request) -> Bool {
             lhs.items == rhs.items && lhs.readerName == rhs.readerName
+                && lhs.readerAuthentication == rhs.readerAuthentication
         }
     }
 

@@ -250,6 +250,23 @@ enum MdlNfcAvailability: Int {
   case serviceNotDeclared = 5
 }
 
+/// Outcome of ISO 18013-5 reader authentication for a request
+///
+/// Informational: the SDK does not filter the requested items on it, because
+/// ISO 18013-5 7.2.1 says an mDL shall not require reader authentication for
+/// mandatory data elements. The app decides what to show or allow.
+enum MdlReaderAuthenticationStatus: Int {
+  /// The reader signed the request with a certificate that chains to one of
+  /// the reader trust anchors, and the signature verified.
+  case valid = 0
+  /// The reader signed the request, but the signature or its certificate
+  /// chain did not verify.
+  case invalid = 1
+  /// Not checked: the reader did not sign the request, or no reader trust
+  /// anchors were given.
+  case unchecked = 2
+}
+
 /// Requested item from a namespace
 ///
 /// Generated class from Pigeon that represents data sent in messages.
@@ -384,6 +401,23 @@ struct MdlPresentationStateUpdate: Hashable {
   var error: String? = nil
   /// NFC detail for an NFC tap based presentation, see [MdlNfcPhase]
   var nfcPhase: MdlNfcPhase? = nil
+  /// Common name of the reader certificate (only set together with
+  /// [itemsRequests])
+  ///
+  /// Null unless [readerAuthentication] is
+  /// [MdlReaderAuthenticationStatus.valid]: an unverified name is only who the
+  /// request claims to be from.
+  var readerName: String? = nil
+  /// Reader authentication outcome (only set together with [itemsRequests])
+  ///
+  /// [MdlReaderAuthenticationStatus.unchecked] means the reader did not sign
+  /// the request or no reader trust anchors were given. Informational: the SDK
+  /// does not filter [itemsRequests] on it (ISO 18013-5 7.2.1).
+  var readerAuthentication: MdlReaderAuthenticationStatus? = nil
+  /// Why [readerAuthentication] is not
+  /// [MdlReaderAuthenticationStatus.valid], for logs and support (only set
+  /// together with [itemsRequests]). Never an identity to show the user.
+  var readerAuthenticationErrors: String? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -393,13 +427,19 @@ struct MdlPresentationStateUpdate: Hashable {
     let itemsRequests: [MdlItemsRequest]? = nilOrValue(pigeonVar_list[2])
     let error: String? = nilOrValue(pigeonVar_list[3])
     let nfcPhase: MdlNfcPhase? = nilOrValue(pigeonVar_list[4])
+    let readerName: String? = nilOrValue(pigeonVar_list[5])
+    let readerAuthentication: MdlReaderAuthenticationStatus? = nilOrValue(pigeonVar_list[6])
+    let readerAuthenticationErrors: String? = nilOrValue(pigeonVar_list[7])
 
     return MdlPresentationStateUpdate(
       state: state,
       qrCodeUri: qrCodeUri,
       itemsRequests: itemsRequests,
       error: error,
-      nfcPhase: nfcPhase
+      nfcPhase: nfcPhase,
+      readerName: readerName,
+      readerAuthentication: readerAuthentication,
+      readerAuthenticationErrors: readerAuthenticationErrors
     )
   }
   func toList() -> [Any?] {
@@ -409,13 +449,16 @@ struct MdlPresentationStateUpdate: Hashable {
       itemsRequests,
       error,
       nfcPhase,
+      readerName,
+      readerAuthentication,
+      readerAuthenticationErrors,
     ]
   }
   static func == (lhs: MdlPresentationStateUpdate, rhs: MdlPresentationStateUpdate) -> Bool {
     if Swift.type(of: lhs) != Swift.type(of: rhs) {
       return false
     }
-    return deepEqualsMdlPresentation(lhs.state, rhs.state) && deepEqualsMdlPresentation(lhs.qrCodeUri, rhs.qrCodeUri) && deepEqualsMdlPresentation(lhs.itemsRequests, rhs.itemsRequests) && deepEqualsMdlPresentation(lhs.error, rhs.error) && deepEqualsMdlPresentation(lhs.nfcPhase, rhs.nfcPhase)
+    return deepEqualsMdlPresentation(lhs.state, rhs.state) && deepEqualsMdlPresentation(lhs.qrCodeUri, rhs.qrCodeUri) && deepEqualsMdlPresentation(lhs.itemsRequests, rhs.itemsRequests) && deepEqualsMdlPresentation(lhs.error, rhs.error) && deepEqualsMdlPresentation(lhs.nfcPhase, rhs.nfcPhase) && deepEqualsMdlPresentation(lhs.readerName, rhs.readerName) && deepEqualsMdlPresentation(lhs.readerAuthentication, rhs.readerAuthentication) && deepEqualsMdlPresentation(lhs.readerAuthenticationErrors, rhs.readerAuthenticationErrors)
   }
 
   func hash(into hasher: inout Hasher) {
@@ -425,6 +468,9 @@ struct MdlPresentationStateUpdate: Hashable {
     deepHashMdlPresentation(value: itemsRequests, hasher: &hasher)
     deepHashMdlPresentation(value: error, hasher: &hasher)
     deepHashMdlPresentation(value: nfcPhase, hasher: &hasher)
+    deepHashMdlPresentation(value: readerName, hasher: &hasher)
+    deepHashMdlPresentation(value: readerAuthentication, hasher: &hasher)
+    deepHashMdlPresentation(value: readerAuthenticationErrors, hasher: &hasher)
   }
 }
 
@@ -524,16 +570,22 @@ private class MdlPresentationPigeonCodecReader: FlutterStandardReader {
       }
       return nil
     case 132:
-      return MdlNamespaceItem.fromList(self.readValue() as! [Any?])
+      let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)
+      if let enumResultAsInt = enumResultAsInt {
+        return MdlReaderAuthenticationStatus(rawValue: enumResultAsInt)
+      }
+      return nil
     case 133:
-      return MdlNamespaceRequest.fromList(self.readValue() as! [Any?])
+      return MdlNamespaceItem.fromList(self.readValue() as! [Any?])
     case 134:
-      return MdlItemsRequest.fromList(self.readValue() as! [Any?])
+      return MdlNamespaceRequest.fromList(self.readValue() as! [Any?])
     case 135:
-      return MdlPresentationStateUpdate.fromList(self.readValue() as! [Any?])
+      return MdlItemsRequest.fromList(self.readValue() as! [Any?])
     case 136:
-      return MdlPresentationSuccess.fromList(self.readValue() as! [Any?])
+      return MdlPresentationStateUpdate.fromList(self.readValue() as! [Any?])
     case 137:
+      return MdlPresentationSuccess.fromList(self.readValue() as! [Any?])
+    case 138:
       return MdlPresentationError.fromList(self.readValue() as! [Any?])
     default:
       return super.readValue(ofType: type)
@@ -552,23 +604,26 @@ private class MdlPresentationPigeonCodecWriter: FlutterStandardWriter {
     } else if let value = value as? MdlNfcAvailability {
       super.writeByte(131)
       super.writeValue(value.rawValue)
-    } else if let value = value as? MdlNamespaceItem {
+    } else if let value = value as? MdlReaderAuthenticationStatus {
       super.writeByte(132)
-      super.writeValue(value.toList())
-    } else if let value = value as? MdlNamespaceRequest {
+      super.writeValue(value.rawValue)
+    } else if let value = value as? MdlNamespaceItem {
       super.writeByte(133)
       super.writeValue(value.toList())
-    } else if let value = value as? MdlItemsRequest {
+    } else if let value = value as? MdlNamespaceRequest {
       super.writeByte(134)
       super.writeValue(value.toList())
-    } else if let value = value as? MdlPresentationStateUpdate {
+    } else if let value = value as? MdlItemsRequest {
       super.writeByte(135)
       super.writeValue(value.toList())
-    } else if let value = value as? MdlPresentationSuccess {
+    } else if let value = value as? MdlPresentationStateUpdate {
       super.writeByte(136)
       super.writeValue(value.toList())
-    } else if let value = value as? MdlPresentationError {
+    } else if let value = value as? MdlPresentationSuccess {
       super.writeByte(137)
+      super.writeValue(value.toList())
+    } else if let value = value as? MdlPresentationError {
+      super.writeByte(138)
       super.writeValue(value.toList())
     } else {
       super.writeValue(value)
@@ -638,8 +693,12 @@ protocol MdlPresentation {
   ///
   /// @param packId The credential pack ID containing the mDL
   /// @param credentialId The credential ID of the mDL to present
+  /// @param readerTrustAnchors PEM-encoded reader CA certificates to
+  ///   authenticate the reader's request against. Null or empty reports
+  ///   reader authentication as unchecked. Per ISO 18013-5 9.3.3 these come
+  ///   from the issuing authority. The SDK ships none.
   /// @return Result indicating success or error
-  func initializeQrPresentation(packId: String, credentialId: String, completion: @escaping (Result<MdlPresentationResult, Error>) -> Void)
+  func initializeQrPresentation(packId: String, credentialId: String, readerTrustAnchors: [String]?, completion: @escaping (Result<MdlPresentationResult, Error>) -> Void)
   /// Whether this device can present over an NFC tap
   ///
   /// True when the device has an NFC adapter that is turned on, supports
@@ -662,8 +721,9 @@ protocol MdlPresentation {
   ///
   /// @param packId The credential pack ID containing the mDL
   /// @param credentialId The credential ID of the mDL to present
+  /// @param readerTrustAnchors See [initializeQrPresentation]
   /// @return Result indicating success or error
-  func initializeNfcPresentation(packId: String, credentialId: String, completion: @escaping (Result<MdlPresentationResult, Error>) -> Void)
+  func initializeNfcPresentation(packId: String, credentialId: String, readerTrustAnchors: [String]?, completion: @escaping (Result<MdlPresentationResult, Error>) -> Void)
   /// Get the current QR code URI for the presentation
   ///
   /// @return The QR code URI, or null if not in the correct state
@@ -693,6 +753,10 @@ class MdlPresentationSetup {
     ///
     /// @param packId The credential pack ID containing the mDL
     /// @param credentialId The credential ID of the mDL to present
+    /// @param readerTrustAnchors PEM-encoded reader CA certificates to
+    ///   authenticate the reader's request against. Null or empty reports
+    ///   reader authentication as unchecked. Per ISO 18013-5 9.3.3 these come
+    ///   from the issuing authority. The SDK ships none.
     /// @return Result indicating success or error
     let initializeQrPresentationChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.sprucekit_mobile.MdlPresentation.initializeQrPresentation\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
@@ -700,7 +764,8 @@ class MdlPresentationSetup {
         let args = message as! [Any?]
         let packIdArg = args[0] as! String
         let credentialIdArg = args[1] as! String
-        api.initializeQrPresentation(packId: packIdArg, credentialId: credentialIdArg) { result in
+        let readerTrustAnchorsArg: [String]? = nilOrValue(args[2])
+        api.initializeQrPresentation(packId: packIdArg, credentialId: credentialIdArg, readerTrustAnchors: readerTrustAnchorsArg) { result in
           switch result {
           case .success(let res):
             reply(wrapResult(res))
@@ -758,6 +823,7 @@ class MdlPresentationSetup {
     ///
     /// @param packId The credential pack ID containing the mDL
     /// @param credentialId The credential ID of the mDL to present
+    /// @param readerTrustAnchors See [initializeQrPresentation]
     /// @return Result indicating success or error
     let initializeNfcPresentationChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.sprucekit_mobile.MdlPresentation.initializeNfcPresentation\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
@@ -765,7 +831,8 @@ class MdlPresentationSetup {
         let args = message as! [Any?]
         let packIdArg = args[0] as! String
         let credentialIdArg = args[1] as! String
-        api.initializeNfcPresentation(packId: packIdArg, credentialId: credentialIdArg) { result in
+        let readerTrustAnchorsArg: [String]? = nilOrValue(args[2])
+        api.initializeNfcPresentation(packId: packIdArg, credentialId: credentialIdArg, readerTrustAnchors: readerTrustAnchorsArg) { result in
           switch result {
           case .success(let res):
             reply(wrapResult(res))
