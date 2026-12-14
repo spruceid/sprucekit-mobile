@@ -101,28 +101,10 @@ pub trait CredentialPresentation {
         claims
             .iter()
             .map(|claim| {
-                let path: Vec<String> = claim
-                    .path()
-                    .iter()
-                    .filter_map(|p| match p {
-                        openid4vp::core::dcql_query::DcqlCredentialClaimsQueryPath::String(s) => {
-                            Some(s.clone())
-                        }
-                        openid4vp::core::dcql_query::DcqlCredentialClaimsQueryPath::Integer(i) => {
-                            Some(i.to_string())
-                        }
-                        openid4vp::core::dcql_query::DcqlCredentialClaimsQueryPath::Null => None,
-                    })
-                    .collect();
-
-                // The dotted path doubles as the display name; the `path`
-                // field itself is base64url-encoded for transport.
-                let name = path.join(".");
-                Arc::new(RequestedField::from_dcql_claims_with_name(
+                Arc::new(RequestedField::from_dcql_claim_path(
                     credential_query.id().to_string(),
-                    path,
+                    claim.path(),
                     vec![], // raw_fields would need actual credential parsing
-                    Some(name),
                 ))
             })
             .collect()
