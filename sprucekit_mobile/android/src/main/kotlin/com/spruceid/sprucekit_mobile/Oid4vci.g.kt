@@ -678,9 +678,20 @@ interface Oid4vci {
    * if a later `buildAuthorizationUrl` is invoked on a session that was
    * created with a null redirect, it returns null.
    *
+   * `allowMissingIssFor` lists credential issuer identifiers
+   * (`ParsedOfferMetadata.issuerId`, compared as exact strings) whose
+   * authorization response may come without `iss` (RFC 9207). Leave it out to
+   * require `iss` from every issuer. List an issuer only when you trust it and
+   * know that its authorization server does not send `iss`: the SDK can then
+   * no longer confirm from the response which authorization server issued the
+   * code. `state` and an `iss` that is present are still checked, and `iss`
+   * stays required when the authorization server's metadata advertises it.
+   * When it does not, the server's endpoints must be on the origin of its
+   * `issuer`, or this call fails.
+   *
    * @throws when the offer cannot be resolved or the token request fails.
    */
-  fun acceptOffer(credentialOffer: String, clientId: String, keyId: String, didMethod: DidMethod, redirectUrl: String?, supportedVersions: List<Oid4vciVersion>, callback: (Result<OfferSession>) -> Unit)
+  fun acceptOffer(credentialOffer: String, clientId: String, keyId: String, didMethod: DidMethod, redirectUrl: String?, supportedVersions: List<Oid4vciVersion>, allowMissingIssFor: List<String>?, callback: (Result<OfferSession>) -> Unit)
   /**
    * Submit a transaction code (PIN) and complete the issuance.
    *
@@ -705,21 +716,26 @@ interface Oid4vci {
    * construction fails (e.g., issuer metadata fetch error).
    *
    * The session is preserved on success — the caller must follow up with
-   * `continueWithAuthorizationCode` or `releaseSession`.
+   * `continueWithAuthorizationResponse` or `releaseSession`.
    */
   fun buildAuthorizationUrl(sessionId: String, callback: (Result<String?>) -> Unit)
   /**
-   * Submit the authorization code returned by the issuer redirect and
-   * complete the issuance.
+   * Submit the authorization response and complete the issuance.
+   *
+   * `callbackUrl` is the full URL the browser was redirected to, query
+   * included (for example `myapp://callback?code=…&state=…&iss=…`). Pass it
+   * unchanged: the SDK refuses the response before the token request when
+   * its `state` does not match this session's, when its `iss` is missing
+   * (unless `acceptOffer` allowed it) or does not name the authorization
+   * server, or when it is an error response. Do not extract the `code`
+   * yourself.
    *
    * Returns `Oid4vciSuccess` on success or `Oid4vciError` for any failure
-   * (token endpoint, state mismatch, network). Same upstream-error-erasure
-   * constraint as `continueWithTxCode` applies — callers cannot distinguish
-   * underlying causes at this layer.
+   * (state or issuer mismatch, error response, token endpoint, network).
    *
    * The session is consumed and removed from the registry in all cases.
    */
-  fun continueWithAuthorizationCode(sessionId: String, code: String, callback: (Result<Oid4vciResult>) -> Unit)
+  fun continueWithAuthorizationResponse(sessionId: String, callbackUrl: String, callback: (Result<Oid4vciResult>) -> Unit)
   /**
    * Drop a session without consuming it (user abort).
    *
@@ -794,7 +810,8 @@ interface Oid4vci {
             val didMethodArg = args[3] as DidMethod
             val redirectUrlArg = args[4] as String?
             val supportedVersionsArg = args[5] as List<Oid4vciVersion>
-            api.acceptOffer(credentialOfferArg, clientIdArg, keyIdArg, didMethodArg, redirectUrlArg, supportedVersionsArg) { result: Result<OfferSession> ->
+            val allowMissingIssForArg = args[6] as List<String>?
+            api.acceptOffer(credentialOfferArg, clientIdArg, keyIdArg, didMethodArg, redirectUrlArg, supportedVersionsArg, allowMissingIssForArg) { result: Result<OfferSession> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(Oid4vciPigeonUtils.wrapError(error))
@@ -850,13 +867,13 @@ interface Oid4vci {
         }
       }
       run {
-        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.sprucekit_mobile.Oid4vci.continueWithAuthorizationCode$separatedMessageChannelSuffix", codec)
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.sprucekit_mobile.Oid4vci.continueWithAuthorizationResponse$separatedMessageChannelSuffix", codec)
         if (api != null) {
           channel.setMessageHandler { message, reply ->
             val args = message as List<Any?>
             val sessionIdArg = args[0] as String
-            val codeArg = args[1] as String
-            api.continueWithAuthorizationCode(sessionIdArg, codeArg) { result: Result<Oid4vciResult> ->
+            val callbackUrlArg = args[1] as String
+            api.continueWithAuthorizationResponse(sessionIdArg, callbackUrlArg) { result: Result<Oid4vciResult> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(Oid4vciPigeonUtils.wrapError(error))

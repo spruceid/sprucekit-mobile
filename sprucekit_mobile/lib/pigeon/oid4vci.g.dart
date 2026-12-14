@@ -699,15 +699,26 @@ class Oid4vci {
   /// if a later `buildAuthorizationUrl` is invoked on a session that was
   /// created with a null redirect, it returns null.
   ///
+  /// `allowMissingIssFor` lists credential issuer identifiers
+  /// (`ParsedOfferMetadata.issuerId`, compared as exact strings) whose
+  /// authorization response may come without `iss` (RFC 9207). Leave it out to
+  /// require `iss` from every issuer. List an issuer only when you trust it and
+  /// know that its authorization server does not send `iss`: the SDK can then
+  /// no longer confirm from the response which authorization server issued the
+  /// code. `state` and an `iss` that is present are still checked, and `iss`
+  /// stays required when the authorization server's metadata advertises it.
+  /// When it does not, the server's endpoints must be on the origin of its
+  /// `issuer`, or this call fails.
+  ///
   /// @throws when the offer cannot be resolved or the token request fails.
-  Future<OfferSession> acceptOffer(String credentialOffer, String clientId, String keyId, DidMethod didMethod, String? redirectUrl, List<Oid4vciVersion> supportedVersions) async {
+  Future<OfferSession> acceptOffer(String credentialOffer, String clientId, String keyId, DidMethod didMethod, String? redirectUrl, List<Oid4vciVersion> supportedVersions, {List<String>? allowMissingIssFor, }) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.sprucekit_mobile.Oid4vci.acceptOffer$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[credentialOffer, clientId, keyId, didMethod, redirectUrl, supportedVersions]);
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[credentialOffer, clientId, keyId, didMethod, redirectUrl, supportedVersions, allowMissingIssFor]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
 
     final Object pigeonVar_replyValue = _extractReplyValueOrThrow(
@@ -758,7 +769,7 @@ class Oid4vci {
   /// construction fails (e.g., issuer metadata fetch error).
   ///
   /// The session is preserved on success — the caller must follow up with
-  /// `continueWithAuthorizationCode` or `releaseSession`.
+  /// `continueWithAuthorizationResponse` or `releaseSession`.
   Future<String?> buildAuthorizationUrl(String sessionId) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.sprucekit_mobile.Oid4vci.buildAuthorizationUrl$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
@@ -778,23 +789,28 @@ class Oid4vci {
     return pigeonVar_replyValue as String?;
   }
 
-  /// Submit the authorization code returned by the issuer redirect and
-  /// complete the issuance.
+  /// Submit the authorization response and complete the issuance.
+  ///
+  /// `callbackUrl` is the full URL the browser was redirected to, query
+  /// included (for example `myapp://callback?code=…&state=…&iss=…`). Pass it
+  /// unchanged: the SDK refuses the response before the token request when
+  /// its `state` does not match this session's, when its `iss` is missing
+  /// (unless `acceptOffer` allowed it) or does not name the authorization
+  /// server, or when it is an error response. Do not extract the `code`
+  /// yourself.
   ///
   /// Returns `Oid4vciSuccess` on success or `Oid4vciError` for any failure
-  /// (token endpoint, state mismatch, network). Same upstream-error-erasure
-  /// constraint as `continueWithTxCode` applies — callers cannot distinguish
-  /// underlying causes at this layer.
+  /// (state or issuer mismatch, error response, token endpoint, network).
   ///
   /// The session is consumed and removed from the registry in all cases.
-  Future<Oid4vciResult> continueWithAuthorizationCode(String sessionId, String code) async {
-    final pigeonVar_channelName = 'dev.flutter.pigeon.sprucekit_mobile.Oid4vci.continueWithAuthorizationCode$pigeonVar_messageChannelSuffix';
+  Future<Oid4vciResult> continueWithAuthorizationResponse(String sessionId, String callbackUrl) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.sprucekit_mobile.Oid4vci.continueWithAuthorizationResponse$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[sessionId, code]);
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[sessionId, callbackUrl]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
 
     final Object pigeonVar_replyValue = _extractReplyValueOrThrow(

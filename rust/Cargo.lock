@@ -3523,7 +3523,7 @@ dependencies = [
  "num-bigint",
  "num-traits",
  "oid4vci 0.1.0 (git+https://github.com/spruceid/oid4vci-rs?rev=490c135)",
- "oid4vci 0.1.0 (git+https://github.com/spruceid/oid4vci-rs?rev=e64ae8d)",
+ "oid4vci 0.1.0 (git+https://github.com/spruceid/oid4vci-rs?rev=db44f4f)",
  "openid4vp 0.1.0 (git+https://github.com/spruceid/openid4vp?branch=skit-draft18-backport)",
  "openid4vp 0.1.0 (git+https://github.com/spruceid/openid4vp?rev=995dc0e)",
  "p256",
@@ -3875,7 +3875,7 @@ dependencies = [
 [[package]]
 name = "oid4vci"
 version = "0.1.0"
-source = "git+https://github.com/spruceid/oid4vci-rs?rev=e64ae8d#e64ae8d45039dba15a3e2edc053249457b6e2eee"
+source = "git+https://github.com/spruceid/oid4vci-rs?rev=db44f4f#db44f4fa290a405682cd8d0879a9eb931186f4bd"
 dependencies = [
  "anyhow",
  "base64 0.21.7",
