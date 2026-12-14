@@ -571,8 +571,7 @@ async fn issuer_with_separate_authorization_server_completes() {
 }
 
 /// An authorization server whose token endpoint is on another host, as RFC
-/// 8414 allows. With `iss` required (the default), its endpoints may be on any
-/// host, so issuance completes.
+/// 8414 allows.
 #[tokio::test]
 async fn authorization_server_with_token_endpoint_on_another_host_completes() {
     let issuer = MockServer::start().await;
@@ -610,8 +609,8 @@ async fn response_from_another_authorization_server_is_refused() {
     let reqs = dump("issuer", &issuer).await;
     println!("[wallet] result: {result:?}");
     assert!(
-        matches!(&result, Err(Oid4vciError::Client(ClientError::IssuerMismatch { found: Some(iss), .. }))
-            if *iss == other.uri()),
+        matches!(&result, Err(Oid4vciError::Client(ClientError::IssuerMismatch { found, .. }))
+            if *found == other.uri()),
         "{result:?}"
     );
     assert_eq!(
@@ -636,13 +635,7 @@ async fn response_without_iss_from_another_authorization_server_is_refused() {
     let reqs = dump("issuer", &issuer).await;
     println!("[wallet] result: {result:?}");
     assert!(
-        matches!(
-            &result,
-            Err(Oid4vciError::Client(ClientError::IssuerMismatch {
-                found: None,
-                ..
-            }))
-        ),
+        matches!(&result, Err(Oid4vciError::MissingIssuer { .. })),
         "{result:?}"
     );
     assert_eq!(
@@ -780,10 +773,7 @@ async fn callback_with_wrong_iss_is_refused() {
     assert!(
         matches!(
             &result,
-            Err(Oid4vciError::Client(ClientError::IssuerMismatch {
-                found: Some(_),
-                ..
-            }))
+            Err(Oid4vciError::Client(ClientError::IssuerMismatch { .. }))
         ),
         "{result:?}"
     );
@@ -795,13 +785,7 @@ async fn callback_without_iss_is_refused_when_advertised() {
     let (result, token_posts) =
         run_with_callback(|c| set_query(&c, |q| q.retain(|(k, _)| k != "iss")), true).await;
     assert!(
-        matches!(
-            &result,
-            Err(Oid4vciError::Client(ClientError::IssuerMismatch {
-                found: None,
-                ..
-            }))
-        ),
+        matches!(&result, Err(Oid4vciError::MissingIssuer { .. })),
         "{result:?}"
     );
     assert_eq!(
@@ -822,13 +806,7 @@ async fn callback_without_iss_is_refused_when_not_advertised() {
     let reqs = dump("server", &server).await;
     println!("[wallet] result: {result:?}");
     assert!(
-        matches!(
-            &result,
-            Err(Oid4vciError::Client(ClientError::IssuerMismatch {
-                found: None,
-                ..
-            }))
-        ),
+        matches!(&result, Err(Oid4vciError::MissingIssuer { .. })),
         "{result:?}"
     );
     assert_eq!(
@@ -918,13 +896,8 @@ async fn listed_issuer_with_separate_authorization_server_completes_without_iss(
     let client = client_allowing_missing_iss(&[auth.uri()]);
     let result = run_flow_with(&client, &issuer.uri(), |c| c).await;
     assert!(
-        matches!(
-            &result,
-            Err(Oid4vciError::Client(ClientError::IssuerMismatch {
-                found: None,
-                ..
-            }))
-        ),
+        matches!(&result, Err(Oid4vciError::MissingIssuer { authorization_server })
+            if *authorization_server == auth.uri()),
         "{result:?}"
     );
 
@@ -942,13 +915,7 @@ async fn unlisted_issuer_without_iss_is_refused_while_another_is_listed() {
     let result = run_flow_with(&client, &unlisted.uri(), |c| c).await;
     let reqs = dump("unlisted", &unlisted).await;
     assert!(
-        matches!(
-            &result,
-            Err(Oid4vciError::Client(ClientError::IssuerMismatch {
-                found: None,
-                ..
-            }))
-        ),
+        matches!(&result, Err(Oid4vciError::MissingIssuer { .. })),
         "{result:?}"
     );
     assert_eq!(posts_to(&reqs, "/token"), 0, "token request sent");
@@ -971,13 +938,7 @@ async fn listed_issuer_response_to_another_issuer_flow_is_refused() {
     let reqs = dump("issuer", &issuer).await;
     let listed_reqs = dump("listed", &listed).await;
     assert!(
-        matches!(
-            &result,
-            Err(Oid4vciError::Client(ClientError::IssuerMismatch {
-                found: None,
-                ..
-            }))
-        ),
+        matches!(&result, Err(Oid4vciError::MissingIssuer { .. })),
         "{result:?}"
     );
     assert_eq!(posts_to(&reqs, "/token"), 0, "token request sent");
@@ -992,13 +953,7 @@ async fn similar_issuer_identifier_is_not_listed() {
     let client = client_allowing_missing_iss(&[format!("{}/", server.uri())]);
     let result = run_flow_with(&client, &server.uri(), |c| c).await;
     assert!(
-        matches!(
-            &result,
-            Err(Oid4vciError::Client(ClientError::IssuerMismatch {
-                found: None,
-                ..
-            }))
-        ),
+        matches!(&result, Err(Oid4vciError::MissingIssuer { .. })),
         "{result:?}"
     );
 }
@@ -1026,10 +981,7 @@ async fn listed_issuer_with_wrong_state_or_iss_is_refused() {
     assert!(
         matches!(
             &wrong_iss,
-            Err(Oid4vciError::Client(ClientError::IssuerMismatch {
-                found: Some(_),
-                ..
-            }))
+            Err(Oid4vciError::Client(ClientError::IssuerMismatch { .. }))
         ),
         "{wrong_iss:?}"
     );
@@ -1051,22 +1003,16 @@ async fn listed_issuer_that_advertises_iss_must_send_it() {
     let result = run_flow_with(&client, &server.uri(), |c| c).await;
     let reqs = dump("server", &server).await;
     assert!(
-        matches!(
-            &result,
-            Err(Oid4vciError::Client(ClientError::IssuerMismatch {
-                found: None,
-                ..
-            }))
-        ),
+        matches!(&result, Err(Oid4vciError::MissingIssuer { .. })),
         "{result:?}"
     );
     assert_eq!(posts_to(&reqs, "/token"), 0, "token request sent");
 }
 
-/// Without `iss`, the authorization server's endpoints must be on the origin
-/// of its `issuer`: the offer is refused before the user is sent anywhere.
+/// RFC 8414 lets the authorization server of a listed issuer have its token
+/// endpoint on another host too.
 #[tokio::test]
-async fn listed_issuer_with_token_endpoint_on_another_host_is_refused() {
+async fn listed_issuer_with_token_endpoint_on_another_host_completes_without_iss() {
     let server = MockServer::start().await;
     let api = MockServer::start().await;
     let as_ =
@@ -1075,13 +1021,8 @@ async fn listed_issuer_with_token_endpoint_on_another_host_is_refused() {
     mount_issuer(&server, &as_, false).await;
 
     let client = client_allowing_missing_iss(&[server.uri()]);
-    let result = start(&client, &server.uri()).await.map(|_| ());
-    assert!(
-        matches!(
-            &result,
-            Err(Oid4vciError::Client(ClientError::EndpointOriginMismatch { endpoint, .. }))
-                if endpoint.starts_with(&api.uri())
-        ),
-        "{result:?}"
-    );
+    let result = run_flow_with(&client, &server.uri(), |c| c).await;
+    let api_reqs = dump("as-api", &api).await;
+    assert_eq!(result.expect("issuance"), CREDENTIAL.as_bytes());
+    assert_eq!(posts_to(&api_reqs, "/token"), 1);
 }

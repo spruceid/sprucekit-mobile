@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use oid4vci::{client::Oid4vciClient as _, oauth2::ClientId, CredentialOffer, StandardProfile};
+use oid4vci::{
+    authorization::server::AuthorizationServerMetadata, client::Oid4vciClient as _,
+    oauth2::ClientId, CredentialOffer, StandardProfile,
+};
 
 use crate::oid4vci::Oid4vciHttpClient;
 
@@ -33,6 +36,10 @@ pub struct Oid4vciClient {
 
 /// The oid4vci-rs client of one issuance flow. oid4vci-rs keeps a clone of it
 /// in the flow's states, so `require_iss` holds from the offer to the callback.
+///
+/// `require_iss` comes from the offer's credential issuer, which is what apps
+/// list: it is the identifier they can read before the flow starts, and the
+/// party that chooses the authorization server.
 #[derive(Clone)]
 pub(crate) struct FlowClient {
     client_id: ClientId,
@@ -46,7 +53,10 @@ impl oid4vci::client::Oid4vciClient for FlowClient {
         &self.client_id
     }
 
-    fn require_authorization_response_iss(&self) -> bool {
+    fn require_authorization_response_iss(
+        &self,
+        _authorization_server_metadata: &AuthorizationServerMetadata,
+    ) -> bool {
         self.require_iss
     }
 }
@@ -69,14 +79,21 @@ impl Oid4vciClient {
     /// List an issuer only when you trust it and know that its authorization
     /// server does not send `iss`. For that issuer, the SDK can no longer
     /// confirm from the response which authorization server issued the code,
-    /// and relies on the issuer's metadata instead. These checks still apply:
+    /// and no other check in the SDK replaces it (RFC 9700 §4.4). This covers
+    /// every authorization server the issuer uses.
+    ///
+    /// Give such an issuer a redirect URL that no other issuer uses, and check
+    /// that the response arrived on it before passing it to
+    /// `proceed_with_callback_url`: the SDK does not compare the two. That
+    /// separates its responses from other issuers', not those of its own
+    /// authorization servers from each other.
+    ///
+    /// These checks still apply:
     ///
     /// - `state` must match, and an `iss` that is present must name the
     ///   authorization server;
     /// - `iss` stays required when the authorization server metadata sets
-    ///   `authorization_response_iss_parameter_supported`;
-    /// - otherwise, the authorization server's endpoints must be on the origin
-    ///   of its `issuer`, or `accept_offer` fails.
+    ///   `authorization_response_iss_parameter_supported`.
     #[uniffi::constructor]
     pub fn new_allowing_missing_iss(client_id: String, credential_issuers: Vec<String>) -> Self {
         Self {

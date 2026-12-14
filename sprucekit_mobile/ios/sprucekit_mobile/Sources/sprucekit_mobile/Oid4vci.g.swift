@@ -637,10 +637,16 @@ protocol Oid4vci {
   /// require `iss` from every issuer. List an issuer only when you trust it and
   /// know that its authorization server does not send `iss`: the SDK can then
   /// no longer confirm from the response which authorization server issued the
-  /// code. `state` and an `iss` that is present are still checked, and `iss`
-  /// stays required when the authorization server's metadata advertises it.
-  /// When it does not, the server's endpoints must be on the origin of its
-  /// `issuer`, or this call fails.
+  /// code, and no other check replaces it. This covers every authorization
+  /// server the issuer uses. `state` and an `iss` that is present are still
+  /// checked, and `iss` stays required when the authorization server's metadata
+  /// advertises it.
+  ///
+  /// Give such an issuer a `redirectUrl` that no other issuer uses, and check
+  /// that the response arrived on it before calling
+  /// `continueWithAuthorizationResponse`: the SDK does not compare the two.
+  /// That separates its responses from other issuers', not those of its own
+  /// authorization servers from each other.
   ///
   /// @throws when the offer cannot be resolved or the token request fails.
   func acceptOffer(credentialOffer: String, clientId: String, keyId: String, didMethod: DidMethod, redirectUrl: String?, supportedVersions: [Oid4vciVersion], allowMissingIssFor: [String]?, completion: @escaping (Result<OfferSession, Error>) -> Void)
@@ -789,10 +795,16 @@ class Oid4vciSetup {
     /// require `iss` from every issuer. List an issuer only when you trust it and
     /// know that its authorization server does not send `iss`: the SDK can then
     /// no longer confirm from the response which authorization server issued the
-    /// code. `state` and an `iss` that is present are still checked, and `iss`
-    /// stays required when the authorization server's metadata advertises it.
-    /// When it does not, the server's endpoints must be on the origin of its
-    /// `issuer`, or this call fails.
+    /// code, and no other check replaces it. This covers every authorization
+    /// server the issuer uses. `state` and an `iss` that is present are still
+    /// checked, and `iss` stays required when the authorization server's metadata
+    /// advertises it.
+    ///
+    /// Give such an issuer a `redirectUrl` that no other issuer uses, and check
+    /// that the response arrived on it before calling
+    /// `continueWithAuthorizationResponse`: the SDK does not compare the two.
+    /// That separates its responses from other issuers', not those of its own
+    /// authorization servers from each other.
     ///
     /// @throws when the offer cannot be resolved or the token request fails.
     let acceptOfferChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.sprucekit_mobile.Oid4vci.acceptOffer\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)

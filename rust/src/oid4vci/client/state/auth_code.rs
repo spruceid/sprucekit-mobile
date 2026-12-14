@@ -65,8 +65,9 @@ impl WaitingForAuthorizationCode {
     /// Before the token request, the response is refused when its `state` is
     /// missing or does not match this flow's, when its `iss` (RFC 9207) is
     /// missing or does not name the authorization server, or when it is an
-    /// error response. A missing `iss` is accepted only for the issuers given
-    /// to `Oid4vciClient::new_allowing_missing_iss`.
+    /// error response. A missing `iss` fails with
+    /// `Oid4vciError::MissingIssuer`, and is accepted only for the issuers
+    /// given to `Oid4vciClient::new_allowing_missing_iss`.
     ///
     /// This state is consumed by the call, whatever the outcome.
     pub async fn proceed_with_callback_url(

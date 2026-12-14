@@ -10234,14 +10234,21 @@ public convenience init(clientId: String) {
      * List an issuer only when you trust it and know that its authorization
      * server does not send `iss`. For that issuer, the SDK can no longer
      * confirm from the response which authorization server issued the code,
-     * and relies on the issuer's metadata instead. These checks still apply:
+     * and no other check in the SDK replaces it (RFC 9700 §4.4). This covers
+     * every authorization server the issuer uses.
+     *
+     * Give such an issuer a redirect URL that no other issuer uses, and check
+     * that the response arrived on it before passing it to
+     * `proceed_with_callback_url`: the SDK does not compare the two. That
+     * separates its responses from other issuers', not those of its own
+     * authorization servers from each other.
+     *
+     * These checks still apply:
      *
      * - `state` must match, and an `iss` that is present must name the
      * authorization server;
      * - `iss` stays required when the authorization server metadata sets
-     * `authorization_response_iss_parameter_supported`;
-     * - otherwise, the authorization server's endpoints must be on the origin
-     * of its `issuer`, or `accept_offer` fails.
+     * `authorization_response_iss_parameter_supported`.
      */
 public static func newAllowingMissingIss(clientId: String, credentialIssuers: [String]) -> Oid4vciClient  {
     return try!  FfiConverterTypeOid4vciClient_lift(try! rustCall() {
@@ -16704,8 +16711,9 @@ public protocol WaitingForAuthorizationCodeProtocol: AnyObject, Sendable {
      * Before the token request, the response is refused when its `state` is
      * missing or does not match this flow's, when its `iss` (RFC 9207) is
      * missing or does not name the authorization server, or when it is an
-     * error response. A missing `iss` is accepted only for the issuers given
-     * to `Oid4vciClient::new_allowing_missing_iss`.
+     * error response. A missing `iss` fails with
+     * `Oid4vciError::MissingIssuer`, and is accepted only for the issuers
+     * given to `Oid4vciClient::new_allowing_missing_iss`.
      *
      * This state is consumed by the call, whatever the outcome.
      */
@@ -16778,8 +16786,9 @@ open class WaitingForAuthorizationCode: WaitingForAuthorizationCodeProtocol, @un
      * Before the token request, the response is refused when its `state` is
      * missing or does not match this flow's, when its `iss` (RFC 9207) is
      * missing or does not name the authorization server, or when it is an
-     * error response. A missing `iss` is accepted only for the issuers given
-     * to `Oid4vciClient::new_allowing_missing_iss`.
+     * error response. A missing `iss` fails with
+     * `Oid4vciError::MissingIssuer`, and is accepted only for the issuers
+     * given to `Oid4vciClient::new_allowing_missing_iss`.
      *
      * This state is consumed by the call, whatever the outcome.
      */
@@ -28679,6 +28688,13 @@ public enum Oid4vciError: Swift.Error, Equatable, Hashable, Foundation.Localized
     
     case InvalidCredentialPayload(message: String)
     
+    /**
+     * The authorization response has no `iss` (RFC 9207). Only credential
+     * issuers given to `Oid4vciClient::new_allowing_missing_iss` may leave it
+     * out, unless their authorization server advertises it.
+     */
+    case MissingIssuer(message: String)
+    
 
     
 
@@ -28740,6 +28756,10 @@ public struct FfiConverterTypeOid4vciError: FfiConverterRustBuffer {
             message: try FfiConverterString.read(from: &buf)
         )
         
+        case 9: return .MissingIssuer(
+            message: try FfiConverterString.read(from: &buf)
+        )
+        
 
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -28767,6 +28787,8 @@ public struct FfiConverterTypeOid4vciError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(7))
         case .InvalidCredentialPayload(_ /* message is ignored*/):
             writeInt(&buf, Int32(8))
+        case .MissingIssuer(_ /* message is ignored*/):
+            writeInt(&buf, Int32(9))
 
         
         }
@@ -38424,7 +38446,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_authorizationcoderequired_proceed() != 55634) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_waitingforauthorizationcode_proceed_with_callback_url() != 30444) {
+    if (uniffi_mobile_sdk_rs_checksum_method_waitingforauthorizationcode_proceed_with_callback_url() != 9341) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_waitingforauthorizationcode_redirect_url() != 47402) {
@@ -38982,7 +39004,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vciclient_new() != 7829) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vciclient_new_allowing_missing_iss() != 46748) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vciclient_new_allowing_missing_iss() != 46555) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vcifacadeclient_new() != 25979) {
