@@ -18815,6 +18815,123 @@ public func FfiConverterTypeIssuedCredential_lower(_ value: IssuedCredential) ->
 
 
 /**
+ * What [`verify_issued_credential`] found out about a credential.
+ *
+ * Every field other than `signature` describes the signer that the signature
+ * identifies. If `signature` is not [`SignatureState::Verified`], the booleans
+ * are false and the names are `None`. `validity_error` is then `None` too,
+ * except for an `ldp_vc` whose validity period check stops before the proof
+ * check.
+ */
+public struct IssuedCredentialVerification: Equatable, Hashable {
+    /**
+     * The result of the issuer signature examination.
+     */
+    public var signature: SignatureState
+    /**
+     * The certificate chain of the signer ends at one of the trust anchors.
+     */
+    public var signerTrusted: Bool
+    /**
+     * The signer is the `credential_issuer` of the credential offer.
+     */
+    public var issuerMatchesOffer: Bool
+    /**
+     * A display name for the signer.
+     */
+    public var signerName: String?
+    /**
+     * The subject of the trust anchor that the chain of the signer ends at.
+     */
+    public var signerAnchorSubject: String?
+    /**
+     * `expired` or `not yet valid` if the credential is outside its validity
+     * period.
+     */
+    public var validityError: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The result of the issuer signature examination.
+         */signature: SignatureState, 
+        /**
+         * The certificate chain of the signer ends at one of the trust anchors.
+         */signerTrusted: Bool, 
+        /**
+         * The signer is the `credential_issuer` of the credential offer.
+         */issuerMatchesOffer: Bool, 
+        /**
+         * A display name for the signer.
+         */signerName: String?, 
+        /**
+         * The subject of the trust anchor that the chain of the signer ends at.
+         */signerAnchorSubject: String?, 
+        /**
+         * `expired` or `not yet valid` if the credential is outside its validity
+         * period.
+         */validityError: String?) {
+        self.signature = signature
+        self.signerTrusted = signerTrusted
+        self.issuerMatchesOffer = issuerMatchesOffer
+        self.signerName = signerName
+        self.signerAnchorSubject = signerAnchorSubject
+        self.validityError = validityError
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension IssuedCredentialVerification: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeIssuedCredentialVerification: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> IssuedCredentialVerification {
+        return
+            try IssuedCredentialVerification(
+                signature: FfiConverterTypeSignatureState.read(from: &buf), 
+                signerTrusted: FfiConverterBool.read(from: &buf), 
+                issuerMatchesOffer: FfiConverterBool.read(from: &buf), 
+                signerName: FfiConverterOptionString.read(from: &buf), 
+                signerAnchorSubject: FfiConverterOptionString.read(from: &buf), 
+                validityError: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: IssuedCredentialVerification, into buf: inout [UInt8]) {
+        FfiConverterTypeSignatureState.write(value.signature, into: &buf)
+        FfiConverterBool.write(value.signerTrusted, into: &buf)
+        FfiConverterBool.write(value.issuerMatchesOffer, into: &buf)
+        FfiConverterOptionString.write(value.signerName, into: &buf)
+        FfiConverterOptionString.write(value.signerAnchorSubject, into: &buf)
+        FfiConverterOptionString.write(value.validityError, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeIssuedCredentialVerification_lift(_ buf: RustBuffer) throws -> IssuedCredentialVerification {
+    return try FfiConverterTypeIssuedCredentialVerification.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeIssuedCredentialVerification_lower(_ value: IssuedCredentialVerification) -> RustBuffer {
+    return FfiConverterTypeIssuedCredentialVerification.lower(value)
+}
+
+
+/**
  * The ISO/IEC 18013-5 Annex B document-signer checks, parameterised.
  *
  * The structural checks and the chain, revocation and trust-purpose rules are Annex B's and are
@@ -31120,6 +31237,100 @@ public func FfiConverterTypeSignatureError_lower(_ value: SignatureError) -> Rus
     return FfiConverterTypeSignatureError.lower(value)
 }
 
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * The result of the issuer signature examination.
+ */
+
+public enum SignatureState: Equatable, Hashable {
+    
+    /**
+     * The issuer signature is correct for the issuer key.
+     */
+    case verified
+    /**
+     * The signature is not correct, or the payload is malformed.
+     */
+    case invalid(reason: String
+    )
+    /**
+     * The wallet is unable to validate the signature: the format or the
+     * method that finds the issuer key is not supported, or the issuer key
+     * lookup failed (DID resolution or the issuer metadata fetch).
+     */
+    case unsupported(reason: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SignatureState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSignatureState: FfiConverterRustBuffer {
+    typealias SwiftType = SignatureState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SignatureState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .verified
+        
+        case 2: return .invalid(reason: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .unsupported(reason: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SignatureState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .verified:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .invalid(reason):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(reason, into: &buf)
+            
+        
+        case let .unsupported(reason):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(reason, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSignatureState_lift(_ buf: RustBuffer) throws -> SignatureState {
+    return try FfiConverterTypeSignatureState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSignatureState_lower(_ value: SignatureState) -> RustBuffer {
+    return FfiConverterTypeSignatureState.lower(value)
+}
+
+
 
 public enum StatusListError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
 
@@ -37211,6 +37422,36 @@ public func verifySdJwtVp(input: String)async throws   {
         )
 }
 /**
+ * Verify a credential that an issuer sent through OID4VCI.
+ *
+ * `payload` is the credential as the issuer sent it, in the encoding of
+ * `RawCredential::payload`. For `mso_mdoc`, that is the base64url
+ * `IssuerSigned`; a stringified or CBOR `Document`, or CBOR `IssuerSigned`, is
+ * also accepted. `expected_issuer` is the `credential_issuer` of the offer.
+ * `trust_anchors_pem` holds the IACA or root certificates of the caller, one
+ * PEM certificate in each string. The function skips a string that does not
+ * parse as a certificate.
+ *
+ * The function returns a report and does not fail. Certificate revocation is
+ * examined through the CRL distribution points with the shared HTTP client. A
+ * CRL that cannot be fetched does not make the signer untrusted.
+ */
+public func verifyIssuedCredential(format: CredentialFormat, payload: Data, expectedIssuer: String, trustAnchorsPem: [String])async  -> IssuedCredentialVerification  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mobile_sdk_rs_fn_func_verify_issued_credential(FfiConverterTypeCredentialFormat_lower(format),FfiConverterData.lower(payload),FfiConverterString.lower(expectedIssuer),FfiConverterSequenceString.lower(trustAnchorsPem)
+                )
+            },
+            pollFunc: ffi_mobile_sdk_rs_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mobile_sdk_rs_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mobile_sdk_rs_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeIssuedCredentialVerification_lift,
+            errorHandler: nil
+            
+        )
+}
+/**
  * Verifies the signature of a raw credential.
  *
  * Resolving the issuer's DID can make network requests (e.g. `did:web`),
@@ -37833,6 +38074,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_func_verify_sd_jwt_vp() != 37454) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_func_verify_issued_credential() != 40613) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_func_verify_raw_credential() != 60170) {

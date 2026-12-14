@@ -120,6 +120,18 @@ enum CredentialFormat {
   opticalBarcode,
 }
 
+/// The result of the issuer signature examination of an issued credential.
+enum IssuedSignatureState {
+  /// The issuer signature is correct for the issuer key.
+  verified,
+  /// The signature is not correct, or the payload is malformed.
+  invalid,
+  /// The wallet is unable to validate the signature: the format or the method
+  /// that finds the issuer key is not supported, or the issuer key lookup
+  /// failed (DID resolution or the issuer metadata fetch).
+  unsupported,
+}
+
 /// A parsed credential with its metadata
 class ParsedCredentialData {
   ParsedCredentialData({
@@ -249,6 +261,90 @@ class ParsedCredentialPreview {
       return true;
     }
     return _deepEquals(format, other.format) && _deepEquals(doctype, other.doctype) && _deepEquals(vct, other.vct) && _deepEquals(claimsJson, other.claimsJson);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+}
+
+/// What `verifyIssuedCredential` found out about an issued credential.
+///
+/// If [signature] is not [IssuedSignatureState.verified], the booleans are
+/// false and [signerName] and [signerAnchorSubject] are null. [validityError]
+/// is then null too, except for an ldp_vc whose validity period check stops
+/// before the proof check.
+class IssuedCredentialVerificationData {
+  IssuedCredentialVerificationData({
+    required this.signature,
+    this.signatureReason,
+    required this.signerTrusted,
+    required this.issuerMatchesOffer,
+    this.signerName,
+    this.signerAnchorSubject,
+    this.validityError,
+  });
+
+  /// The result of the issuer signature examination.
+  IssuedSignatureState signature;
+
+  /// Why the signature is invalid or unsupported. Null if it is verified.
+  String? signatureReason;
+
+  /// The certificate chain of the signer ends at one of the trust anchors.
+  bool signerTrusted;
+
+  /// The signer is the `credential_issuer` of the credential offer.
+  bool issuerMatchesOffer;
+
+  /// A display name for the signer.
+  String? signerName;
+
+  /// The subject of the trust anchor that the chain of the signer ends at.
+  String? signerAnchorSubject;
+
+  /// `expired` or `not yet valid` if the credential is outside its validity
+  /// period.
+  String? validityError;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      signature,
+      signatureReason,
+      signerTrusted,
+      issuerMatchesOffer,
+      signerName,
+      signerAnchorSubject,
+      validityError,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static IssuedCredentialVerificationData decode(Object result) {
+    result as List<Object?>;
+    return IssuedCredentialVerificationData(
+      signature: result[0]! as IssuedSignatureState,
+      signatureReason: result[1] as String?,
+      signerTrusted: result[2]! as bool,
+      issuerMatchesOffer: result[3]! as bool,
+      signerName: result[4] as String?,
+      signerAnchorSubject: result[5] as String?,
+      validityError: result[6] as String?,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! IssuedCredentialVerificationData || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(signature, other.signature) && _deepEquals(signatureReason, other.signatureReason) && _deepEquals(signerTrusted, other.signerTrusted) && _deepEquals(issuerMatchesOffer, other.issuerMatchesOffer) && _deepEquals(signerName, other.signerName) && _deepEquals(signerAnchorSubject, other.signerAnchorSubject) && _deepEquals(validityError, other.validityError);
   }
 
   @override
@@ -491,26 +587,32 @@ class _PigeonCodec extends StandardMessageCodec {
     }    else if (value is CredentialFormat) {
       buffer.putUint8(130);
       writeValue(buffer, value.index);
-    }    else if (value is ParsedCredentialData) {
+    }    else if (value is IssuedSignatureState) {
       buffer.putUint8(131);
-      writeValue(buffer, value.encode());
-    }    else if (value is ParsedCredentialPreview) {
+      writeValue(buffer, value.index);
+    }    else if (value is ParsedCredentialData) {
       buffer.putUint8(132);
       writeValue(buffer, value.encode());
-    }    else if (value is CredentialPackData) {
+    }    else if (value is ParsedCredentialPreview) {
       buffer.putUint8(133);
       writeValue(buffer, value.encode());
-    }    else if (value is CredentialOperationSuccess) {
+    }    else if (value is IssuedCredentialVerificationData) {
       buffer.putUint8(134);
       writeValue(buffer, value.encode());
-    }    else if (value is CredentialOperationError) {
+    }    else if (value is CredentialPackData) {
       buffer.putUint8(135);
       writeValue(buffer, value.encode());
-    }    else if (value is AddCredentialSuccess) {
+    }    else if (value is CredentialOperationSuccess) {
       buffer.putUint8(136);
       writeValue(buffer, value.encode());
-    }    else if (value is AddCredentialError) {
+    }    else if (value is CredentialOperationError) {
       buffer.putUint8(137);
+      writeValue(buffer, value.encode());
+    }    else if (value is AddCredentialSuccess) {
+      buffer.putUint8(138);
+      writeValue(buffer, value.encode());
+    }    else if (value is AddCredentialError) {
+      buffer.putUint8(139);
       writeValue(buffer, value.encode());
     } else {
       super.writeValue(buffer, value);
@@ -527,18 +629,23 @@ class _PigeonCodec extends StandardMessageCodec {
         final value = readValue(buffer) as int?;
         return value == null ? null : CredentialFormat.values[value];
       case 131:
-        return ParsedCredentialData.decode(readValue(buffer)!);
+        final value = readValue(buffer) as int?;
+        return value == null ? null : IssuedSignatureState.values[value];
       case 132:
-        return ParsedCredentialPreview.decode(readValue(buffer)!);
+        return ParsedCredentialData.decode(readValue(buffer)!);
       case 133:
-        return CredentialPackData.decode(readValue(buffer)!);
+        return ParsedCredentialPreview.decode(readValue(buffer)!);
       case 134:
-        return CredentialOperationSuccess.decode(readValue(buffer)!);
+        return IssuedCredentialVerificationData.decode(readValue(buffer)!);
       case 135:
-        return CredentialOperationError.decode(readValue(buffer)!);
+        return CredentialPackData.decode(readValue(buffer)!);
       case 136:
-        return AddCredentialSuccess.decode(readValue(buffer)!);
+        return CredentialOperationSuccess.decode(readValue(buffer)!);
       case 137:
+        return CredentialOperationError.decode(readValue(buffer)!);
+      case 138:
+        return AddCredentialSuccess.decode(readValue(buffer)!);
+      case 139:
         return AddCredentialError.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
@@ -660,6 +767,40 @@ class CredentialPack {
     )
     ;
     return pigeonVar_replyValue! as ParsedCredentialPreview;
+  }
+
+  /// Verify a credential that an issuer sent through OID4VCI, before the
+  /// wallet stores it.
+  ///
+  /// The method examines the issuer signature, the trust chain of the signer
+  /// to [trustAnchorsPem], and whether the signer is [expectedIssuer]. It
+  /// returns a report and does not fail for an invalid credential.
+  ///
+  /// @param format The credential format.
+  /// @param payload The credential payload, in the encoding of
+  ///   [parseRawCredential] (compact JWS for JWT-VC / SD-JWT, JSON for ldp_vc,
+  ///   base64url-encoded CBOR IssuerSigned for mdoc).
+  /// @param expectedIssuer The `credential_issuer` of the credential offer.
+  /// @param trustAnchorsPem The IACA or root certificates, one PEM
+  ///   certificate in each string.
+  /// @return The verification report.
+  Future<IssuedCredentialVerificationData> verifyIssuedCredential(CredentialFormat format, String payload, String expectedIssuer, List<String> trustAnchorsPem) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.sprucekit_mobile.CredentialPack.verifyIssuedCredential$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[format, payload, expectedIssuer, trustAnchorsPem]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as IssuedCredentialVerificationData;
   }
 
   /// Add a raw mDoc credential to a pack
