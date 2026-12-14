@@ -31,6 +31,17 @@ class DcApiAdapter: DcApi {
         )))
     }
 
+    /// Does nothing: the DC API extension handles ISO 18013-7 Annex C requests, which don't use
+    /// trusted verifier roots.
+    func setTrustedVerifierRoots(
+        trustedVerifierRoots: [String],
+        completion: @escaping (Result<DcApiResult, Error>) -> Void
+    ) {
+        completion(.success(DcApiSuccess(
+            message: "Trusted verifier roots not needed on iOS (the extension handles Annex C requests)"
+        )))
+    }
+
     func registerCredentials(
         packIds: [String],
         walletName: String?,
