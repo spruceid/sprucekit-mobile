@@ -19,7 +19,6 @@ use openid4vp::{
             AuthorizationRequestObject,
         },
         dcql_query::DcqlQuery,
-        iso_18013_7::get_encryption_jwk_thumbprint,
         metadata::WalletMetadata,
         object::ParsingErrorContext,
     },
@@ -197,7 +196,10 @@ impl InProgressRequest180137 {
 
         let field_map = request_match.field_map.clone();
 
-        let jwk_thumbprint: Option<[u8; 32]> = get_encryption_jwk_thumbprint(&self.request);
+        prepare_response::ensure_mdoc_algs_accepted(&self.request, credential)?;
+
+        let jwk_thumbprint: Option<[u8; 32]> =
+            prepare_response::response_encryption_jwk_thumbprint(&self.request);
 
         let handover = handover_from_request(&self.request, jwk_thumbprint.as_ref())
             .context("failed to generate handover")?;

@@ -423,3 +423,5 @@ mod tests {
 }
 #[cfg(test)]
 mod dcql_matching_tests;
+#[cfg(test)]
+mod format_checks_tests;

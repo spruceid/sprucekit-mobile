@@ -16,6 +16,8 @@ use crate::{
     CredentialType,
 };
 
+use super::ietf_sd_jwt_vc;
+
 use core::str;
 use std::sync::Arc;
 
@@ -176,65 +178,139 @@ impl CredentialPresentation for VCDM2SdJwt {
     }
 
     /// Return the credential as a VpToken
+    ///
+    /// Selected fields hold DCQL claims paths in the [`RequestedField`]
+    /// encoding, or a base64url-encoded JSONPath (`$…`), the encoding of
+    /// Presentation Exchange field paths, which callers may still pass. A Key Binding JWT bound to the request's `client_id` and `nonce`
+    /// is attached when Holder Binding is required or the credential has a
+    /// `cnf` key, as for `dc+sd-jwt` (OID4VP 1.0 Appendix B.3.6).
+    ///
+    /// [`RequestedField`]: crate::oid4vp::RequestedField
     async fn as_vp_token_item<'a>(
         &self,
-        _options: &'a PresentationOptions<'a>,
+        options: &'a PresentationOptions<'a>,
         selected_fields: Option<Vec<String>>,
     ) -> Result<VpTokenItem, OID4VPError> {
-        let compact: &str = self.inner.as_ref();
-        let vp_token = if let Some(selected_fields) = selected_fields {
-            let json = self
-                .revealed_claims_as_json()
-                .map_err(|e| OID4VPError::CredentialEncoding(CredentialEncodingError::SdJwt(e)))?;
+        let format = self.presentation_format();
+        options.ensure_alg_accepted(
+            &format,
+            "sd-jwt_alg_values",
+            ietf_sd_jwt_vc::issuer_jwt_alg(&self.inner)?,
+        )?;
 
-            let selected_fields_pointers = selected_fields
-                .into_iter()
-                .map(|sfield| {
-                    // TODO: Remove hotfix encoding and improve path usage
-                    // SAFETY: encoded by client (sprucekit-mobile@holder)
-                    let path = sfield.split(",").next().unwrap().to_owned();
-                    let path = match URL_SAFE.decode(path) {
-                        Ok(path) => path,
-                        Err(err) => return Err(OID4VPError::JsonPathParse(err.to_string())),
-                    };
-                    let path = match str::from_utf8(&path) {
-                        Ok(path) => path,
-                        Err(err) => return Err(OID4VPError::JsonPathParse(err.to_string())),
-                    };
-                    let path = match JsonPath::parse(path) {
-                        Ok(path) => path,
-                        Err(err) => return Err(OID4VPError::JsonPathParse(err.to_string())),
-                    };
-                    let located_node = path.query_located(&json);
-
-                    if located_node.is_empty() {
-                        Err(OID4VPError::JsonPathResolve(format!(
-                            "Unable to resolve JsonPath: {path}"
-                        )))
-                    } else {
-                        // SAFETY: Empty check above
-                        JsonPointerBuf::new(
-                            located_node.first().unwrap().location().to_json_pointer(),
-                        )
-                        .map_err(|e| OID4VPError::JsonPathToPointer(e.to_string()))
-                    }
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-
-            let ret = self
-                .inner
-                .decode_reveal::<AnyClaims>()
-                .map_err(|e| OID4VPError::Debug(e.to_string()))?
-                .retaining(&selected_fields_pointers)
-                .into_encoded()
-                .as_str()
-                .to_string();
-            ret
-        } else {
-            compact.to_string()
+        let mut sd_jwt = match selected_fields {
+            Some(fields) if fields.iter().any(|field| legacy_json_path(field).is_some()) => {
+                self.retain_json_paths(&fields)?
+            }
+            Some(fields) => self.retain_claims_paths(&fields)?,
+            None => self.inner.clone(),
         };
 
-        Ok(VpTokenItem::String(vp_token))
+        let has_cnf = self
+            .revealed_claims_as_json()
+            .map_err(|e| OID4VPError::CredentialEncoding(CredentialEncodingError::SdJwt(e)))?
+            .get("cnf")
+            .is_some();
+        if options.require_holder_binding || has_cnf {
+            ietf_sd_jwt_vc::attach_key_binding(&mut sd_jwt, options, &format).await?;
+        }
+
+        Ok(VpTokenItem::String(sd_jwt.as_str().to_string()))
+    }
+}
+
+/// The JSONPath of a selected field that holds a base64url-encoded JSONPath
+/// (`$…`), as Presentation Exchange field paths are encoded.
+fn legacy_json_path(field: &str) -> Option<String> {
+    let path = URL_SAFE.decode(field.split(',').next()?).ok()?;
+    let path = String::from_utf8(path).ok()?;
+    path.starts_with('$').then_some(path)
+}
+
+/// The JSON pointer of a selected field holding a DCQL claims path: its
+/// comma-separated, base64url-encoded components.
+fn claims_path_pointer(field: &str) -> Result<JsonPointerBuf, OID4VPError> {
+    let mut pointer = String::new();
+    for component in field.split(',') {
+        let component = URL_SAFE
+            .decode(component)
+            .map_err(|e| OID4VPError::JsonPathParse(e.to_string()))?;
+        let component =
+            String::from_utf8(component).map_err(|e| OID4VPError::JsonPathParse(e.to_string()))?;
+        pointer.push('/');
+        pointer.push_str(&component.replace('~', "~0").replace('/', "~1"));
+    }
+    JsonPointerBuf::new(pointer).map_err(|e| OID4VPError::JsonPathToPointer(e.to_string()))
+}
+
+/// Whether JSON pointer `prefix` is `pointer` or one of its ancestors.
+fn is_pointer_prefix(prefix: &str, pointer: &str) -> bool {
+    pointer
+        .strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+impl VCDM2SdJwt {
+    /// The SD-JWT with only the disclosures that DCQL claims paths need: a
+    /// claim's own, those of the selectively disclosable objects containing
+    /// it, and those nested inside it. SD-JWT `retaining` keeps exact pointer
+    /// matches only, so the pointers are expanded here.
+    fn retain_claims_paths(&self, selected_fields: &[String]) -> Result<SdJwtBuf, OID4VPError> {
+        let targets = selected_fields
+            .iter()
+            .map(|field| claims_path_pointer(field))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let revealed = self
+            .inner
+            .decode_reveal::<AnyClaims>()
+            .map_err(|e| OID4VPError::VpTokenParse(e.to_string()))?;
+
+        let retained: Vec<JsonPointerBuf> = revealed
+            .disclosures
+            .keys()
+            .filter(|disclosed| {
+                targets.iter().any(|target| {
+                    is_pointer_prefix(disclosed.as_str(), target.as_str())
+                        || is_pointer_prefix(target.as_str(), disclosed.as_str())
+                })
+            })
+            .cloned()
+            .collect();
+
+        Ok(revealed.retaining(&retained).into_encoded())
+    }
+
+    /// The SD-JWT with only the disclosures that JSONPath fields (see
+    /// [`legacy_json_path`]) select, first match only.
+    fn retain_json_paths(&self, selected_fields: &[String]) -> Result<SdJwtBuf, OID4VPError> {
+        let json = self
+            .revealed_claims_as_json()
+            .map_err(|e| OID4VPError::CredentialEncoding(CredentialEncodingError::SdJwt(e)))?;
+
+        let pointers = selected_fields
+            .iter()
+            .map(|field| {
+                let path = legacy_json_path(field).ok_or_else(|| {
+                    OID4VPError::JsonPathParse(format!("{field} is not an encoded JSONPath"))
+                })?;
+                let path = JsonPath::parse(&path)
+                    .map_err(|err| OID4VPError::JsonPathParse(err.to_string()))?;
+                let located = path.query_located(&json);
+                let node = located.first().ok_or_else(|| {
+                    OID4VPError::JsonPathResolve(format!("Unable to resolve JsonPath: {path}"))
+                })?;
+                JsonPointerBuf::new(node.location().to_json_pointer())
+                    .map_err(|e| OID4VPError::JsonPathToPointer(e.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(self
+            .inner
+            .decode_reveal::<AnyClaims>()
+            .map_err(|e| OID4VPError::Debug(e.to_string()))?
+            .retaining(&pointers)
+            .into_encoded())
     }
 }
 

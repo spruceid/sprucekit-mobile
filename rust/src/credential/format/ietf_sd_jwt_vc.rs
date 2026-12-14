@@ -258,6 +258,52 @@ impl IetfSdJwtVc {
     }
 }
 
+/// Attach a Key Binding JWT bound to the request's `client_id` (`aud`) and
+/// `nonce`, signed with the presentation key (OID4VP 1.0 Appendix B.3.6).
+/// Its `alg` must be in the verifier's `kb-jwt_alg_values` for `format`.
+pub(crate) async fn attach_key_binding(
+    sd_jwt: &mut SdJwtBuf,
+    options: &PresentationOptions<'_>,
+    format: &ClaimFormatDesignation,
+) -> Result<(), OID4VPError> {
+    options.ensure_alg_accepted(format, "kb-jwt_alg_values", options.signer_jose_alg())?;
+
+    let aud = options
+        .audience()
+        .ok_or_else(|| OID4VPError::VpTokenCreate("missing client_id for KB-JWT audience".into()))?
+        .clone();
+    let nonce = options.nonce().clone();
+
+    let kb_payload = KbJwtPayload::new(aud, nonce, SdAlg::Sha256, sd_jwt);
+
+    let jws_signer = PresentationJwsSigner {
+        signer: options.signer.as_ref().as_ref(),
+        key_id: options.key_id.clone(),
+    };
+
+    let kb_jwt = jws_signer
+        .sign(kb_payload)
+        .await
+        .map_err(|e| OID4VPError::VpTokenCreate(format!("KB-JWT signing failed: {e:?}")))?;
+
+    sd_jwt.set_kb(&kb_jwt);
+    Ok(())
+}
+
+/// The `alg` of an SD-JWT's Issuer-signed JWT.
+pub(crate) fn issuer_jwt_alg(sd_jwt: &SdJwtBuf) -> Result<serde_json::Value, OID4VPError> {
+    use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
+
+    sd_jwt
+        .as_str()
+        .split('.')
+        .next()
+        .and_then(|header| BASE64_URL_SAFE_NO_PAD.decode(header).ok())
+        .and_then(|header| serde_json::from_slice::<serde_json::Value>(&header).ok())
+        .and_then(|header| header.get("alg").cloned())
+        .ok_or_else(|| OID4VPError::VpTokenCreate("SD-JWT header has no 'alg'".into()))
+}
+
 /// Adapter to use a [`PresentationSigner`] as a [`JwsSigner`] for KB-JWT signing.
 struct PresentationJwsSigner<'a> {
     signer: &'a dyn crate::oid4vp::presentation::PresentationSigner,
@@ -316,6 +362,14 @@ impl CredentialPresentation for IetfSdJwtVc {
         options: &'a PresentationOptions<'a>,
         selected_fields: Option<Vec<String>>,
     ) -> Result<VpTokenItem, OID4VPError> {
+        // The Issuer-signed JWT's `alg` must be in `sd-jwt_alg_values`
+        // (OID4VP 1.0 Appendix B.3.4).
+        options.ensure_alg_accepted(
+            &ClaimFormatDesignation::DcSdJwt,
+            "sd-jwt_alg_values",
+            issuer_jwt_alg(&self.inner)?,
+        )?;
+
         // Build the SD-JWT with selective disclosure filtering.
         let mut sd_jwt = if let Some(selected_fields) = selected_fields {
             let selected_fields_pointers = selected_fields
@@ -354,28 +408,7 @@ impl CredentialPresentation for IetfSdJwtVc {
             return Ok(VpTokenItem::String(sd_jwt.as_str().to_string()));
         }
 
-        // Create and attach Key Binding JWT (KB-JWT).
-        let aud = options
-            .audience()
-            .ok_or_else(|| {
-                OID4VPError::VpTokenCreate("missing client_id for KB-JWT audience".into())
-            })?
-            .clone();
-        let nonce = options.nonce().clone();
-
-        let kb_payload = KbJwtPayload::new(aud, nonce, SdAlg::Sha256, &sd_jwt);
-
-        let jws_signer = PresentationJwsSigner {
-            signer: options.signer.as_ref().as_ref(),
-            key_id: options.key_id.clone(),
-        };
-
-        let kb_jwt = jws_signer
-            .sign(kb_payload)
-            .await
-            .map_err(|e| OID4VPError::VpTokenCreate(format!("KB-JWT signing failed: {e:?}")))?;
-
-        sd_jwt.set_kb(&kb_jwt);
+        attach_key_binding(&mut sd_jwt, options, &ClaimFormatDesignation::DcSdJwt).await?;
 
         Ok(VpTokenItem::String(sd_jwt.as_str().to_string()))
     }

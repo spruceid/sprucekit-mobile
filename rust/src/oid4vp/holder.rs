@@ -415,6 +415,15 @@ impl Holder {
             })),
         );
 
+        // ISO mdoc (mso_mdoc), presented with ES256 DeviceAuth (COSE -7).
+        // Per OID4VP v1.0 Appendix B.2.4.
+        metadata.vp_formats_supported_mut().0.insert(
+            ClaimFormatDesignation::MsoMDoc,
+            ClaimFormatPayload::Other(serde_json::json!({
+                "deviceauth_alg_values": [-7]
+            })),
+        );
+
         metadata
             // Insert support for client ID prefixes.
             .add_client_id_prefixes_supported(&[
