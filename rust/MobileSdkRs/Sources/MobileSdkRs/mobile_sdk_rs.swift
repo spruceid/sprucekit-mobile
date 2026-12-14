@@ -13179,9 +13179,13 @@ public protocol PermissionRequestProtocol: AnyObject, Sendable {
     /**
      * Return credential requirements that the user must satisfy.
      *
-     * This method respects the DCQL query's `credential_sets` if present,
-     * grouping credential queries that are alternatives (OR relationship)
-     * into a single requirement.
+     * This method respects the DCQL query's `credential_sets` if present.
+     * A Credential Set Query whose options each name one credential query
+     * becomes a single requirement, its options being alternatives (OR).
+     * When an option names several credential queries, all of which must be
+     * returned together (AND, OID4VP 1.0 §6.4.2), the first option the
+     * wallet can satisfy is chosen (the first option if none can be), and
+     * each of its credential queries becomes its own requirement.
      *
      * If `credential_sets` is absent, each credential query becomes its own requirement.
      *
@@ -13391,9 +13395,13 @@ open func credentialQueryIds() -> [String]  {
     /**
      * Return credential requirements that the user must satisfy.
      *
-     * This method respects the DCQL query's `credential_sets` if present,
-     * grouping credential queries that are alternatives (OR relationship)
-     * into a single requirement.
+     * This method respects the DCQL query's `credential_sets` if present.
+     * A Credential Set Query whose options each name one credential query
+     * becomes a single requirement, its options being alternatives (OR).
+     * When an option names several credential queries, all of which must be
+     * returned together (AND, OID4VP 1.0 §6.4.2), the first option the
+     * wallet can satisfy is chosen (the first option if none can be), and
+     * each of its credential queries becomes its own requirement.
      *
      * If `credential_sets` is absent, each credential query becomes its own requirement.
      *
@@ -38646,7 +38654,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_permissionrequest_credential_query_ids() != 51888) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_permissionrequest_credential_requirements() != 61370) {
+    if (uniffi_mobile_sdk_rs_checksum_method_permissionrequest_credential_requirements() != 10996) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_permissionrequest_credentials() != 36022) {
