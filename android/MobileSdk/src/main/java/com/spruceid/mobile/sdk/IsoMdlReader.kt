@@ -113,7 +113,7 @@ class IsoMdlReader(
             }
 
         } catch (e: Exception) {
-            Log.e("IsoMdlReader.constructor", "Error during initialization: ${e.message}", e)
+            Log.e("IsoMdlReader.constructor", "Error during initialization: ${e.javaClass.name}")
             callback.update(mapOf("error" to (e.message ?: "Unknown initialization error")))
         }
     }
@@ -146,21 +146,19 @@ class IsoMdlReader(
         try {
             val data =
                 com.spruceid.mobile.sdk.rs.handleResponse(session, response, certificateProfiles)
-            // Diagnostic: surface what handleResponse produced so a capture can
-            // tell "empty/failed parse" from "parsed but unverified". `errors`
-            // is the JSON-encoded per-category error map from isomdl. `warnings`
-            // lists checks that could not be completed (for example an
-            // unreachable CRL) on documents that otherwise verified.
+            // Diagnostic: the counts tell "empty/failed parse" from "parsed but
+            // unverified". The documents, warnings and errors describe the
+            // holder's credential, so their contents are not logged.
             Log.d(
                 "IsoMdlReader",
-                "handleResponse: verified=${data.documents.map { it.docType }}, " +
-                    "failed=${data.failedDocTypes}, " +
-                    "warnings=${data.warnings}, " +
-                    "errors=${data.errors}"
+                "handleResponse: verified=${data.documents.size}, " +
+                    "failed=${data.failedDocTypes.size}, " +
+                    "warnings=${data.warnings.size}, " +
+                    "errors=${data.errors != null}"
             )
             return data
         } catch (e: MdlReaderResponseException) {
-            Log.e("IsoMdlReader", "handleResponse failed", e)
+            Log.e("IsoMdlReader", "handleResponse failed: ${e.javaClass.name}")
             throw e
         }
     }

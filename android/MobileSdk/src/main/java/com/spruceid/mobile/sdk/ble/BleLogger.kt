@@ -43,7 +43,7 @@ class BleLogger(
     fun w(message: String, throwable: Throwable? = null) {
         if (config.logLevel.ordinal >= BleConfiguration.LogLevel.WARN.ordinal) {
             if (throwable != null) {
-                Log.w(tag, sanitize(message), throwable)
+                Log.w(tag, sanitize("$message\n${throwable.stackTraceToString()}"))
             } else {
                 Log.w(tag, sanitize(message))
             }
@@ -56,7 +56,7 @@ class BleLogger(
     fun e(message: String, throwable: Throwable? = null) {
         if (config.logLevel.ordinal >= BleConfiguration.LogLevel.ERROR.ordinal) {
             if (throwable != null) {
-                Log.e(tag, sanitize(message), throwable)
+                Log.e(tag, sanitize("$message\n${throwable.stackTraceToString()}"))
             } else {
                 Log.e(tag, sanitize(message))
             }
@@ -80,17 +80,23 @@ class BleLogger(
             return message
         }
 
-        // Remove hex strings (potential keys/credentials)
-        var sanitized = message.replace(Regex("\\b[0-9a-fA-F]{8,}\\b"), "[REDACTED]")
-
-        // Remove byte array contents
-        sanitized = sanitized.replace(Regex("\\[[-0-9, ]+\\]"), "[REDACTED]")
-
-        // Remove potential identifiers (UUIDs)
-        sanitized = sanitized.replace(
+        // Remove potential identifiers (UUIDs) first: their parts are hex strings too
+        var sanitized = message.replace(
             Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"),
             "[UUID]"
         )
+
+        // Remove Bluetooth device addresses
+        sanitized = sanitized.replace(
+            Regex("\\b(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\\b"),
+            "[ADDRESS]"
+        )
+
+        // Remove hex strings (potential keys/credentials), with or without the 0x prefix
+        sanitized = sanitized.replace(Regex("\\b(?:0x)?[0-9a-fA-F]{8,}\\b"), "[REDACTED]")
+
+        // Remove byte array contents
+        sanitized = sanitized.replace(Regex("\\[[-0-9, ]+\\]"), "[REDACTED]")
 
         return sanitized
     }

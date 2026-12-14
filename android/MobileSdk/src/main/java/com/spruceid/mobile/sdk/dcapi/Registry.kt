@@ -84,7 +84,7 @@ class Registry(
                     matcher = matcher
                 ) {})
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to register credentials for ${protocol.name}: $e")
+                Log.e(TAG, "Failed to register credentials for ${protocol.name}: ${e.javaClass.name}")
             }
         }
     }
@@ -104,7 +104,7 @@ class Registry(
                     matcher = matcher
                 ) {})
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to clear legacy registry $legacyId: $e")
+                Log.e(TAG, "Failed to clear legacy registry $legacyId: ${e.javaClass.name}")
             }
         }
     }

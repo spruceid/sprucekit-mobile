@@ -84,7 +84,7 @@ class IsoMdlPresentation(
             }
             is CredentialPresentData.Nfc -> {
                 this.uuidCentral = UUID.fromString(presentationData.negotiatedCarrierInfo.getUuid())
-                Log.d("IsoMdlPresentation", "Negotiated BLE via NFC. (UUID: ${presentationData.negotiatedCarrierInfo.getUuid()})")
+                Log.d("IsoMdlPresentation", "Negotiated BLE via NFC")
                 deviceEngagementData = DeviceEngagementData.Nfc(presentationData.negotiatedCarrierInfo)
                 if(finalizedMode == null) {
                     finalizedMode = PresentationMode.CENTRAL_ONLY
@@ -100,16 +100,16 @@ class IsoMdlPresentation(
             var psd: PeripheralServerDetails? = null
             when (finalizedMode) {
                 PresentationMode.CENTRAL_ONLY -> {
-                    Log.d("IsoMdlPresentation", "Initializing Central-only mode (UUID: $uuidCentral)")
+                    Log.d("IsoMdlPresentation", "Initializing Central-only mode")
                     ccd = CentralClientDetails(uuidCentral.toString())
                 }
                 PresentationMode.PERIPHERAL_ONLY -> {
-                    Log.d("IsoMdlPresentation", "Initializing Peripheral-only mode (UUID: $uuidPeripheral)")
+                    Log.d("IsoMdlPresentation", "Initializing Peripheral-only mode")
                     psd = PeripheralServerDetails(uuidPeripheral.toString(), null)
                 }
                 PresentationMode.DUAL_MODE -> {
                     // Per ISO 18013-5: Advertise both modes in QR code for maximum compatibility
-                    Log.d("IsoMdlPresentation", "Initializing dual-mode presentation (Central UUID: $uuidCentral, Peripheral UUID: $uuidPeripheral)")
+                    Log.d("IsoMdlPresentation", "Initializing dual-mode presentation")
                     ccd = CentralClientDetails(uuidCentral.toString())
                     psd = PeripheralServerDetails(uuidPeripheral.toString(), null)
                 }
@@ -149,7 +149,7 @@ class IsoMdlPresentation(
 
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     private fun startPeripheralTransport() {
-        Log.d("IsoMdlPresentation", "Starting Peripheral transport (advertising with UUID: $uuidPeripheral)")
+        Log.d("IsoMdlPresentation", "Starting Peripheral transport (advertising)")
         // Use "server" type for peripheral to get separate state machine instance
         peripheralTransport = Transport(this.bluetoothManager, context, stateMachineType = BleConnectionStateMachineInstanceType.SERVER)
         peripheralTransport!!.initialize(
@@ -165,7 +165,7 @@ class IsoMdlPresentation(
 
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     private fun startCentralTransport() {
-        Log.d("IsoMdlPresentation", "Starting Central transport (scanning for UUID: $uuidCentral)")
+        Log.d("IsoMdlPresentation", "Starting Central transport (scanning)")
         // Use "default" type for central to get separate state machine instance
         centralTransport = Transport(this.bluetoothManager, context, stateMachineType = BleConnectionStateMachineInstanceType.CLIENT)
         centralTransport!!.initialize(
@@ -294,7 +294,7 @@ class IsoMdlPresentation(
             // Return a callback providing the verifier / reader's common name requesting the data
             this.callback.update(mapOf(Pair("readerName", session!!.readerName())))
         } catch (e: RequestException) {
-            Log.e("IsoMdlPresentation", "Error handling request: ${e.message}", e)
+            Log.e("IsoMdlPresentation", "Error handling request: ${e.javaClass.name}")
             // Close connection on error
             this.centralTransport?.terminate()
             this.peripheralTransport?.terminate()
