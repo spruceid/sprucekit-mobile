@@ -130,6 +130,25 @@ class TrustedCertificatesRepository(private val trustedCertificatesDao: TrustedC
     }
 }
 
+class TrustedVerifierCertificatesRepository(
+    private val trustedVerifierCertificatesDao: TrustedVerifierCertificatesDao
+) {
+    @WorkerThread
+    suspend fun insertCertificate(certificate: TrustedVerifierCertificates) {
+        trustedVerifierCertificatesDao.insertCertificate(certificate)
+    }
+
+    @WorkerThread
+    fun getCertificates(): List<TrustedVerifierCertificates> {
+        return trustedVerifierCertificatesDao.getAllCertificates()
+    }
+
+    @WorkerThread
+    fun deleteCertificate(id: Long): Int {
+        return trustedVerifierCertificatesDao.deleteCertificate(id = id)
+    }
+}
+
 class HacApplicationsRepository(private val hacApplicationsDao: HacApplicationsDao) {
     val hacApplications: List<HacApplications> =
         hacApplicationsDao.getAllApplications()

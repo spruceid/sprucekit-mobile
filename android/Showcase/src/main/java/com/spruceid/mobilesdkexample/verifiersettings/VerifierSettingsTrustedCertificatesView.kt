@@ -39,6 +39,8 @@ import androidx.navigation.NavController
 import com.spruceid.mobilesdkexample.R
 import com.spruceid.mobilesdkexample.db.TrustedCertificates
 import com.spruceid.mobilesdkexample.ui.theme.ColorBlue600
+import com.spruceid.mobilesdkexample.ui.theme.ColorStone400
+import com.spruceid.mobilesdkexample.ui.theme.ColorStone600
 import com.spruceid.mobilesdkexample.ui.theme.ColorStone950
 import com.spruceid.mobilesdkexample.ui.theme.Inter
 import com.spruceid.mobilesdkexample.utils.SimpleAlertDialog
@@ -68,7 +70,10 @@ fun VerifierSettingsTrustedCertificatesView(
 }
 
 @Composable
-fun VerifierSettingsTrustedCertificatesHeader(onBack: () -> Unit) {
+fun VerifierSettingsTrustedCertificatesHeader(
+    title: String = "Trusted Certificates",
+    onBack: () -> Unit
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -85,7 +90,7 @@ fun VerifierSettingsTrustedCertificatesHeader(onBack: () -> Unit) {
                 .scale(0.4f)
         )
         Text(
-            text = "Trusted Certificates",
+            text = title,
             fontFamily = Inter,
             fontWeight = FontWeight.SemiBold,
             fontSize = 20.sp,
@@ -99,6 +104,34 @@ fun VerifierSettingsTrustedCertificatesHeader(onBack: () -> Unit) {
 fun VerifierSettingsTrustedCertificatesBody() {
     val trustedCertificatesViewModel: TrustedCertificatesViewModel = activityHiltViewModel()
     val trustedCertificates by trustedCertificatesViewModel.trustedCertificates.collectAsState()
+
+    TrustedCertificatesListBody(
+        certificates = trustedCertificates.map {
+            CertificateListItem(id = it.id, name = it.name, content = it.content)
+        },
+        onAdd = { file ->
+            trustedCertificatesViewModel.saveCertificate(
+                TrustedCertificates(
+                    name = file.name,
+                    content = file.content
+                )
+            )
+        },
+        onDelete = { id -> trustedCertificatesViewModel.deleteCertificate(id) }
+    )
+}
+
+data class CertificateListItem(val id: Long, val name: String, val content: String)
+
+/** A list of PEM certificates with "+ New Certificate" (file picker) and delete. */
+@Composable
+fun TrustedCertificatesListBody(
+    certificates: List<CertificateListItem>,
+    onAdd: suspend (FileData) -> Unit,
+    onDelete: suspend (Long) -> Unit,
+    explanation: String? = null,
+    emptyMessage: String? = null
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -118,12 +151,7 @@ fun VerifierSettingsTrustedCertificatesBody() {
 
             selectedFiles.forEach { file ->
                 scope.launch {
-                    trustedCertificatesViewModel.saveCertificate(
-                        TrustedCertificates(
-                            name = file.name,
-                            content = file.content
-                        )
-                    )
+                    onAdd(file)
                 }
             }
         }
@@ -140,15 +168,46 @@ fun VerifierSettingsTrustedCertificatesBody() {
             fontSize = 14.sp,
             color = ColorBlue600,
             modifier = Modifier.clickable {
-                filePickerLauncher.launch(arrayOf("application/x-x509-ca-cert"))
+                // Certificates are published as .pem (x-pem-file), .crt / .cer
+                // (x-x509-ca-cert, pkix-cert) or with no specific type.
+                filePickerLauncher.launch(
+                    arrayOf(
+                        "application/x-x509-ca-cert",
+                        "application/x-pem-file",
+                        "application/pkix-cert",
+                        "application/octet-stream"
+                    )
+                )
             }
+        )
+    }
+
+    explanation?.let {
+        Text(
+            text = it,
+            fontFamily = Inter,
+            fontWeight = FontWeight.Normal,
+            fontSize = 14.sp,
+            color = ColorStone600,
+            modifier = Modifier.padding(top = 10.dp)
         )
     }
 
     Spacer(modifier = Modifier.height(16.dp))
 
+    if (certificates.isEmpty() && emptyMessage != null) {
+        Text(
+            text = emptyMessage,
+            fontFamily = Inter,
+            fontWeight = FontWeight.Normal,
+            fontSize = 16.sp,
+            color = ColorStone400,
+            modifier = Modifier.padding(top = 20.dp)
+        )
+    }
+
     LazyColumn {
-        items(trustedCertificates) { certificate ->
+        items(certificates) { certificate ->
             Column(
                 modifier = Modifier.padding(vertical = 12.dp)
             ) {
@@ -173,7 +232,7 @@ fun VerifierSettingsTrustedCertificatesBody() {
                                 tint = ColorStone950,
                                 modifier = Modifier.clickable {
                                     scope.launch {
-                                        trustedCertificatesViewModel.deleteCertificate(certificate.id)
+                                        onDelete(certificate.id)
                                     }
                                 }
                             )

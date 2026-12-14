@@ -25,6 +25,7 @@ use super::permission_request::{
     PermissionRequest, PermissionRequestError, PermissionResponse, RequestedField, ResponseOptions,
 };
 use super::presentation::{PresentationError, PresentationSigner};
+use super::verifier_trust::VerifierAuthentication;
 use super::{select_oid4vp_version, Oid4vpVersion};
 use crate::oid4vp::draft18::error::Draft18OID4VPError;
 use crate::oid4vp::error::OID4VPError;
@@ -111,6 +112,9 @@ pub struct Oid4vpHolder {
     context_map: Option<HashMap<String, String>>,
     keystore: Option<Arc<dyn KeyStore>>,
     providers: Vec<Arc<dyn DynamicCredentialProvider>>,
+    /// PEM trust anchors for X.509 requests, checked at construction and
+    /// passed to each v1 [`Holder`].
+    trusted_verifier_roots: Option<Vec<String>>,
 }
 
 impl std::fmt::Debug for Oid4vpHolder {
@@ -120,8 +124,20 @@ impl std::fmt::Debug for Oid4vpHolder {
             .field("context_map", &self.context_map)
             .field("keystore", &self.keystore.as_ref().map(|_| "KeyStore"))
             .field("providers", &self.providers.len())
+            .field(
+                "trusted_verifier_roots",
+                &self.trusted_verifier_roots.as_ref().map(Vec::len),
+            )
             .finish()
     }
+}
+
+/// Check the trusted verifier roots passed to a constructor, so a bad PEM
+/// fails construction rather than each session.
+fn check_trusted_verifier_roots(pems: Option<&[String]>) -> Result<(), Oid4vpFacadeError> {
+    super::verifier_trust::parse_trusted_verifier_roots(pems)
+        .map(|_| ())
+        .map_err(|e| OID4VPError::InvalidTrustedVerifierRoots(format!("{e:#}")).into())
 }
 
 #[derive(Debug)]
@@ -272,7 +288,11 @@ impl Draft18PresentationSigner for Draft18SignerAdapter {
 #[allow(deprecated)]
 #[uniffi::export(async_runtime = "tokio")]
 impl Oid4vpHolder {
-    #[uniffi::constructor]
+    /// `trusted_verifier_roots` are the PEM CA certificates that v1
+    /// `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
+    /// §5.9.3). See [`Holder::new`]. Draft 18 / Draft 13 sessions do not
+    /// accept X.509 requests.
+    #[uniffi::constructor(default(trusted_verifier_roots = None))]
     pub async fn new(
         vdc_collection: Arc<VdcCollection>,
         trusted_dids: Vec<String>,
@@ -280,6 +300,7 @@ impl Oid4vpHolder {
         key_id: String,
         context_map: Option<HashMap<String, String>>,
         keystore: Option<Arc<dyn KeyStore>>,
+        trusted_verifier_roots: Option<Vec<String>>,
     ) -> Result<Arc<Self>, Oid4vpFacadeError> {
         Self::new_with_providers(
             vdc_collection,
@@ -289,6 +310,7 @@ impl Oid4vpHolder {
             context_map,
             keystore,
             vec![],
+            trusted_verifier_roots,
         )
         .await
     }
@@ -298,7 +320,8 @@ impl Oid4vpHolder {
     ///
     /// Providers participate in v1 sessions only: Draft 18 / Draft 13
     /// sessions report no dynamic offers.
-    #[uniffi::constructor]
+    #[uniffi::constructor(default(trusted_verifier_roots = None))]
+    #[allow(clippy::too_many_arguments)]
     pub async fn new_with_providers(
         vdc_collection: Arc<VdcCollection>,
         trusted_dids: Vec<String>,
@@ -307,7 +330,9 @@ impl Oid4vpHolder {
         context_map: Option<HashMap<String, String>>,
         keystore: Option<Arc<dyn KeyStore>>,
         providers: Vec<Arc<dyn DynamicCredentialProvider>>,
+        trusted_verifier_roots: Option<Vec<String>>,
     ) -> Result<Arc<Self>, Oid4vpFacadeError> {
+        check_trusted_verifier_roots(trusted_verifier_roots.as_deref())?;
         Ok(Arc::new(Self {
             source: Oid4vpHolderSource::Collection(vdc_collection),
             trusted_dids,
@@ -316,10 +341,14 @@ impl Oid4vpHolder {
             context_map,
             keystore,
             providers,
+            trusted_verifier_roots,
         }))
     }
 
-    #[uniffi::constructor]
+    /// `trusted_verifier_roots` are the PEM CA certificates that v1
+    /// `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
+    /// §5.9.3). See [`Holder::new`].
+    #[uniffi::constructor(default(trusted_verifier_roots = None))]
     pub async fn new_with_credentials(
         provided_credentials: Vec<Arc<ParsedCredential>>,
         trusted_dids: Vec<String>,
@@ -327,6 +356,7 @@ impl Oid4vpHolder {
         key_id: String,
         context_map: Option<HashMap<String, String>>,
         keystore: Option<Arc<dyn KeyStore>>,
+        trusted_verifier_roots: Option<Vec<String>>,
     ) -> Result<Arc<Self>, Oid4vpFacadeError> {
         Self::new_with_credentials_and_providers(
             provided_credentials,
@@ -336,6 +366,7 @@ impl Oid4vpHolder {
             context_map,
             keystore,
             vec![],
+            trusted_verifier_roots,
         )
         .await
     }
@@ -346,7 +377,8 @@ impl Oid4vpHolder {
     ///
     /// Providers participate in v1 sessions only: Draft 18 / Draft 13
     /// sessions report no dynamic offers.
-    #[uniffi::constructor]
+    #[uniffi::constructor(default(trusted_verifier_roots = None))]
+    #[allow(clippy::too_many_arguments)]
     pub async fn new_with_credentials_and_providers(
         provided_credentials: Vec<Arc<ParsedCredential>>,
         trusted_dids: Vec<String>,
@@ -355,7 +387,9 @@ impl Oid4vpHolder {
         context_map: Option<HashMap<String, String>>,
         keystore: Option<Arc<dyn KeyStore>>,
         providers: Vec<Arc<dyn DynamicCredentialProvider>>,
+        trusted_verifier_roots: Option<Vec<String>>,
     ) -> Result<Arc<Self>, Oid4vpFacadeError> {
+        check_trusted_verifier_roots(trusted_verifier_roots.as_deref())?;
         Ok(Arc::new(Self {
             source: Oid4vpHolderSource::Credentials(provided_credentials),
             trusted_dids,
@@ -364,6 +398,7 @@ impl Oid4vpHolder {
             context_map,
             keystore,
             providers,
+            trusted_verifier_roots,
         }))
     }
 
@@ -418,9 +453,9 @@ impl Oid4vpHolder {
             }
             Oid4vpVersion::Draft18 => {
                 let holder = self.new_draft18_holder().await?;
-                let permission_request = holder
-                    .authorization_request(parse_draft18_auth_request(request)?)
-                    .await?;
+                let request = parse_draft18_auth_request(request)?;
+                check_unsigned_draft18_x509_request(&request)?;
+                let permission_request = holder.authorization_request(request).await?;
 
                 Ok(Arc::new(Oid4vpSession {
                     inner: Oid4vpSessionInner::Draft18 {
@@ -438,6 +473,7 @@ impl Oid4vpHolder {
                 // the resulting POST is exactly the draft-13 §7.2 response.
                 let holder = self.new_draft18_holder().await?;
                 let translated = draft13_request_to_draft18(request).await?;
+                check_unsigned_draft18_x509_request(&translated)?;
                 let permission_request = holder.authorization_request(translated).await?;
 
                 Ok(Arc::new(Oid4vpSession {
@@ -466,6 +502,7 @@ impl Oid4vpHolder {
                 self.context_map.clone(),
                 self.keystore.clone(),
                 self.providers.clone(),
+                self.trusted_verifier_roots.clone(),
             )
             .await
             .map_err(Into::into),
@@ -478,6 +515,7 @@ impl Oid4vpHolder {
                     self.context_map.clone(),
                     self.keystore.clone(),
                     self.providers.clone(),
+                    self.trusted_verifier_roots.clone(),
                 )
                 .await
                 .map_err(Into::into)
@@ -534,6 +572,28 @@ impl Oid4vpSession {
         match &self.inner {
             Oid4vpSessionInner::V1 { request, .. } => request.domain(),
             Oid4vpSessionInner::Draft18 { request, .. } => request.domain(),
+        }
+    }
+
+    /// How the verifier named by [`Self::client_id`] was authenticated. Only
+    /// [`VerifierAuthentication::X509TrustedChain`] means an X.509
+    /// `client_id` was checked against the trusted verifier roots. An
+    /// accepted v1 [`VerifierAuthentication::X509Unverified`] `x509_san_dns`
+    /// verifier names the host its response goes to ([`Self::domain`]).
+    ///
+    /// Draft 18 / Draft 13 sessions never validate an X.509 verifier (the
+    /// draft 18 holder refuses those prefixes, and a pre-parsed or draft 13
+    /// request skips client authentication), so they report
+    /// [`VerifierAuthentication::X509Unverified`] for an X.509 `client_id`.
+    pub fn verifier_authentication(&self) -> VerifierAuthentication {
+        match &self.inner {
+            Oid4vpSessionInner::V1 { request, .. } => request.verifier_authentication(),
+            Oid4vpSessionInner::Draft18 { request, .. } => VerifierAuthentication::unauthenticated(
+                request
+                    .request
+                    .client_id_scheme()
+                    .map(|scheme| scheme.0.as_str()),
+            ),
         }
     }
 
@@ -938,6 +998,23 @@ fn parse_v1_auth_request(request: &str) -> Result<AuthRequest, Oid4vpFacadeError
         .map(|req| AuthRequest::Request(Box::new(req)))
         .map_err(|e| Oid4vpFacadeError::RequestParsing(format!("{e:?}"))),
     }
+}
+
+/// A draft 18 (or translated draft 13) request object passed by value skips
+/// client authentication in the draft 18 holder, so an X.509 one is held to the
+/// OID4VP 1.0 §5.9.3 fallback here.
+fn check_unsigned_draft18_x509_request(
+    request: &Draft18AuthRequest,
+) -> Result<(), Oid4vpFacadeError> {
+    let Draft18AuthRequest::Request(request) = request else {
+        return Ok(());
+    };
+    super::verifier_trust::check_unsigned_x509_request(
+        request.client_id_scheme().map(|scheme| scheme.0.as_str()),
+        request.client_id().map(|id| id.0.as_str()),
+        request.return_uri(),
+    )
+    .map_err(|e| Oid4vpFacadeError::RequestParsing(format!("{e:#}")))
 }
 
 fn parse_draft18_auth_request(request: &str) -> Result<Draft18AuthRequest, Oid4vpFacadeError> {
@@ -1438,6 +1515,53 @@ mod tests {
         assert!(!wrapped.selective_disclosable());
     }
 
+    /// The facade checks the trusted verifier roots at construction and
+    /// passes them to each v1 [`Holder`].
+    #[tokio::test]
+    async fn facade_holder_passes_trusted_verifier_roots() {
+        let holder = |roots: Option<Vec<String>>| {
+            Oid4vpHolder::new_with_credentials(
+                Vec::new(),
+                Vec::new(),
+                Box::new(TestSigner {
+                    jwk: JWK::generate_p256(),
+                }),
+                String::new(),
+                None,
+                None,
+                roots,
+            )
+        };
+
+        for roots in [vec!["not a certificate".to_string()], vec![String::new()]] {
+            let err = holder(Some(roots))
+                .await
+                .expect_err("an invalid trusted verifier root was accepted");
+            assert!(
+                matches!(
+                    err,
+                    Oid4vpFacadeError::V1(OID4VPError::InvalidTrustedVerifierRoots(_))
+                ),
+                "unexpected error: {err}"
+            );
+        }
+
+        let pki = crate::oid4vp::test_x509::TestPki::new("bank.example");
+        let v1_holder = holder(Some(vec![pki.root.pem()]))
+            .await
+            .unwrap()
+            .new_v1_holder()
+            .await
+            .unwrap();
+        assert_eq!(
+            v1_holder.trusted_verifier_roots,
+            Some(vec![pki.root.cert.clone()])
+        );
+
+        let v1_holder = holder(None).await.unwrap().new_v1_holder().await.unwrap();
+        assert_eq!(v1_holder.trusted_verifier_roots, None);
+    }
+
     #[tokio::test]
     async fn facade_holder_rejects_unsupported_requests() {
         let holder = Oid4vpHolder::new_with_credentials(
@@ -1447,6 +1571,7 @@ mod tests {
                 jwk: JWK::generate_p256(),
             }),
             String::new(),
+            None,
             None,
             None,
         )
@@ -1468,6 +1593,7 @@ mod tests {
             Box::new(TestSigner { jwk: load_jwk() }),
             String::new(),
             Some(default_ld_json_context()),
+            None,
             None,
         )
         .await
@@ -1491,6 +1617,7 @@ mod tests {
             String::new(),
             Some(default_ld_json_context()),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1512,6 +1639,7 @@ mod tests {
             Box::new(TestSigner { jwk: load_jwk() }),
             String::new(),
             Some(default_ld_json_context()),
+            None,
             None,
         )
         .await
@@ -1614,6 +1742,7 @@ mod tests {
             String::new(),
             Some(default_ld_json_context()),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1702,6 +1831,7 @@ mod tests {
             Box::new(TestSigner { jwk: load_jwk() }),
             String::new(),
             Some(default_ld_json_context()),
+            None,
             None,
         )
         .await
@@ -1813,6 +1943,7 @@ mod tests {
             String::new(),
             Some(default_ld_json_context()),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1877,6 +2008,7 @@ mod tests {
             String::new(),
             Some(default_ld_json_context()),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1896,6 +2028,7 @@ mod tests {
             Box::new(TestSigner { jwk: load_jwk() }),
             String::new(),
             Some(default_ld_json_context()),
+            None,
             None,
         )
         .await
@@ -2152,6 +2285,7 @@ mod tests {
             String::new(),
             Some(default_ld_json_context()),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2212,6 +2346,7 @@ mod tests {
             String::new(),
             Some(default_ld_json_context()),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2249,6 +2384,7 @@ mod tests {
             Box::new(TestSigner { jwk: load_jwk() }),
             String::new(),
             Some(default_ld_json_context()),
+            None,
             None,
         )
         .await
@@ -2296,6 +2432,7 @@ mod tests {
             Box::new(TestSigner { jwk: load_jwk() }),
             String::new(),
             Some(default_ld_json_context()),
+            None,
             None,
         )
         .await
@@ -2379,6 +2516,7 @@ mod tests {
             String::new(),
             Some(default_ld_json_context()),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2413,6 +2551,7 @@ mod tests {
             String::new(),
             Some(default_ld_json_context()),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2441,6 +2580,7 @@ mod tests {
             Box::new(TestSigner { jwk: load_jwk() }),
             String::new(),
             Some(default_ld_json_context()),
+            None,
             None,
         )
         .await
@@ -2586,6 +2726,7 @@ mod tests {
             Some(default_ld_json_context()),
             None,
             vec![provider],
+            None,
         )
         .await
         .unwrap()
@@ -2793,6 +2934,7 @@ mod tests {
             Some(default_ld_json_context()),
             None,
             vec![provider],
+            None,
         )
         .await
         .unwrap();

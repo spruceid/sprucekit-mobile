@@ -205,7 +205,9 @@ struct HandleOID4VPView: View {
                     signer: signer,
                     keyId: DEFAULT_SIGNING_KEY_ID,
                     contextMap: defaultLdJsonContext(),
-                    keystore: KeyManager()
+                    keystore: KeyManager(),
+                    trustedVerifierRoots: TrustedCertificatesDataStore
+                        .trustedVerifiers.trustedVerifierRoots()
                 )
                 let tmpPermissionRequest = try await holder!.authorizationRequest(req: Url(newurl))
                 let permissionRequestCredentials = tmpPermissionRequest.credentials()
@@ -284,8 +286,9 @@ struct HandleOID4VPView: View {
             }
         } catch {
             err = OID4VPError(
-                title: "No matching credential(s)",
-                details: error.localizedDescription)
+                title: isUntrustedVerifierError(error)
+                    ? "Untrusted verifier" : "No matching credential(s)",
+                details: oid4vpErrorDetails(error))
             state = .err
         }
     }
@@ -485,7 +488,9 @@ struct HandleOID4VPView: View {
                         }
                     },
                     onCancel: back,
-                    allClaims: allClaimsForCredential
+                    allClaims: allClaimsForCredential,
+                    unverifiedVerifier: isUnverifiedVerifier(
+                        permissionRequest!.verifierAuthentication())
                 )
             }
         case .loading:
@@ -507,6 +512,7 @@ struct DataFieldSelector: View {
     let onContinue: ([String]) -> Void
     let onCancel: () -> Void
     let allClaims: [String: GenericJSON]
+    let unverifiedVerifier: Bool
 
     @State private var selectedFields: [String]
     let requiredFields: [String]
@@ -518,7 +524,8 @@ struct DataFieldSelector: View {
         totalCount: Int = 1,
         onContinue: @escaping ([String]) -> Void,
         onCancel: @escaping () -> Void,
-        allClaims: [String: GenericJSON] = [:]
+        allClaims: [String: GenericJSON] = [:],
+        unverifiedVerifier: Bool = false
     ) {
         self.requestedFields = requestedFields
         self.selectedCredential = selectedCredential
@@ -527,6 +534,7 @@ struct DataFieldSelector: View {
         self.onContinue = onContinue
         self.onCancel = onCancel
         self.allClaims = allClaims
+        self.unverifiedVerifier = unverifiedVerifier
         self.requiredFields =
             requestedFields
             .filter { $0.required() }
@@ -574,6 +582,10 @@ struct DataFieldSelector: View {
                     .foregroundColor(Color("ColorStone950"))
             }
             .multilineTextAlignment(.center)
+
+            if unverifiedVerifier {
+                UnverifiedVerifierNote()
+            }
 
             ScrollView {
                 if requestedFields.isEmpty && !selectedCredential.selectiveDisclosable() {

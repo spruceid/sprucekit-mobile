@@ -71,7 +71,12 @@ import com.spruceid.mobilesdkexample.utils.activityHiltViewModel
 import com.spruceid.mobilesdkexample.utils.getCredentialIdTitleAndIssuer
 import com.spruceid.mobilesdkexample.utils.getCurrentSqlDate
 import com.spruceid.mobilesdkexample.utils.credentialTypeDisplayName
+import com.spruceid.mobilesdkexample.utils.UnverifiedVerifierNote
+import com.spruceid.mobilesdkexample.utils.isUntrustedVerifierError
+import com.spruceid.mobilesdkexample.utils.isUnverifiedVerifier
+import com.spruceid.mobilesdkexample.utils.oid4vpErrorDetails
 import com.spruceid.mobilesdkexample.viewmodels.CredentialPacksViewModel
+import com.spruceid.mobilesdkexample.viewmodels.TrustedVerifiersViewModel
 import com.spruceid.mobilesdkexample.viewmodels.WalletActivityLogsViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -95,6 +100,7 @@ fun HandleMdocOID4VPView(
 ) {
     val credentialPacksViewModel: CredentialPacksViewModel = activityHiltViewModel()
     val walletActivityLogsViewModel: WalletActivityLogsViewModel = activityHiltViewModel()
+    val trustedVerifiersViewModel: TrustedVerifiersViewModel = activityHiltViewModel()
     val scope = rememberCoroutineScope()
     val credentialPacks by credentialPacksViewModel.credentialPacks.collectAsState()
     val isLoadingCredentials by credentialPacksViewModel.loading.collectAsState()
@@ -141,7 +147,11 @@ fun HandleMdocOID4VPView(
                         }
                     }
                     if (credentials.isNotEmpty()) {
-                        val handlerRef = Oid4vp180137(credentials, KeyManager())
+                        val handlerRef = Oid4vp180137(
+                            credentials,
+                            KeyManager(),
+                            trustedVerifiersViewModel.trustedVerifierRoots()
+                        )
                         handler = handlerRef
                         request = handlerRef.processRequest(url)
 
@@ -162,7 +172,10 @@ fun HandleMdocOID4VPView(
                     }
                 }
             } catch (e: Exception) {
-                error = MdocOID4VPError("No matching credential(s)", e.localizedMessage!!)
+                error = MdocOID4VPError(
+                    if (isUntrustedVerifierError(e)) "Untrusted verifier" else "No matching credential(s)",
+                    oid4vpErrorDetails(e)
+                )
                 state = MdocOID4VPState.Err
             }
         } else if (!isLoadingCredentials) {
@@ -201,6 +214,7 @@ fun HandleMdocOID4VPView(
         MdocOID4VPState.SelectiveDisclosure ->
             MdocFieldSelector(
                 match = selectedMatch!!,
+                unverifiedVerifier = isUnverifiedVerifier(request!!.verifierAuthentication()),
                 onContinue = { approvedResponse ->
                     scope.launch {
                         try {
@@ -247,7 +261,8 @@ fun MdocFieldSelector(
     onContinue: (ApprovedResponse180137) -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier.fillMaxSize(),
-    origin: String = "Verifier"
+    origin: String = "Verifier",
+    unverifiedVerifier: Boolean = false
 ) {
     var selectedFields by remember {
         mutableStateOf<Set<FieldId180137>>(
@@ -277,6 +292,10 @@ fun MdocFieldSelector(
                 .padding(bottom = 12.dp),
             textAlign = TextAlign.Center
         )
+
+        if (unverifiedVerifier) {
+            UnverifiedVerifierNote()
+        }
 
         Column(
             modifier = modifier

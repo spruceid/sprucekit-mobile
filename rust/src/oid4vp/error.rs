@@ -54,6 +54,8 @@ pub enum OID4VPError {
     RequestSignerNotFound,
     #[error("Failed to initialize metadata: {0}")]
     MetadataInitialization(String),
+    #[error("Invalid trusted verifier roots: {0}")]
+    InvalidTrustedVerifierRoots(String),
     #[error(transparent)]
     PermissionRequest(#[from] PermissionRequestError),
     #[error(transparent)]

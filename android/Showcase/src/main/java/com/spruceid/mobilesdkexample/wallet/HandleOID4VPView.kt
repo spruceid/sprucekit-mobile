@@ -87,7 +87,12 @@ import com.spruceid.mobilesdkexample.utils.credentialTypeDisplayName
 import com.spruceid.mobilesdkexample.utils.removeUnderscores
 import com.spruceid.mobilesdkexample.utils.splitCamelCase
 import com.spruceid.mobilesdkexample.utils.trustedDids
+import com.spruceid.mobilesdkexample.utils.UnverifiedVerifierNote
+import com.spruceid.mobilesdkexample.utils.isUntrustedVerifierError
+import com.spruceid.mobilesdkexample.utils.isUnverifiedVerifier
+import com.spruceid.mobilesdkexample.utils.oid4vpErrorDetails
 import com.spruceid.mobilesdkexample.viewmodels.CredentialPacksViewModel
+import com.spruceid.mobilesdkexample.viewmodels.TrustedVerifiersViewModel
 import com.spruceid.mobilesdkexample.viewmodels.WalletActivityLogsViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -161,6 +166,7 @@ fun HandleOID4VPView(
 ) {
     val credentialPacksViewModel: CredentialPacksViewModel = activityHiltViewModel()
     val walletActivityLogsViewModel: WalletActivityLogsViewModel = activityHiltViewModel()
+    val trustedVerifiersViewModel: TrustedVerifiersViewModel = activityHiltViewModel()
     val scope = rememberCoroutineScope()
     val credentialPacks by credentialPacksViewModel.credentialPacks.collectAsState()
 
@@ -290,7 +296,8 @@ fun HandleOID4VPView(
                                     signer,
                                     DEFAULT_SIGNING_KEY_ID,
                                     defaultLdJsonContext(),
-                                    KeyManager()
+                                    KeyManager(),
+                                    trustedVerifiersViewModel.trustedVerifierRoots()
                                 )
                             val tempPermissionRequest = holder!!.authorizationRequest(newurl)
                             val permissionRequestCredentials = tempPermissionRequest.credentials()
@@ -368,7 +375,10 @@ fun HandleOID4VPView(
                     }
                 }
             } catch (e: Exception) {
-                error = OID4VPError("No matching credential(s)", e.localizedMessage!!)
+                error = OID4VPError(
+                    if (isUntrustedVerifierError(e)) "Untrusted verifier" else "No matching credential(s)",
+                    oid4vpErrorDetails(e)
+                )
                 state = OID4VPState.Err
             }
         }
@@ -518,6 +528,9 @@ fun HandleOID4VPView(
                 DataFieldSelector(
                     requestedFields = permissionRequest!!.requestedFields(currentCredential),
                     selectedCredential = currentCredential,
+                    unverifiedVerifier = isUnverifiedVerifier(
+                        permissionRequest!!.verifierAuthentication()
+                    ),
                     currentIndex = currentDisclosureIndex,
                     totalCount = totalCredentials,
                     onContinue = { selectedFieldsForCredential ->
@@ -596,7 +609,8 @@ fun DataFieldSelector(
     totalCount: Int = 1,
     onContinue: (selectedFields: List<String>) -> Unit,
     onCancel: () -> Unit,
-    allClaims: JSONObject = JSONObject()
+    allClaims: JSONObject = JSONObject(),
+    unverifiedVerifier: Boolean = false
 ) {
     var selectedFields by remember(currentIndex) {
         mutableStateOf(requestedFields.filter { it.required() }.map { it.path() }.toList())
@@ -639,6 +653,10 @@ fun DataFieldSelector(
                 .padding(bottom = 12.dp),
             textAlign = TextAlign.Center
         )
+
+        if (unverifiedVerifier) {
+            UnverifiedVerifierNote()
+        }
 
         Column(
             modifier =

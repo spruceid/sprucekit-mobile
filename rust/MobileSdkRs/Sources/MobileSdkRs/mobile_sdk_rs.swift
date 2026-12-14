@@ -5267,12 +5267,23 @@ open class Holder: HolderProtocol, @unchecked Sendable {
     }
     /**
      * Uses VDC collection to retrieve the credentials for a given presentation definition.
+     *
+     * `trusted_verifier_roots` are the PEM CA certificates that
+     * `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
+     * §5.9.3). With `None` or an empty list, no certificate is
+     * trusted. An `x509_san_dns` request must send its response to the host
+     * its certificate names, whether or not the chain is trusted; without a
+     * trusted chain it is reported as
+     * [`VerifierAuthentication::X509Unverified`]. An `x509_hash` request is
+     * refused without a trusted chain.
+     * A certificate that does not parse fails construction with
+     * [`OID4VPError::InvalidTrustedVerifierRoots`].
      */
-public convenience init(vdcCollection: VdcCollection, trustedDids: [String], signer: PresentationSigner, keyId: String, contextMap: [String: String]?, keystore: KeyStore?)async throws  {
+public convenience init(vdcCollection: VdcCollection, trustedDids: [String], signer: PresentationSigner, keyId: String, contextMap: [String: String]?, keystore: KeyStore?, trustedVerifierRoots: [String]? = nil)async throws  {
     let handle =
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_mobile_sdk_rs_fn_constructor_holder_new(FfiConverterTypeVdcCollection_lower(vdcCollection),FfiConverterSequenceString.lower(trustedDids),FfiConverterCallbackInterfacePresentationSigner_lower(signer),FfiConverterString.lower(keyId),FfiConverterOptionDictionaryStringString.lower(contextMap),FfiConverterOptionTypeKeyStore.lower(keystore)
+                uniffi_mobile_sdk_rs_fn_constructor_holder_new(FfiConverterTypeVdcCollection_lower(vdcCollection),FfiConverterSequenceString.lower(trustedDids),FfiConverterCallbackInterfacePresentationSigner_lower(signer),FfiConverterString.lower(keyId),FfiConverterOptionDictionaryStringString.lower(contextMap),FfiConverterOptionTypeKeyStore.lower(keystore),FfiConverterOptionSequenceString.lower(trustedVerifierRoots)
                 )
             },
             pollFunc: ffi_mobile_sdk_rs_rust_future_poll_u64,
@@ -5302,12 +5313,14 @@ public convenience init(vdcCollection: VdcCollection, trustedDids: [String], sig
      *
      * This constructor will use the provided credentials for the presentation,
      * instead of searching for credentials in the VDC collection.
+     *
+     * `trusted_verifier_roots`: see [`Holder::new`].
      */
-public static func newWithCredentials(providedCredentials: [ParsedCredential], trustedDids: [String], signer: PresentationSigner, keyId: String, contextMap: [String: String]?, keystore: KeyStore?)async throws  -> Holder  {
+public static func newWithCredentials(providedCredentials: [ParsedCredential], trustedDids: [String], signer: PresentationSigner, keyId: String, contextMap: [String: String]?, keystore: KeyStore?, trustedVerifierRoots: [String]? = nil)async throws  -> Holder  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_mobile_sdk_rs_fn_constructor_holder_new_with_credentials(FfiConverterSequenceTypeParsedCredential.lower(providedCredentials),FfiConverterSequenceString.lower(trustedDids),FfiConverterCallbackInterfacePresentationSigner_lower(signer),FfiConverterString.lower(keyId),FfiConverterOptionDictionaryStringString.lower(contextMap),FfiConverterOptionTypeKeyStore.lower(keystore)
+                uniffi_mobile_sdk_rs_fn_constructor_holder_new_with_credentials(FfiConverterSequenceTypeParsedCredential.lower(providedCredentials),FfiConverterSequenceString.lower(trustedDids),FfiConverterCallbackInterfacePresentationSigner_lower(signer),FfiConverterString.lower(keyId),FfiConverterOptionDictionaryStringString.lower(contextMap),FfiConverterOptionTypeKeyStore.lower(keystore),FfiConverterOptionSequenceString.lower(trustedVerifierRoots)
                 )
             },
             pollFunc: ffi_mobile_sdk_rs_rust_future_poll_u64,
@@ -5326,11 +5339,11 @@ public static func newWithCredentials(providedCredentials: [ParsedCredential], t
      * This is purely additive: passing an empty `providers` vec is equivalent
      * to [`Holder::new_with_credentials`].
      */
-public static func newWithCredentialsAndProviders(providedCredentials: [ParsedCredential], trustedDids: [String], signer: PresentationSigner, keyId: String, contextMap: [String: String]?, keystore: KeyStore?, providers: [DynamicCredentialProvider])async throws  -> Holder  {
+public static func newWithCredentialsAndProviders(providedCredentials: [ParsedCredential], trustedDids: [String], signer: PresentationSigner, keyId: String, contextMap: [String: String]?, keystore: KeyStore?, providers: [DynamicCredentialProvider], trustedVerifierRoots: [String]? = nil)async throws  -> Holder  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_mobile_sdk_rs_fn_constructor_holder_new_with_credentials_and_providers(FfiConverterSequenceTypeParsedCredential.lower(providedCredentials),FfiConverterSequenceString.lower(trustedDids),FfiConverterCallbackInterfacePresentationSigner_lower(signer),FfiConverterString.lower(keyId),FfiConverterOptionDictionaryStringString.lower(contextMap),FfiConverterOptionTypeKeyStore.lower(keystore),FfiConverterSequenceTypeDynamicCredentialProvider.lower(providers)
+                uniffi_mobile_sdk_rs_fn_constructor_holder_new_with_credentials_and_providers(FfiConverterSequenceTypeParsedCredential.lower(providedCredentials),FfiConverterSequenceString.lower(trustedDids),FfiConverterCallbackInterfacePresentationSigner_lower(signer),FfiConverterString.lower(keyId),FfiConverterOptionDictionaryStringString.lower(contextMap),FfiConverterOptionTypeKeyStore.lower(keystore),FfiConverterSequenceTypeDynamicCredentialProvider.lower(providers),FfiConverterOptionSequenceString.lower(trustedVerifierRoots)
                 )
             },
             pollFunc: ffi_mobile_sdk_rs_rust_future_poll_u64,
@@ -5349,11 +5362,11 @@ public static func newWithCredentialsAndProviders(providedCredentials: [ParsedCr
      * This is purely additive: passing an empty `providers` vec is equivalent
      * to [`Holder::new`].
      */
-public static func newWithProviders(vdcCollection: VdcCollection, trustedDids: [String], signer: PresentationSigner, keyId: String, contextMap: [String: String]?, keystore: KeyStore?, providers: [DynamicCredentialProvider])async throws  -> Holder  {
+public static func newWithProviders(vdcCollection: VdcCollection, trustedDids: [String], signer: PresentationSigner, keyId: String, contextMap: [String: String]?, keystore: KeyStore?, providers: [DynamicCredentialProvider], trustedVerifierRoots: [String]? = nil)async throws  -> Holder  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_mobile_sdk_rs_fn_constructor_holder_new_with_providers(FfiConverterTypeVdcCollection_lower(vdcCollection),FfiConverterSequenceString.lower(trustedDids),FfiConverterCallbackInterfacePresentationSigner_lower(signer),FfiConverterString.lower(keyId),FfiConverterOptionDictionaryStringString.lower(contextMap),FfiConverterOptionTypeKeyStore.lower(keystore),FfiConverterSequenceTypeDynamicCredentialProvider.lower(providers)
+                uniffi_mobile_sdk_rs_fn_constructor_holder_new_with_providers(FfiConverterTypeVdcCollection_lower(vdcCollection),FfiConverterSequenceString.lower(trustedDids),FfiConverterCallbackInterfacePresentationSigner_lower(signer),FfiConverterString.lower(keyId),FfiConverterOptionDictionaryStringString.lower(contextMap),FfiConverterOptionTypeKeyStore.lower(keystore),FfiConverterSequenceTypeDynamicCredentialProvider.lower(providers),FfiConverterOptionSequenceString.lower(trustedVerifierRoots)
                 )
             },
             pollFunc: ffi_mobile_sdk_rs_rust_future_poll_u64,
@@ -6401,6 +6414,13 @@ public protocol InProgressRequest180137Protocol: AnyObject, Sendable {
     
     func respond(approvedResponse: ApprovedResponse180137) async throws  -> Url?
     
+    /**
+     * How the verifier was authenticated. Only
+     * [`VerifierAuthentication::X509TrustedChain`] means an X.509
+     * `client_id` was checked against the trusted verifier roots.
+     */
+    func verifierAuthentication()  -> VerifierAuthentication
+    
 }
 open class InProgressRequest180137: InProgressRequest180137Protocol, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -6493,6 +6513,19 @@ open func respond(approvedResponse: ApprovedResponse180137)async throws  -> Url?
         )
 }
     
+    /**
+     * How the verifier was authenticated. Only
+     * [`VerifierAuthentication::X509TrustedChain`] means an X.509
+     * `client_id` was checked against the trusted verifier roots.
+     */
+open func verifierAuthentication() -> VerifierAuthentication  {
+    return try!  FfiConverterTypeVerifierAuthentication_lift(try! rustCall() {
+    uniffi_mobile_sdk_rs_fn_method_inprogressrequest180137_verifier_authentication(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
 
     
 }
@@ -6559,6 +6592,13 @@ public protocol InProgressRequestDcApiProtocol: AnyObject, Sendable {
      * DeviceSigned.
      */
     func respond(keystore: KeyStore, approvedFields: [FieldId180137], deviceSigned: Data?) async throws  -> String
+    
+    /**
+     * How the verifier was authenticated. Only
+     * [`VerifierAuthentication::X509TrustedChain`] means an X.509
+     * `client_id` was checked against the trusted verifier roots.
+     */
+    func verifierAuthentication()  -> VerifierAuthentication
     
 }
 open class InProgressRequestDcApi: InProgressRequestDcApiProtocol, @unchecked Sendable {
@@ -6654,6 +6694,19 @@ open func respond(keystore: KeyStore, approvedFields: [FieldId180137], deviceSig
             liftFunc: FfiConverterString.lift,
             errorHandler: FfiConverterTypeDcApiError_lift
         )
+}
+    
+    /**
+     * How the verifier was authenticated. Only
+     * [`VerifierAuthentication::X509TrustedChain`] means an X.509
+     * `client_id` was checked against the trusted verifier roots.
+     */
+open func verifierAuthentication() -> VerifierAuthentication  {
+    return try!  FfiConverterTypeVerifierAuthentication_lift(try! rustCall() {
+    uniffi_mobile_sdk_rs_fn_method_inprogressrequestdcapi_verifier_authentication(
+            self.uniffiCloneHandle(),$0
+    )
+})
 }
     
 
@@ -10039,12 +10092,25 @@ open class Oid4vp180137: Oid4vp180137Protocol, @unchecked Sendable {
     public func uniffiCloneHandle() -> UInt64 {
         return try! rustCall { uniffi_mobile_sdk_rs_fn_clone_oid4vp180137(self.handle, $0) }
     }
-public convenience init(credentials: [Mdoc], keystore: KeyStore)throws  {
+    /**
+     * `trusted_verifier_roots` are the PEM CA certificates that
+     * `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
+     * §5.9.3). With `None` or an empty list, no certificate is
+     * trusted. An `x509_san_dns` request must send its response to the host
+     * its certificate names, whether or not the chain is trusted; without a
+     * trusted chain it is reported as
+     * [`VerifierAuthentication::X509Unverified`]. An `x509_hash` request is
+     * refused without a trusted chain.
+     * A certificate that does not parse fails construction with
+     * [`OID4VP180137Error::Initialization`].
+     */
+public convenience init(credentials: [Mdoc], keystore: KeyStore, trustedVerifierRoots: [String]? = nil)throws  {
     let handle =
         try rustCallWithError(FfiConverterTypeOID4VP180137Error_lift) {
     uniffi_mobile_sdk_rs_fn_constructor_oid4vp180137_new(
         FfiConverterSequenceTypeMdoc.lower(credentials),
-        FfiConverterTypeKeyStore_lower(keystore),$0
+        FfiConverterTypeKeyStore_lower(keystore),
+        FfiConverterOptionSequenceString.lower(trustedVerifierRoots),$0
     )
 }
     self.init(unsafeFromHandle: handle)
@@ -11256,12 +11322,25 @@ open class Oid4vp180137Facade: Oid4vp180137FacadeProtocol, @unchecked Sendable {
     public func uniffiCloneHandle() -> UInt64 {
         return try! rustCall { uniffi_mobile_sdk_rs_fn_clone_oid4vp180137facade(self.handle, $0) }
     }
-public convenience init(credentials: [Mdoc], keystore: KeyStore)throws  {
+    /**
+     * `trusted_verifier_roots` are the PEM CA certificates that X.509
+     * requests (`x509_san_dns` and `x509_hash`, and draft 18 `x509_san_uri`)
+     * must chain to (OID4VP 1.0 §5.9.3). With `None` or an empty list, no certificate is
+     * trusted. An `x509_san_dns` request must send its response to the host
+     * its certificate names (draft 18 `x509_san_uri`: to the `client_id`
+     * URI itself), whether or not the chain is trusted; without a trusted
+     * chain it is reported as [`VerifierAuthentication::X509Unverified`]. An
+     * `x509_hash` request is refused without a trusted chain.
+     * A certificate that does not parse fails construction with
+     * [`Oid4vp180137FacadeError::Initialization`].
+     */
+public convenience init(credentials: [Mdoc], keystore: KeyStore, trustedVerifierRoots: [String]? = nil)throws  {
     let handle =
         try rustCallWithError(FfiConverterTypeOid4vp180137FacadeError_lift) {
     uniffi_mobile_sdk_rs_fn_constructor_oid4vp180137facade_new(
         FfiConverterSequenceTypeMdoc.lower(credentials),
-        FfiConverterTypeKeyStore_lower(keystore),$0
+        FfiConverterTypeKeyStore_lower(keystore),
+        FfiConverterOptionSequenceString.lower(trustedVerifierRoots),$0
     )
 }
     self.init(unsafeFromHandle: handle)
@@ -11371,6 +11450,13 @@ public protocol Oid4vp180137SessionProtocol: AnyObject, Sendable {
     
     func respond(approvedResponse: ApprovedResponse180137) async throws  -> Url?
     
+    /**
+     * How the verifier was authenticated. Only
+     * [`VerifierAuthentication::X509TrustedChain`] means an X.509
+     * `client_id` was checked against the trusted verifier roots.
+     */
+    func verifierAuthentication()  -> VerifierAuthentication
+    
 }
 open class Oid4vp180137Session: Oid4vp180137SessionProtocol, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -11456,6 +11542,19 @@ open func respond(approvedResponse: ApprovedResponse180137)async throws  -> Url?
             liftFunc: FfiConverterOptionTypeUrl.lift,
             errorHandler: FfiConverterTypeOid4vp180137FacadeError_lift
         )
+}
+    
+    /**
+     * How the verifier was authenticated. Only
+     * [`VerifierAuthentication::X509TrustedChain`] means an X.509
+     * `client_id` was checked against the trusted verifier roots.
+     */
+open func verifierAuthentication() -> VerifierAuthentication  {
+    return try!  FfiConverterTypeVerifierAuthentication_lift(try! rustCall() {
+    uniffi_mobile_sdk_rs_fn_method_oid4vp180137session_verifier_authentication(
+            self.uniffiCloneHandle(),$0
+    )
+})
 }
     
 
@@ -11573,11 +11672,17 @@ open class Oid4vpHolder: Oid4vpHolderProtocol, @unchecked Sendable {
     public func uniffiCloneHandle() -> UInt64 {
         return try! rustCall { uniffi_mobile_sdk_rs_fn_clone_oid4vpholder(self.handle, $0) }
     }
-public convenience init(vdcCollection: VdcCollection, trustedDids: [String], signer: Oid4vpPresentationSigner, keyId: String, contextMap: [String: String]?, keystore: KeyStore?)async throws  {
+    /**
+     * `trusted_verifier_roots` are the PEM CA certificates that v1
+     * `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
+     * §5.9.3). See [`Holder::new`]. Draft 18 / Draft 13 sessions do not
+     * accept X.509 requests.
+     */
+public convenience init(vdcCollection: VdcCollection, trustedDids: [String], signer: Oid4vpPresentationSigner, keyId: String, contextMap: [String: String]?, keystore: KeyStore?, trustedVerifierRoots: [String]? = nil)async throws  {
     let handle =
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_mobile_sdk_rs_fn_constructor_oid4vpholder_new(FfiConverterTypeVdcCollection_lower(vdcCollection),FfiConverterSequenceString.lower(trustedDids),FfiConverterCallbackInterfaceOid4vpPresentationSigner_lower(signer),FfiConverterString.lower(keyId),FfiConverterOptionDictionaryStringString.lower(contextMap),FfiConverterOptionTypeKeyStore.lower(keystore)
+                uniffi_mobile_sdk_rs_fn_constructor_oid4vpholder_new(FfiConverterTypeVdcCollection_lower(vdcCollection),FfiConverterSequenceString.lower(trustedDids),FfiConverterCallbackInterfaceOid4vpPresentationSigner_lower(signer),FfiConverterString.lower(keyId),FfiConverterOptionDictionaryStringString.lower(contextMap),FfiConverterOptionTypeKeyStore.lower(keystore),FfiConverterOptionSequenceString.lower(trustedVerifierRoots)
                 )
             },
             pollFunc: ffi_mobile_sdk_rs_rust_future_poll_u64,
@@ -11601,11 +11706,16 @@ public convenience init(vdcCollection: VdcCollection, trustedDids: [String], sig
     }
 
     
-public static func newWithCredentials(providedCredentials: [ParsedCredential], trustedDids: [String], signer: Oid4vpPresentationSigner, keyId: String, contextMap: [String: String]?, keystore: KeyStore?)async throws  -> Oid4vpHolder  {
+    /**
+     * `trusted_verifier_roots` are the PEM CA certificates that v1
+     * `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
+     * §5.9.3). See [`Holder::new`].
+     */
+public static func newWithCredentials(providedCredentials: [ParsedCredential], trustedDids: [String], signer: Oid4vpPresentationSigner, keyId: String, contextMap: [String: String]?, keystore: KeyStore?, trustedVerifierRoots: [String]? = nil)async throws  -> Oid4vpHolder  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_mobile_sdk_rs_fn_constructor_oid4vpholder_new_with_credentials(FfiConverterSequenceTypeParsedCredential.lower(providedCredentials),FfiConverterSequenceString.lower(trustedDids),FfiConverterCallbackInterfaceOid4vpPresentationSigner_lower(signer),FfiConverterString.lower(keyId),FfiConverterOptionDictionaryStringString.lower(contextMap),FfiConverterOptionTypeKeyStore.lower(keystore)
+                uniffi_mobile_sdk_rs_fn_constructor_oid4vpholder_new_with_credentials(FfiConverterSequenceTypeParsedCredential.lower(providedCredentials),FfiConverterSequenceString.lower(trustedDids),FfiConverterCallbackInterfaceOid4vpPresentationSigner_lower(signer),FfiConverterString.lower(keyId),FfiConverterOptionDictionaryStringString.lower(contextMap),FfiConverterOptionTypeKeyStore.lower(keystore),FfiConverterOptionSequenceString.lower(trustedVerifierRoots)
                 )
             },
             pollFunc: ffi_mobile_sdk_rs_rust_future_poll_u64,
@@ -11624,11 +11734,11 @@ public static func newWithCredentials(providedCredentials: [ParsedCredential], t
      * Providers participate in v1 sessions only: Draft 18 / Draft 13
      * sessions report no dynamic offers.
      */
-public static func newWithCredentialsAndProviders(providedCredentials: [ParsedCredential], trustedDids: [String], signer: Oid4vpPresentationSigner, keyId: String, contextMap: [String: String]?, keystore: KeyStore?, providers: [DynamicCredentialProvider])async throws  -> Oid4vpHolder  {
+public static func newWithCredentialsAndProviders(providedCredentials: [ParsedCredential], trustedDids: [String], signer: Oid4vpPresentationSigner, keyId: String, contextMap: [String: String]?, keystore: KeyStore?, providers: [DynamicCredentialProvider], trustedVerifierRoots: [String]? = nil)async throws  -> Oid4vpHolder  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_mobile_sdk_rs_fn_constructor_oid4vpholder_new_with_credentials_and_providers(FfiConverterSequenceTypeParsedCredential.lower(providedCredentials),FfiConverterSequenceString.lower(trustedDids),FfiConverterCallbackInterfaceOid4vpPresentationSigner_lower(signer),FfiConverterString.lower(keyId),FfiConverterOptionDictionaryStringString.lower(contextMap),FfiConverterOptionTypeKeyStore.lower(keystore),FfiConverterSequenceTypeDynamicCredentialProvider.lower(providers)
+                uniffi_mobile_sdk_rs_fn_constructor_oid4vpholder_new_with_credentials_and_providers(FfiConverterSequenceTypeParsedCredential.lower(providedCredentials),FfiConverterSequenceString.lower(trustedDids),FfiConverterCallbackInterfaceOid4vpPresentationSigner_lower(signer),FfiConverterString.lower(keyId),FfiConverterOptionDictionaryStringString.lower(contextMap),FfiConverterOptionTypeKeyStore.lower(keystore),FfiConverterSequenceTypeDynamicCredentialProvider.lower(providers),FfiConverterOptionSequenceString.lower(trustedVerifierRoots)
                 )
             },
             pollFunc: ffi_mobile_sdk_rs_rust_future_poll_u64,
@@ -11646,11 +11756,11 @@ public static func newWithCredentialsAndProviders(providedCredentials: [ParsedCr
      * Providers participate in v1 sessions only: Draft 18 / Draft 13
      * sessions report no dynamic offers.
      */
-public static func newWithProviders(vdcCollection: VdcCollection, trustedDids: [String], signer: Oid4vpPresentationSigner, keyId: String, contextMap: [String: String]?, keystore: KeyStore?, providers: [DynamicCredentialProvider])async throws  -> Oid4vpHolder  {
+public static func newWithProviders(vdcCollection: VdcCollection, trustedDids: [String], signer: Oid4vpPresentationSigner, keyId: String, contextMap: [String: String]?, keystore: KeyStore?, providers: [DynamicCredentialProvider], trustedVerifierRoots: [String]? = nil)async throws  -> Oid4vpHolder  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_mobile_sdk_rs_fn_constructor_oid4vpholder_new_with_providers(FfiConverterTypeVdcCollection_lower(vdcCollection),FfiConverterSequenceString.lower(trustedDids),FfiConverterCallbackInterfaceOid4vpPresentationSigner_lower(signer),FfiConverterString.lower(keyId),FfiConverterOptionDictionaryStringString.lower(contextMap),FfiConverterOptionTypeKeyStore.lower(keystore),FfiConverterSequenceTypeDynamicCredentialProvider.lower(providers)
+                uniffi_mobile_sdk_rs_fn_constructor_oid4vpholder_new_with_providers(FfiConverterTypeVdcCollection_lower(vdcCollection),FfiConverterSequenceString.lower(trustedDids),FfiConverterCallbackInterfaceOid4vpPresentationSigner_lower(signer),FfiConverterString.lower(keyId),FfiConverterOptionDictionaryStringString.lower(contextMap),FfiConverterOptionTypeKeyStore.lower(keystore),FfiConverterSequenceTypeDynamicCredentialProvider.lower(providers),FfiConverterOptionSequenceString.lower(trustedVerifierRoots)
                 )
             },
             pollFunc: ffi_mobile_sdk_rs_rust_future_poll_u64,
@@ -12145,6 +12255,20 @@ public protocol Oid4vpSessionProtocol: AnyObject, Sendable {
     
     func submitPermissionResponse(response: Oid4vpPermissionResponse) async throws  -> Url?
     
+    /**
+     * How the verifier named by [`Self::client_id`] was authenticated. Only
+     * [`VerifierAuthentication::X509TrustedChain`] means an X.509
+     * `client_id` was checked against the trusted verifier roots. An
+     * accepted v1 [`VerifierAuthentication::X509Unverified`] `x509_san_dns`
+     * verifier names the host its response goes to ([`Self::domain`]).
+     *
+     * Draft 18 / Draft 13 sessions never validate an X.509 verifier (the
+     * draft 18 holder refuses those prefixes, and a pre-parsed or draft 13
+     * request skips client authentication), so they report
+     * [`VerifierAuthentication::X509Unverified`] for an X.509 `client_id`.
+     */
+    func verifierAuthentication()  -> VerifierAuthentication
+    
     func version()  -> Oid4vpVersion
     
 }
@@ -12364,6 +12488,26 @@ open func submitPermissionResponse(response: Oid4vpPermissionResponse)async thro
             liftFunc: FfiConverterOptionTypeUrl.lift,
             errorHandler: FfiConverterTypeOid4vpFacadeError_lift
         )
+}
+    
+    /**
+     * How the verifier named by [`Self::client_id`] was authenticated. Only
+     * [`VerifierAuthentication::X509TrustedChain`] means an X.509
+     * `client_id` was checked against the trusted verifier roots. An
+     * accepted v1 [`VerifierAuthentication::X509Unverified`] `x509_san_dns`
+     * verifier names the host its response goes to ([`Self::domain`]).
+     *
+     * Draft 18 / Draft 13 sessions never validate an X.509 verifier (the
+     * draft 18 holder refuses those prefixes, and a pre-parsed or draft 13
+     * request skips client authentication), so they report
+     * [`VerifierAuthentication::X509Unverified`] for an X.509 `client_id`.
+     */
+open func verifierAuthentication() -> VerifierAuthentication  {
+    return try!  FfiConverterTypeVerifierAuthentication_lift(try! rustCall() {
+    uniffi_mobile_sdk_rs_fn_method_oid4vpsession_verifier_authentication(
+            self.uniffiCloneHandle(),$0
+    )
+})
 }
     
 open func version() -> Oid4vpVersion  {
@@ -13254,6 +13398,16 @@ public protocol PermissionRequestProtocol: AnyObject, Sendable {
      */
     func requestedFields(credential: PresentableCredential)  -> [RequestedField]
     
+    /**
+     * How the verifier named by [`Self::client_id`] was authenticated.
+     *
+     * Only [`VerifierAuthentication::X509TrustedChain`] means an X.509
+     * `client_id` was checked against the holder's trusted verifier roots.
+     * Show [`VerifierAuthentication::X509Unverified`] as an unauthenticated
+     * verifier.
+     */
+    func verifierAuthentication()  -> VerifierAuthentication
+    
 }
 open class PermissionRequest: PermissionRequestProtocol, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -13517,6 +13671,22 @@ open func requestedFields(credential: PresentableCredential) -> [RequestedField]
     uniffi_mobile_sdk_rs_fn_method_permissionrequest_requested_fields(
             self.uniffiCloneHandle(),
         FfiConverterTypePresentableCredential_lower(credential),$0
+    )
+})
+}
+    
+    /**
+     * How the verifier named by [`Self::client_id`] was authenticated.
+     *
+     * Only [`VerifierAuthentication::X509TrustedChain`] means an X.509
+     * `client_id` was checked against the holder's trusted verifier roots.
+     * Show [`VerifierAuthentication::X509Unverified`] as an unauthenticated
+     * verifier.
+     */
+open func verifierAuthentication() -> VerifierAuthentication  {
+    return try!  FfiConverterTypeVerifierAuthentication_lift(try! rustCall() {
+    uniffi_mobile_sdk_rs_fn_method_permissionrequest_verifier_authentication(
+            self.uniffiCloneHandle(),$0
     )
 })
 }
@@ -28153,6 +28323,8 @@ public enum Oid4vpError: Swift.Error, Equatable, Hashable, Foundation.LocalizedE
     case RequestSignerNotFound
     case MetadataInitialization(String
     )
+    case InvalidTrustedVerifierRoots(String
+    )
     case PermissionRequest(PermissionRequestError
     )
     case Presentation(PresentationError
@@ -28261,30 +28433,33 @@ public struct FfiConverterTypeOID4VPError: FfiConverterRustBuffer {
         case 23: return .MetadataInitialization(
             try FfiConverterString.read(from: &buf)
             )
-        case 24: return .PermissionRequest(
+        case 24: return .InvalidTrustedVerifierRoots(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 25: return .PermissionRequest(
             try FfiConverterTypePermissionRequestError.read(from: &buf)
             )
-        case 25: return .Presentation(
+        case 26: return .Presentation(
             try FfiConverterTypePresentationError.read(from: &buf)
             )
-        case 26: return .CredentialEncoding(
+        case 27: return .CredentialEncoding(
             try FfiConverterTypeCredentialEncodingError.read(from: &buf)
             )
-        case 27: return .JsonPathParse(
+        case 28: return .JsonPathParse(
             try FfiConverterString.read(from: &buf)
             )
-        case 28: return .JsonPathResolve(
+        case 29: return .JsonPathResolve(
             try FfiConverterString.read(from: &buf)
             )
-        case 29: return .JsonPathToPointer(
+        case 30: return .JsonPathToPointer(
             try FfiConverterString.read(from: &buf)
             )
-        case 30: return .EmptyCredentialSubject(
+        case 31: return .EmptyCredentialSubject(
             try FfiConverterString.read(from: &buf)
             )
-        case 31: return .SelectiveDisclosureInvalidFields
-        case 32: return .SelectiveDisclosureEmptySelection
-        case 33: return .Debug(
+        case 32: return .SelectiveDisclosureInvalidFields
+        case 33: return .SelectiveDisclosureEmptySelection
+        case 34: return .Debug(
             try FfiConverterString.read(from: &buf)
             )
 
@@ -28410,51 +28585,56 @@ public struct FfiConverterTypeOID4VPError: FfiConverterRustBuffer {
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .PermissionRequest(v1):
+        case let .InvalidTrustedVerifierRoots(v1):
             writeInt(&buf, Int32(24))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .PermissionRequest(v1):
+            writeInt(&buf, Int32(25))
             FfiConverterTypePermissionRequestError.write(v1, into: &buf)
             
         
         case let .Presentation(v1):
-            writeInt(&buf, Int32(25))
+            writeInt(&buf, Int32(26))
             FfiConverterTypePresentationError.write(v1, into: &buf)
             
         
         case let .CredentialEncoding(v1):
-            writeInt(&buf, Int32(26))
+            writeInt(&buf, Int32(27))
             FfiConverterTypeCredentialEncodingError.write(v1, into: &buf)
             
         
         case let .JsonPathParse(v1):
-            writeInt(&buf, Int32(27))
-            FfiConverterString.write(v1, into: &buf)
-            
-        
-        case let .JsonPathResolve(v1):
             writeInt(&buf, Int32(28))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .JsonPathToPointer(v1):
+        case let .JsonPathResolve(v1):
             writeInt(&buf, Int32(29))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .EmptyCredentialSubject(v1):
+        case let .JsonPathToPointer(v1):
             writeInt(&buf, Int32(30))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case .SelectiveDisclosureInvalidFields:
+        case let .EmptyCredentialSubject(v1):
             writeInt(&buf, Int32(31))
+            FfiConverterString.write(v1, into: &buf)
+            
         
-        
-        case .SelectiveDisclosureEmptySelection:
+        case .SelectiveDisclosureInvalidFields:
             writeInt(&buf, Int32(32))
         
         
-        case let .Debug(v1):
+        case .SelectiveDisclosureEmptySelection:
             writeInt(&buf, Int32(33))
+        
+        
+        case let .Debug(v1):
+            writeInt(&buf, Int32(34))
             FfiConverterString.write(v1, into: &buf)
             
         }
@@ -28940,6 +29120,8 @@ public enum Oid4vp180137FacadeError: Swift.Error, Equatable, Hashable, Foundatio
     )
     case ResponseProcessing(String
     )
+    case Initialization(String
+    )
 
     
 
@@ -28979,6 +29161,9 @@ public struct FfiConverterTypeOid4vp180137FacadeError: FfiConverterRustBuffer {
         case 4: return .ResponseProcessing(
             try FfiConverterString.read(from: &buf)
             )
+        case 5: return .Initialization(
+            try FfiConverterString.read(from: &buf)
+            )
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -29007,6 +29192,11 @@ public struct FfiConverterTypeOid4vp180137FacadeError: FfiConverterRustBuffer {
         
         case let .ResponseProcessing(v1):
             writeInt(&buf, Int32(4))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .Initialization(v1):
+            writeInt(&buf, Int32(5))
             FfiConverterString.write(v1, into: &buf)
             
         }
@@ -32329,6 +32519,103 @@ public func FfiConverterTypeVerificationResult_lift(_ buf: RustBuffer) throws ->
 #endif
 public func FfiConverterTypeVerificationResult_lower(_ value: VerificationResult) -> RustBuffer {
     return FfiConverterTypeVerificationResult.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * How the verifier behind a request was authenticated.
+ *
+ * Read it before showing the verifier's `client_id` to the user: only
+ * [`VerifierAuthentication::X509TrustedChain`] means an X.509 identity was
+ * checked against the configured trust roots.
+ */
+
+public enum VerifierAuthentication: Equatable, Hashable {
+    
+    /**
+     * `x509_san_dns` / `x509_hash` (and draft 18 `x509_san_dns` /
+     * `x509_san_uri`): the `x5c` chain was validated to a configured trust
+     * root.
+     */
+    case x509TrustedChain
+    /**
+     * An X.509 prefix whose chain does not lead to a configured trust root
+     * (or none are configured), accepted only because the response goes to
+     * the host the certificate names (OID4VP 1.0 §5.9.3); or a request that
+     * skipped client authentication. No trusted root vouches for this
+     * verifier, so treat it as unauthenticated: name it by the host its
+     * response goes to, not by its `client_id`.
+     */
+    case x509Unverified
+    /**
+     * Any other Client Identifier Prefix: not judged by this flag.
+     */
+    case notX509
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension VerifierAuthentication: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeVerifierAuthentication: FfiConverterRustBuffer {
+    typealias SwiftType = VerifierAuthentication
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VerifierAuthentication {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .x509TrustedChain
+        
+        case 2: return .x509Unverified
+        
+        case 3: return .notX509
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: VerifierAuthentication, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .x509TrustedChain:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .x509Unverified:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .notX509:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVerifierAuthentication_lift(_ buf: RustBuffer) throws -> VerifierAuthentication {
+    return try FfiConverterTypeVerifierAuthentication.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVerifierAuthentication_lower(_ value: VerifierAuthentication) -> RustBuffer {
+    return FfiConverterTypeVerifierAuthentication.lower(value)
 }
 
 
@@ -37501,12 +37788,21 @@ public func getOid4vpVersion(request: String) -> Oid4vpVersion  {
  * Handle a DC API request.
  *
  * Supports OpenID4VP v1.0 using DCQL for mDL only.
+ *
+ * `trusted_verifier_roots` are the PEM CA certificates that `x509_san_dns`
+ * and `x509_hash` requests must chain to (OID4VP 1.0 §5.9.3). With `None` or
+ * an empty list, no certificate is trusted. A certificate that does not chain
+ * to a root is accepted only when every `expected_origins` entry, and so the
+ * calling `origin`, is on the host it names (`x509_san_dns`), and is reported
+ * as [`VerifierAuthentication::X509Unverified`]; otherwise, and always for
+ * `x509_hash`, the request is refused. A certificate that does not parse
+ * fails the call with [`DcApiError::InternalError`].
  */
-public func handleDcApiRequest(dcqlCredentialId: String, mdoc: Mdoc, origin: String, requestJson: String)async throws  -> InProgressRequestDcApi  {
+public func handleDcApiRequest(dcqlCredentialId: String, mdoc: Mdoc, origin: String, requestJson: String, trustedVerifierRoots: [String]? = nil)async throws  -> InProgressRequestDcApi  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_mobile_sdk_rs_fn_func_handle_dc_api_request(FfiConverterString.lower(dcqlCredentialId),FfiConverterTypeMdoc_lower(mdoc),FfiConverterString.lower(origin),FfiConverterString.lower(requestJson)
+                uniffi_mobile_sdk_rs_fn_func_handle_dc_api_request(FfiConverterString.lower(dcqlCredentialId),FfiConverterTypeMdoc_lower(mdoc),FfiConverterString.lower(origin),FfiConverterString.lower(requestJson),FfiConverterOptionSequenceString.lower(trustedVerifierRoots)
                 )
             },
             pollFunc: ffi_mobile_sdk_rs_rust_future_poll_u64,
@@ -37767,7 +38063,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_func_get_oid4vp_version() != 38672) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_func_handle_dc_api_request() != 62830) {
+    if (uniffi_mobile_sdk_rs_checksum_func_handle_dc_api_request() != 5229) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_func_build_annex_c_response() != 28837) {
@@ -38418,6 +38714,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_inprogressrequestdcapi_respond() != 58849) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_mobile_sdk_rs_checksum_method_inprogressrequestdcapi_verifier_authentication() != 23951) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_mobile_sdk_rs_checksum_method_iosiso18013mobiledocumentrequest_to_matches() != 23038) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -38586,6 +38885,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_submit_permission_response() != 29028) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_verifier_authentication() != 34754) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_version() != 55766) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -38607,6 +38909,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_inprogressrequest180137_respond() != 46651) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_mobile_sdk_rs_checksum_method_inprogressrequest180137_verifier_authentication() != 47803) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vp180137_process_request() != 23889) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -38623,6 +38928,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vp180137session_respond() != 32178) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_method_oid4vp180137session_verifier_authentication() != 65082) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_requestmatch180137_credential_id() != 21024) {
@@ -38671,6 +38979,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_permissionrequest_requested_fields() != 9865) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_method_permissionrequest_verifier_authentication() != 27337) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_permissionresponse_selected_credentials() != 45864) {
@@ -38925,34 +39236,34 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_constructor_draft18delegatedverifier_new_client() != 39564) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new() != 38280) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new() != 60157) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new_with_credentials() != 16149) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new_with_credentials() != 57648) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new_with_credentials_and_providers() != 64268) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new_with_credentials_and_providers() != 20897) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new_with_providers() != 65486) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new_with_providers() != 55022) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new() != 12486) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new() != 46367) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new_with_credentials() != 36240) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new_with_credentials() != 53783) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new_with_credentials_and_providers() != 36989) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new_with_credentials_and_providers() != 46329) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new_with_providers() != 26334) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new_with_providers() != 41853) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vp180137_new() != 37233) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vp180137_new() != 49610) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vp180137facade_new() != 12926) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vp180137facade_new() != 59783) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_constructor_delegatedverifier_new_client() != 46518) {

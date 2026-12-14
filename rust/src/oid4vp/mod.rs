@@ -8,8 +8,13 @@ pub mod holder;
 pub mod iso_18013_7;
 pub mod permission_request;
 pub mod presentation;
+#[cfg(test)]
+pub(crate) mod test_x509;
 pub(crate) mod type_values;
 pub mod verifier;
+pub mod verifier_trust;
+#[cfg(test)]
+mod x509_verifier_trust_tests;
 
 use serde_json::Value;
 use url::Url;
@@ -20,6 +25,7 @@ pub use holder::*;
 pub use permission_request::*;
 pub use presentation::*;
 pub use verifier::*;
+pub use verifier_trust::VerifierAuthentication;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum Oid4vpVersion {

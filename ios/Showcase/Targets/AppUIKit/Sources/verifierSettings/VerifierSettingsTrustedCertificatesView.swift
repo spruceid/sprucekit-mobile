@@ -20,6 +20,7 @@ struct VerifierSettingsTrustedCertificatesView: View {
 }
 
 struct VerifierSettingsTrustedCertificatesHeader: View {
+    var title = "Trusted Certificates"
     var onBack: () -> Void
 
     var body: some View {
@@ -27,7 +28,7 @@ struct VerifierSettingsTrustedCertificatesHeader: View {
             Image("Chevron")
                 .rotationEffect(.degrees(90))
                 .padding(.leading, 30)
-            Text("Trusted Certificates")
+            Text(title)
                 .font(.customFont(font: .inter, style: .bold, size: .h2))
                 .foregroundStyle(Color("ColorStone950"))
                 .padding(.leading, 10)
@@ -41,8 +42,10 @@ struct VerifierSettingsTrustedCertificatesHeader: View {
 }
 
 struct VerifierSettingsTrustedCertificatesBody: View {
-    @State var trustedCertificates = TrustedCertificatesDataStore.shared
-        .getAllCertificates()
+    var store = TrustedCertificatesDataStore.shared
+    var explanation: String?
+    var emptyMessage = "No Trusted Certificates Found"
+    @State var trustedCertificates: [TrustedCertificate] = []
 
     @State private var selectedFiles: [(String, String)] = []
     @State private var showFilePicker = false
@@ -50,8 +53,7 @@ struct VerifierSettingsTrustedCertificatesBody: View {
     @State private var alertContent = ""
 
     func loadCertificates() {
-        trustedCertificates = TrustedCertificatesDataStore.shared
-            .getAllCertificates()
+        trustedCertificates = store.getAllCertificates()
     }
 
     var body: some View {
@@ -67,9 +69,19 @@ struct VerifierSettingsTrustedCertificatesBody: View {
                         showFilePicker = true
                     }
             }
+            if let explanation {
+                Text(explanation)
+                    .font(
+                        .customFont(font: .inter, style: .regular, size: .p)
+                    )
+                    .foregroundColor(Color("ColorStone600"))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 10)
+            }
             if trustedCertificates.isEmpty {
                 VStack {
-                    Text("No Trusted Certificates Found")
+                    Text(emptyMessage)
+                        .multilineTextAlignment(.center)
                         .font(
                             .customFont(
                                 font: .inter, style: .regular, size: .h2)
@@ -99,8 +111,7 @@ struct VerifierSettingsTrustedCertificatesBody: View {
                                     .foregroundColor(Color("ColorStone950"))
                                     .font(.system(size: 20))
                                     .onTapGesture {
-                                        _ = TrustedCertificatesDataStore.shared
-                                            .delete(id: item.id)
+                                        _ = store.delete(id: item.id)
                                         loadCertificates()
                                     }
                             }
@@ -115,6 +126,7 @@ struct VerifierSettingsTrustedCertificatesBody: View {
         }
         .padding(.top, 20)
         .padding(.horizontal, 30)
+        .onAppear { loadCertificates() }
         .fileImporter(
             isPresented: $showFilePicker,
             allowedContentTypes: [UTType.x509Certificate],
@@ -136,7 +148,7 @@ struct VerifierSettingsTrustedCertificatesBody: View {
             urls
                 .compactMap { readFileContent(from: $0) }
                 .forEach { file in
-                    _ = TrustedCertificatesDataStore.shared.insert(
+                    _ = store.insert(
                         name: file.0,
                         content: file.1
                     )

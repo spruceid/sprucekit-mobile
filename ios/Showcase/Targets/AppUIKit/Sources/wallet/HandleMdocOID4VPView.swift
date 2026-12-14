@@ -59,7 +59,9 @@ struct HandleMdocOID4VPView: View {
             if !credentials.isEmpty {
                 let handlerRef = try Oid4vp180137(
                     credentials: credentials,
-                    keystore: keyManager
+                    keystore: keyManager,
+                    trustedVerifierRoots: TrustedCertificatesDataStore
+                        .trustedVerifiers.trustedVerifierRoots()
                 )
                 handler = handlerRef
                 request = try await handlerRef.processRequest(url: url)
@@ -81,8 +83,9 @@ struct HandleMdocOID4VPView: View {
             }
         } catch {
             err = MdocOID4VPError(
-                title: "No matching credential(s)",
-                details: error.localizedDescription)
+                title: isUntrustedVerifierError(error)
+                    ? "Untrusted verifier" : "No matching credential(s)",
+                details: oid4vpErrorDetails(error))
             state = .err
         }
     }
@@ -123,6 +126,8 @@ struct HandleMdocOID4VPView: View {
         case .selectiveDisclosure:
             MdocFieldSelector(
                 match: selectedMatch!,
+                unverifiedVerifier: isUnverifiedVerifier(
+                    request!.verifierAuthentication()),
                 onContinue: { approvedResponse in
                     Task {
                         do {
@@ -174,6 +179,7 @@ struct HandleMdocOID4VPView: View {
 
 struct MdocFieldSelector: View {
     let match: RequestMatch180137
+    let unverifiedVerifier: Bool
     let onContinue: (ApprovedResponse180137) -> Void
     let onCancel: () -> Void
 
@@ -185,10 +191,12 @@ struct MdocFieldSelector: View {
 
     init(
         match: RequestMatch180137,
+        unverifiedVerifier: Bool = false,
         onContinue: @escaping (ApprovedResponse180137) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.match = match
+        self.unverifiedVerifier = unverifiedVerifier
         self.onContinue = onContinue
         self.onCancel = onCancel
         self.requiredFields = match.requestedFields()
@@ -245,6 +253,10 @@ struct MdocFieldSelector: View {
                     .foregroundColor(Color("ColorStone950"))
             }
             .multilineTextAlignment(.center)
+
+            if unverifiedVerifier {
+                UnverifiedVerifierNote()
+            }
 
             // NOTE: placeholder styling (system `.orange`, default fonts).
             if let warning = invalidWarningText {

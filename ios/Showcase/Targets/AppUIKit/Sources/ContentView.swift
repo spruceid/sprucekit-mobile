@@ -147,6 +147,11 @@ public struct ContentView: View {
                     ) { _ in
                         VerifierSettingsTrustedCertificatesView(path: $path)
                     }
+                    .navigationDestination(
+                        for: WalletSettingsTrustedVerifiers.self
+                    ) { _ in
+                        WalletSettingsTrustedVerifiersView(path: $path)
+                    }
                     .navigationDestination(for: AddToWallet.self) {
                         addToWalletParams in
                         AddToWalletView(
