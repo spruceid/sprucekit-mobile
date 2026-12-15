@@ -279,20 +279,92 @@ final class PresentationManagerTests: XCTestCase {
         XCTAssertNil(released)
     }
 
-    /// The central client takes over from a pre-session central on the peripheral server: the engagement timeout,
-    /// which only guards the peripheral server, stops.
-    func testDualModeTakeoverStopsTheEngagementTimeout() throws {
+    /// The central client takes over from a pre-session central on the peripheral server, and no request comes: the
+    /// engagement timeout still ends the session, says why, and releases the transports.
+    func testDualModeTakeoverKeepsTheEngagementTimeout() throws {
+        let mdoc = try generateTestMdl(keyManager: InMemoryKeyStore(), keyAlias: "test")
+        let delegate = RecordingDelegate()
+        let wrapper = MdocProximityPresentationManager.DelegateWrapper(
+            delegate: delegate,
+            mdoc: mdoc,
+            engagement: .QRCode,
+            preSessionGuard: PreSessionGuard(engagementTimeout: 0.3)
+        )
+        weak var releasedCentral: FakeTransport?
+        weak var releasedPeripheral: FakeTransport?
+        do {
+            let central = FakeTransport()
+            let peripheral = FakeTransport()
+            central.callback = wrapper.callback(for: .centralClient)
+            peripheral.callback = wrapper.callback(for: .peripheralServer)
+            releasedCentral = central
+            releasedPeripheral = peripheral
+            wrapper.set(bleCentral: central)
+            wrapper.set(blePeripheral: peripheral)
+        }
+        wrapper.ready()
+        let connecting = delegate.expect { if case .connecting = $0 { true } else { false } }
+        wrapper.centralDidUpdate(state: .scanning(CentralClientDetails(serviceUuid: UUID().uuidString)))
+        wrapper.peripheralDidUpdate(state: .ready(PeripheralServerDetails(
+            serviceUuid: UUID().uuidString,
+            bleDeviceAddress: nil
+        )))
+        wait(for: [connecting], timeout: 5)
+        try peripheralConnect(wrapper, delegate)
+
+        let failed = delegate.expect(.error)
+        wrapper.centralDidUpdate(state: .connected)
+        wait(for: [failed], timeout: 5)
+
+        XCTAssertTrue(delegate.failures.first?.contains("No session was established") == true)
+        XCTAssertNil(releasedCentral)
+        XCTAssertNil(releasedPeripheral)
+    }
+
+    /// The central client takes over and its reader disconnects before a request: that ends the session, and the
+    /// engagement timeout does not report a second end.
+    func testDualModeDisconnectAfterTheTakeoverStopsTheEngagementTimeout() throws {
         let session = try dualConnectingSession(preSession: PreSessionGuard(engagementTimeout: 0.3))
         try peripheralConnect(session.wrapper, session.delegate)
         session.wrapper.centralDidUpdate(state: .connected)
+        let disconnected = session.delegate.expect(.readerDisconnected)
+        session.wrapper.centralDidUpdate(state: .disconnected)
+        wait(for: [disconnected], timeout: 5)
 
         let failed = session.delegate.expect(.error)
         failed.isInverted = true
         wait(for: [failed], timeout: 1)
+        XCTAssertTrue(session.delegate.failures.isEmpty)
+    }
 
+    /// The stray is dropped, the reader connects through the central client, and no request comes: the engagement
+    /// timeout started by the stray still ends the session.
+    func testDualModeCentralClientAfterADropKeepsTheEngagementTimeout() throws {
+        let session = try dualConnectingSession(preSession: PreSessionGuard(engagementTimeout: 0.5))
+        try peripheralConnect(session.wrapper, session.delegate)
+        let dropped = session.delegate.expectDrop()
+        session.peripheral.deliver(Data([0xDE, 0xAD]))
+        wait(for: [dropped], timeout: 5)
+
+        let failed = session.delegate.expect(.error)
+        session.wrapper.centralDidUpdate(state: .connected)
+        wait(for: [failed], timeout: 5)
+
+        XCTAssertTrue(session.delegate.failures.first?.contains("No session was established") == true)
+    }
+
+    /// The central client takes over and its reader's request is accepted: the engagement timeout stops.
+    func testDualModeRequestOnTheCentralClientStopsTheEngagementTimeout() throws {
+        let session = try dualConnectingSession(preSession: PreSessionGuard(engagementTimeout: 0.3))
+        try peripheralConnect(session.wrapper, session.delegate)
+        session.wrapper.centralDidUpdate(state: .connected)
         let received = session.delegate.expect { if case .receivedRequest = $0 { true } else { false } }
         session.central.deliver(try readerRequest(session.delegate))
         wait(for: [received], timeout: 5)
+
+        let failed = session.delegate.expect(.error)
+        failed.isInverted = true
+        wait(for: [failed], timeout: 1)
         XCTAssertTrue(session.delegate.failures.isEmpty)
     }
 
@@ -369,6 +441,31 @@ final class PresentationManagerTests: XCTestCase {
         wait(for: [dismissed], timeout: 5)
         XCTAssertEqual(session.peripheral.signalEndCount, 1)
         XCTAssertEqual(session.central.signalEndCount, 0)
+    }
+
+    // MARK: - Session setup
+
+    /// A reader trust anchor that does not parse ends the session, and the delegate is told why.
+    func testUnreadableReaderTrustAnchorSaysWhy() throws {
+        let mdoc = try generateTestMdl(keyManager: InMemoryKeyStore(), keyAlias: "test")
+        let delegate = RecordingDelegate()
+        let wrapper = MdocProximityPresentationManager.DelegateWrapper(
+            delegate: delegate,
+            mdoc: mdoc,
+            engagement: .QRCode,
+            readerTrustAnchors: ["not a certificate"]
+        )
+        let transport = FakeTransport()
+        transport.callback = wrapper.callback(for: .centralClient)
+        wrapper.set(bleCentral: transport)
+        wrapper.ready()
+
+        let failed = delegate.expect(.error)
+        wrapper.centralDidUpdate(state: .scanning(CentralClientDetails(serviceUuid: UUID().uuidString)))
+        wait(for: [failed], timeout: 5)
+
+        XCTAssertEqual(delegate.failures.count, 1)
+        XCTAssertTrue(delegate.failures.first?.contains("reader trust anchor") == true, "\(delegate.failures)")
     }
 
     // MARK: - Helpers

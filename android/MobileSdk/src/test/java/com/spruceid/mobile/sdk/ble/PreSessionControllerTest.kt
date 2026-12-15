@@ -255,29 +255,4 @@ class PreSessionControllerTest {
             ended += error
         }
     }
-
-    /** Runs scheduled tasks when the test moves time forward. */
-    private class FakeScheduler : PreSessionGuard.Scheduler {
-        private class Task(val at: Long, val run: () -> Unit) {
-            var cancelled = false
-        }
-
-        private var now = 0L
-        private val tasks = mutableListOf<Task>()
-        var scheduled = 0
-
-        override fun schedule(delayMs: Long, task: () -> Unit): PreSessionGuard.Cancellable {
-            val scheduledTask = Task(now + delayMs, task)
-            tasks += scheduledTask
-            scheduled += 1
-            return PreSessionGuard.Cancellable { scheduledTask.cancelled = true }
-        }
-
-        fun advanceBy(ms: Long) {
-            now += ms
-            val due = tasks.filter { it.at <= now }
-            tasks.removeAll(due)
-            due.filterNot { it.cancelled }.forEach { it.run() }
-        }
-    }
 }

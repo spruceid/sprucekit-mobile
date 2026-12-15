@@ -81,11 +81,13 @@ class GattServer(
 
     private var characteristicState: BluetoothGattCharacteristic? = null
     private var characteristicClient2Server: BluetoothGattCharacteristic? = null
-    private var characteristicServer2Client: BluetoothGattCharacteristic? = null
+    internal var characteristicServer2Client: BluetoothGattCharacteristic? = null
     private var characteristicIdent: BluetoothGattCharacteristic? = null
     private var characteristicL2CAP: BluetoothGattCharacteristic? = null
 
-    private var mtu = 0
+    // Negotiated ATT MTU per device address, guarded by queueLock. Several devices can be
+    // connected at once; the current central's MTU applies (see [currentMtu]).
+    private val mtus = mutableMapOf<String, Int>()
     private var usingL2CAP = config.useL2CAP != BleConfiguration.L2CAPMode.NEVER
 
     @Volatile
@@ -130,6 +132,7 @@ class GattServer(
 
                 if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     synchronized(heldLinks) { heldLinks.remove(device.address) }
+                    synchronized(queueLock) { mtus.remove(device.address) }
                 }
 
                 if (newState == BluetoothProfile.STATE_DISCONNECTED
@@ -348,7 +351,7 @@ class GattServer(
                     // The final chunk's message was already assembled and delivered above; a
                     // within-MTU intermediate chunk simply proceeds. Only a malformed chunk is an
                     // error. See [classifyClient2ServerChunk] for the framing rules (unit-tested).
-                    when (val chunk = classifyClient2ServerChunk(value[0].toInt(), value.size, mtu)) {
+                    when (val chunk = classifyClient2ServerChunk(value[0].toInt(), value.size, currentMtu())) {
                         Client2ServerChunk.Final, Client2ServerChunk.Intermediate -> {}
                         is Client2ServerChunk.Invalid -> {
                             callback.onError(Error(chunk.message))
@@ -422,7 +425,7 @@ class GattServer(
             }
 
             override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
-                this@GattServer.setMtu(mtu)
+                this@GattServer.setMtu(device, mtu)
                 logger.i("Negotiated MTU changed to $mtu for ${device.address}.")
             }
 
@@ -546,6 +549,7 @@ class GattServer(
 
         // GATT-based chunked transfer
         synchronized(queueLock) {
+            var mtu = currentMtu()
             if (mtu == 0) {
                 logger.w("MTU not negotiated, defaulting to ${config.defaultMtu}. Performance will suffer.")
                 mtu = config.defaultMtu
@@ -857,7 +861,7 @@ class GattServer(
      * next L2CAP connection. Called once the central they belong to is gone.
      */
     private fun clearCentralState() {
-        reset()
+        clearBuffers()
         synchronized(queueLock) {
             writeIsOutstanding = false
         }
@@ -901,8 +905,13 @@ class GattServer(
     }
 
     fun reset() {
+        synchronized(queueLock) { mtus.clear() }
+        clearBuffers()
+    }
+
+    /** Clear the receive and send buffers. The negotiated MTUs stay. */
+    private fun clearBuffers() {
         synchronized(queueLock) {
-            mtu = 0
             writingQueueTotalChunks = 0
             writingQueue.clear()
         }
@@ -914,11 +923,17 @@ class GattServer(
         transferStartTime = 0
     }
 
-    private fun setMtu(mtu: Int) {
+    private fun setMtu(device: BluetoothDevice, mtu: Int) {
         synchronized(queueLock) {
-            this.mtu = min(mtu, config.preferredMtu)
-            logger.d("MTU set to ${this.mtu} (requested: $mtu, max: ${config.preferredMtu})")
+            val effective = min(mtu, config.preferredMtu)
+            mtus[device.address] = effective
+            logger.d("MTU set to $effective (requested: $mtu, max: ${config.preferredMtu})")
         }
+    }
+
+    /** The current central's negotiated MTU, or 0 if it has not negotiated one. */
+    private fun currentMtu(): Int = synchronized(queueLock) {
+        currentConnection?.let { mtus[it.address] } ?: 0
     }
 
     /**

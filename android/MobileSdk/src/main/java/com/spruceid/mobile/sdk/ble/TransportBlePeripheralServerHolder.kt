@@ -24,17 +24,39 @@ interface PeripheralCentralListener {
     fun onCentralLost(reason: String): Boolean
 }
 
+/** Builds the GATT server and the advertiser of a [TransportBlePeripheralServerHolder]. */
+internal interface PeripheralServerParts {
+    fun gattServer(callback: GattServerCallback, serviceUUID: UUID): GattServer
+    fun advertiser(callback: BlePeripheralCallback, serviceUUID: UUID): BlePeripheral
+
+    object Android : PeripheralServerParts {
+        override fun gattServer(callback: GattServerCallback, serviceUUID: UUID) =
+            GattServer(callback, serviceUUID, false)
+
+        override fun advertiser(callback: BlePeripheralCallback, serviceUUID: UUID) =
+            BlePeripheral(callback, serviceUUID)
+    }
+}
+
 /**
  * The responsibility of this class is to advertise data and be available for connection. AKA Holder.
  * 18013-5 section 8.3.3.1.1.4 Table 12.
  */
-class TransportBlePeripheralServerHolder(
+class TransportBlePeripheralServerHolder internal constructor(
     private var application: String,
     private var serviceUUID: UUID,
     private var updateRequestData: ((data: ByteArray) -> Boolean)?,
-    private var callback: BLESessionStateDelegate? = null,
-    private val centralListener: PeripheralCentralListener? = null,
+    private var callback: BLESessionStateDelegate?,
+    private val centralListener: PeripheralCentralListener?,
+    private val parts: PeripheralServerParts,
 ) {
+    constructor(
+        application: String,
+        serviceUUID: UUID,
+        updateRequestData: ((data: ByteArray) -> Boolean)?,
+        callback: BLESessionStateDelegate? = null,
+        centralListener: PeripheralCentralListener? = null,
+    ) : this(application, serviceUUID, updateRequestData, callback, centralListener, PeripheralServerParts.Android)
 
     private val stateMachine = BleConnectionStateMachine.getInstance(BleConnectionStateMachineInstanceType.SERVER)
     // Lazy initialization to avoid accessing state machine before it's started
@@ -48,6 +70,10 @@ class TransportBlePeripheralServerHolder(
 
     private lateinit var blePeripheral: BlePeripheral
     private lateinit var gattServer: GattServer
+
+    // Set once the server stops serving; checked under [lifecycleLock] before advertising again.
+    private val lifecycleLock = Any()
+    private var stopped = false
 
     /**
      * Sets up peripheral with GATT server mode.
@@ -121,7 +147,7 @@ class TransportBlePeripheralServerHolder(
                 }
                 // Transition to disconnected state
                 stateMachine.transitionTo(BleConnectionStateMachine.State.DISCONNECTED)
-                gattServer.stop()
+                stopServing()
                 emitter.disconnected()
             }
 
@@ -141,7 +167,7 @@ class TransportBlePeripheralServerHolder(
                 }
                 // Transition to disconnected state on termination
                 stateMachine.transitionTo(BleConnectionStateMachine.State.DISCONNECTED)
-                gattServer.stop()
+                stopServing()
                 emitter.disconnected()
             }
 
@@ -172,11 +198,9 @@ class TransportBlePeripheralServerHolder(
             logger.e(error.toString())
         }
 
-        gattServer = GattServer(
-            gattServerCallback, serviceUUID, false
-        )
+        gattServer = parts.gattServer(gattServerCallback, serviceUUID)
 
-        blePeripheral = BlePeripheral(blePeripheralCallback, serviceUUID)
+        blePeripheral = parts.advertiser(blePeripheralCallback, serviceUUID)
         try {
             blePeripheral.advertise()
             gattServer.start(null)
@@ -207,16 +231,20 @@ class TransportBlePeripheralServerHolder(
     }
 
     private fun prepareForNextCentral() {
-        // CONNECTED or DISCONNECTED -> CONNECTING, so that the next central can become CONNECTED.
-        if (!stateMachine.isInState(BleConnectionStateMachine.State.CONNECTING)) {
-            if (stateMachine.isInState(BleConnectionStateMachine.State.CONNECTED)) {
-                stateMachine.transitionTo(BleConnectionStateMachine.State.DISCONNECTED)
+        synchronized(lifecycleLock) {
+            // The session may have ended while the central was dropped.
+            if (stopped) return
+            // CONNECTED or DISCONNECTED -> CONNECTING, so that the next central can become CONNECTED.
+            if (!stateMachine.isInState(BleConnectionStateMachine.State.CONNECTING)) {
+                if (stateMachine.isInState(BleConnectionStateMachine.State.CONNECTED)) {
+                    stateMachine.transitionTo(BleConnectionStateMachine.State.DISCONNECTED)
+                }
+                stateMachine.transitionTo(BleConnectionStateMachine.State.CONNECTING)
             }
-            stateMachine.transitionTo(BleConnectionStateMachine.State.CONNECTING)
+            // Some controllers stop connectable advertising once a central connects.
+            blePeripheral.stopAdvertise()
+            blePeripheral.advertise()
         }
-        // Some controllers stop connectable advertising once a central connects.
-        blePeripheral.stopAdvertise()
-        blePeripheral.advertise()
     }
 
     /**
@@ -226,18 +254,30 @@ class TransportBlePeripheralServerHolder(
         gattServer.sendMessage(payload)
     }
 
+    /**
+     * Signal the end to the current central, stop advertising and close the GATT server, whatever
+     * the state, also if [start] did not complete. The caller ([Transport.terminate]) updates the
+     * state machine.
+     */
     fun stop() {
-        gattServer.sendTransportSpecificTermination()
-        blePeripheral.stopAdvertise()
-        gattServer.stop()
+        try {
+            if (this::gattServer.isInitialized) gattServer.sendTransportSpecificTermination()
+        } finally {
+            stopServing()
+        }
         logger.i("Resources cleaned up successfully")
+    }
 
-        // Update state machine if possible (best-effort, non-blocking)
-        if (stateMachine.transitionTo(BleConnectionStateMachine.State.DISCONNECTING)) {
-            stateMachine.transitionTo(BleConnectionStateMachine.State.DISCONNECTED)
-            logger.i("State transitioned to DISCONNECTED")
-        } else {
-            logger.i("State transition skipped (current: ${stateMachine.getState()}), but resources cleaned up")
+    /**
+     * Stop advertising and close the GATT server, each even if the other fails. No central can
+     * connect afterwards.
+     */
+    private fun stopServing() {
+        synchronized(lifecycleLock) { stopped = true }
+        try {
+            if (this::blePeripheral.isInitialized) blePeripheral.stopAdvertise()
+        } finally {
+            if (this::gattServer.isInitialized) gattServer.stop()
         }
     }
 

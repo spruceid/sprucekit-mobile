@@ -184,6 +184,64 @@ class GattServerDropCentralTest {
         verify(exactly = 0) { server.cancelConnection(any()) }
     }
 
+    /**
+     * A reader that negotiated its MTU while another central was current keeps that MTU once the
+     * other central is dropped: its chunks are checked against it and the response uses it.
+     */
+    @Test
+    fun readerKeepsTheMtuItNegotiatedBeforeTheDrop() {
+        val gattServer = gattServer()
+        val sent = server2Client(gattServer)
+        connected(gattServer, stray)
+        start(gattServer, stray)
+        mtu(gattServer, stray, 185)
+        connected(gattServer, reader)
+        mtu(gattServer, reader, 247)
+
+        gattServer.dropCurrentCentral()
+        start(gattServer, reader)
+        chunk(gattServer, reader, byteArrayOf(0x01) + ByteArray(243))
+        message(gattServer, reader, byteArrayOf(0x07))
+
+        send(gattServer, ByteArray(1000))
+
+        assertEquals(247 - 3, sent.first().size)
+        assertEquals(emptyList<String>(), callback.errors)
+        assertEquals(1, callback.messages.size)
+    }
+
+    /** Another device's MTU exchange does not change the chunk size for the current central. */
+    @Test
+    fun anotherDevicesMtuDoesNotChangeTheCurrentCentrals() {
+        val gattServer = gattServer()
+        val sent = server2Client(gattServer)
+        connected(gattServer, reader)
+        start(gattServer, reader)
+        mtu(gattServer, reader, 185)
+        connected(gattServer, stray)
+        mtu(gattServer, stray, 515)
+
+        send(gattServer, ByteArray(1000))
+
+        assertEquals(185 - 3, sent.first().size)
+    }
+
+    /** A device that disconnects is forgotten: if it comes back, it negotiates its MTU again. */
+    @Test
+    fun mtuIsForgottenWhenItsDeviceDisconnects() {
+        val gattServer = gattServer()
+        val sent = server2Client(gattServer)
+        connected(gattServer, reader)
+        mtu(gattServer, reader, 185)
+        disconnected(gattServer, reader)
+
+        connected(gattServer, reader)
+        start(gattServer, reader)
+        send(gattServer, ByteArray(1000))
+
+        assertEquals(BleConfiguration().defaultMtu - 3, sent.first().size)
+    }
+
     private fun gattServer(): GattServer {
         val gattServer = GattServer(callback, UUID.randomUUID())
         gattServer.gattServer = server
@@ -194,6 +252,26 @@ class GattServerDropCentralTest {
         val device = mockk<BluetoothDevice>(relaxed = true)
         every { device.address } returns address
         return device
+    }
+
+    private fun mtu(gattServer: GattServer, device: BluetoothDevice, mtu: Int) {
+        gattServer.bluetoothGattServerCallback.onMtuChanged(device, mtu)
+    }
+
+    /** Records the chunks the server notifies on Server2Client. */
+    private fun server2Client(gattServer: GattServer): List<ByteArray> {
+        val chunks = mutableListOf<ByteArray>()
+        val characteristic = mockk<BluetoothGattCharacteristic>(relaxed = true)
+        every { characteristic.setValue(capture(chunks)) } returns true
+        every { server.notifyCharacteristicChanged(any(), any(), any()) } returns true
+        gattServer.characteristicServer2Client = characteristic
+        return chunks
+    }
+
+    private fun send(gattServer: GattServer, payload: ByteArray) {
+        BleConnectionStateMachine.getInstance(BleConnectionStateMachineInstanceType.SERVER)
+            .forceTransitionTo(BleConnectionStateMachine.State.CONNECTED)
+        gattServer.sendMessage(payload)
     }
 
     private fun connected(gattServer: GattServer, device: BluetoothDevice) {
@@ -238,6 +316,7 @@ class GattServerDropCentralTest {
         var peerDisconnected = 0
         var terminations = 0
         val messages = mutableListOf<ByteArray>()
+        val errors = mutableListOf<String>()
         var onDisconnected: () -> Unit = {}
 
         override fun onPeerConnected() {
@@ -255,6 +334,10 @@ class GattServerDropCentralTest {
 
         override fun onMessageReceived(data: ByteArray) {
             messages += data
+        }
+
+        override fun onError(error: Throwable) {
+            errors += error.message.orEmpty()
         }
     }
 }

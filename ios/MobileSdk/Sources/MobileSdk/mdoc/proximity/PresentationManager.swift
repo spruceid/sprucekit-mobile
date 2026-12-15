@@ -124,8 +124,9 @@ public class MdocProximityPresentationManager {
         /// `count` centrals were dropped so far in this session; `reason` is for logs and support.
         func centralDropped(count: Int, reason: String)
 
-        /// Why the session is about to move to `.error`, when the SDK knows: for example the engagement timeout, or
-        /// too many failed attempts to establish the session. For logs and support.
+        /// Why the session is about to move to `.error`, when the SDK knows: for example the engagement timeout, too
+        /// many failed attempts to establish the session, or a reader trust anchor that does not parse. For logs and
+        /// support.
         func sessionFailed(reason: String)
     }
 
@@ -227,10 +228,13 @@ public class MdocProximityPresentationManager {
                     state = .sentResponse
                 case .requestDismissed:
                     state = .requestDismissed
+                    stopWaitingForSession()
                 case .readerDisconnected:
                     state = .readerDisconnected
+                    stopWaitingForSession()
                 case .error:
                     state = .error
+                    stopWaitingForSession()
                 }
                 if silenced { return }
                 inner.connectionState(changedTo: state)
@@ -340,14 +344,13 @@ public class MdocProximityPresentationManager {
             case let .connected(connected):
                 // A central on the peripheral server has not established the session. The central client checked the
                 // reader's Ident and the peripheral server cannot, so the reader takes over: releasing the peripheral
-                // server sends its central State 0x02 and stops advertising. The session goes on in central client
-                // mode, where the stray has no say, so the engagement timeout no longer applies.
+                // server sends its central State 0x02 and stops advertising. The engagement timeout keeps running: only
+                // an accepted request or the end of the session stops it, whichever transport the reader uses.
                 guard connected.link == .peripheralServer,
                       let fallback = connected.fallback,
                       let bleCentral = fallback.bleCentral
                 else { return }
                 print("the central client connected while the peripheral server's central had no session: using it")
-                cancelEngagementTimer()
                 state = .connected(Connected(transport: bleCentral, link: .centralClient, session: connected.session))
             default:
                 break
@@ -470,8 +473,7 @@ public class MdocProximityPresentationManager {
 
         /// End the session with `.error`, telling the delegate why.
         private func fail(_ reason: String) {
-            preSession.end()
-            cancelEngagementTimer()
+            stopWaitingForSession()
             if !silenced { inner.sessionFailed(reason: reason) }
             state = .error
         }
@@ -486,6 +488,12 @@ public class MdocProximityPresentationManager {
             }
             engagementTimer = timer
             backgroundQueue.asyncAfter(deadline: .now() + preSession.engagementTimeout, execute: timer)
+        }
+
+        /// The session is over: the engagement timeout must not end it a second time.
+        private func stopWaitingForSession() {
+            preSession.end()
+            cancelEngagementTimer()
         }
 
         private func cancelEngagementTimer() {
@@ -516,7 +524,8 @@ public class MdocProximityPresentationManager {
                 )
             } catch {
                 print("unexpected error preparing the session: \(error.localizedDescription)")
-                state = .error
+                // For example a reader trust anchor that does not parse.
+                fail("The session could not be prepared: \(error.localizedDescription)")
                 return
             }
 
@@ -631,8 +640,7 @@ public class MdocProximityPresentationManager {
             // Set before the dispatch, so that callbacks which do not run on the background queue are also silenced.
             if !notify { silenced = true }
             backgroundQueue.async {
-                self.preSession.end()
-                self.cancelEngagementTimer()
+                self.stopWaitingForSession()
                 switch self.state {
                 case .initializing, .connecting:
                     self.state = .requestDismissed
