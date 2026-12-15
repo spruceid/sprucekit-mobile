@@ -454,34 +454,12 @@ async fn exchange(
     }
 }
 
-/// Logs every request `server` received, so the run output shows what went
-/// out.
-async fn dump(name: &str, server: &MockServer) -> Vec<Request> {
-    let requests = server
+/// Every request `server` received, in order.
+async fn requests_to(server: &MockServer) -> Vec<Request> {
+    server
         .received_requests()
         .await
-        .expect("request recording is on");
-    for r in &requests {
-        let body = String::from_utf8_lossy(&r.body);
-        let auth = r
-            .headers
-            .get("authorization")
-            .map(|v| format!(" authorization={}", v.to_str().unwrap_or_default()))
-            .unwrap_or_default();
-        println!(
-            "[{name}] {} {}{}{}{}",
-            r.method,
-            r.url.path(),
-            r.url.query().map(|q| format!("?{q}")).unwrap_or_default(),
-            if body.is_empty() {
-                String::new()
-            } else {
-                format!(" body={body}")
-            },
-            auth
-        );
-    }
-    requests
+        .expect("request recording is on")
 }
 
 fn posts_to(requests: &[Request], p: &str) -> usize {
@@ -523,7 +501,6 @@ async fn run_flow_with(
 ) -> Result<Vec<u8>, Oid4vciError> {
     let (h, rc, waiting) = start(client, issuer).await?;
     let callback = rewrite(browser(&rc, &waiting.redirect_url()).await);
-    println!("[browser] callback: {callback}");
     let token = finish_authorization(&waiting, h.clone(), &callback).await?;
     exchange(h, token).await
 }
@@ -545,8 +522,7 @@ async fn colocated_issuer_completes() {
     mount_issuer(&server, &as_, false).await;
 
     let result = run_flow(&server.uri(), |c| c).await;
-    let reqs = dump("server", &server).await;
-    println!("[wallet] result: {result:?}");
+    let reqs = requests_to(&server).await;
     assert_eq!(result.expect("issuance"), CREDENTIAL.as_bytes());
     assert_eq!(posts_to(&reqs, "/token"), 1);
 }
@@ -559,14 +535,6 @@ async fn issuer_with_separate_authorization_server_completes() {
     mount_issuer(&issuer, &as_, true).await;
 
     let result = run_flow(&issuer.uri(), |c| c).await;
-    dump("issuer", &issuer).await;
-    let reqs = dump("as", &auth).await;
-    println!("[wallet] result: {result:?}");
-    println!(
-        "[wallet] resource sent: authorize={:?} token={:?}",
-        query_param(&reqs, "/authorize", "resource"),
-        form_param(&reqs, "/token", "resource")
-    );
     assert_eq!(result.expect("issuance"), CREDENTIAL.as_bytes());
 }
 
@@ -583,10 +551,7 @@ async fn authorization_server_with_token_endpoint_on_another_host_completes() {
     mount_issuer(&issuer, &as_, true).await;
 
     let result = run_flow(&issuer.uri(), |c| c).await;
-    dump("issuer", &issuer).await;
-    dump("as", &auth).await;
-    let api_reqs = dump("as-api", &api).await;
-    println!("[wallet] result: {result:?}");
+    let api_reqs = requests_to(&api).await;
     assert_eq!(result.expect("issuance"), CREDENTIAL.as_bytes());
     assert_eq!(posts_to(&api_reqs, "/token"), 1);
 }
@@ -605,9 +570,7 @@ async fn response_from_another_authorization_server_is_refused() {
     mount_issuer_using_other_as(&issuer, &other.uri(), false).await;
 
     let result = run_flow(&issuer.uri(), |c| c).await;
-    dump("other", &other).await;
-    let reqs = dump("issuer", &issuer).await;
-    println!("[wallet] result: {result:?}");
+    let reqs = requests_to(&issuer).await;
     assert!(
         matches!(&result, Err(Oid4vciError::Client(ClientError::IssuerMismatch { found, .. }))
             if *found == other.uri()),
@@ -631,9 +594,7 @@ async fn response_without_iss_from_another_authorization_server_is_refused() {
     mount_issuer_redirecting_to_other_as(&issuer, &other.uri()).await;
 
     let result = run_flow(&issuer.uri(), |c| c).await;
-    dump("other", &other).await;
-    let reqs = dump("issuer", &issuer).await;
-    println!("[wallet] result: {result:?}");
+    let reqs = requests_to(&issuer).await;
     assert!(
         matches!(&result, Err(Oid4vciError::MissingIssuer { .. })),
         "{result:?}"
@@ -657,14 +618,8 @@ async fn authorization_server_refuses_an_issuer_it_does_not_serve() {
     mount_issuer_using_other_as(&issuer, &other.uri(), true).await;
 
     let result = run_flow(&issuer.uri(), |c| c).await;
-    let other_reqs = dump("other", &other).await;
-    let reqs = dump("issuer", &issuer).await;
-    println!("[wallet] result: {result:?}");
-    println!(
-        "[wallet] resource sent: authorize={:?} token={:?}",
-        query_param(&other_reqs, "/authorize", "resource"),
-        form_param(&other_reqs, "/token", "resource")
-    );
+    let other_reqs = requests_to(&other).await;
+    let reqs = requests_to(&issuer).await;
     assert!(
         matches!(&result, Err(Oid4vciError::Client(ClientError::AuthorizationDenied { error, .. }))
             if error == "invalid_target"),
@@ -692,8 +647,7 @@ async fn separate_authorization_server_receives_resource() {
     mount_issuer(&issuer, &as_, true).await;
 
     let result = run_flow(&issuer.uri(), |c| c).await;
-    let reqs = dump("as", &auth).await;
-    println!("[wallet] result: {result:?}");
+    let reqs = requests_to(&auth).await;
     assert!(result.is_ok());
     assert_eq!(
         query_param(&reqs, "/authorize", "resource").as_deref(),
@@ -715,8 +669,7 @@ async fn run_with_callback(
     let as_ = mount_authorization_server(&server, vec![server.uri()], true, advertise_iss).await;
     mount_issuer(&server, &as_, false).await;
     let result = run_flow(&server.uri(), rewrite).await;
-    let reqs = dump("server", &server).await;
-    println!("[wallet] result: {result:?}");
+    let reqs = requests_to(&server).await;
     (result, posts_to(&reqs, "/token"))
 }
 
@@ -803,8 +756,7 @@ async fn callback_without_iss_is_refused_when_not_advertised() {
     let as_ = mount_authorization_server(&server, vec![server.uri()], false, false).await;
     mount_issuer(&server, &as_, false).await;
     let result = run_flow(&server.uri(), |c| c).await;
-    let reqs = dump("server", &server).await;
-    println!("[wallet] result: {result:?}");
+    let reqs = requests_to(&server).await;
     assert!(
         matches!(&result, Err(Oid4vciError::MissingIssuer { .. })),
         "{result:?}"
@@ -833,9 +785,8 @@ async fn refused_callback_consumes_the_flow() {
     });
     let first = finish_authorization(&waiting, h.clone(), &altered).await;
     let second = finish_authorization(&waiting, h, &callback).await;
-    let reqs = dump("server", &server).await;
+    let reqs = requests_to(&server).await;
     let (first, second) = (first.err(), second.err());
-    println!("[wallet] first: {first:?}, second: {second:?}");
     assert!(matches!(
         first,
         Some(Oid4vciError::Client(ClientError::StateMismatch))
@@ -881,7 +832,6 @@ async fn listed_issuer_completes_without_iss() {
 
     let client = client_allowing_missing_iss(&[server.uri()]);
     let result = run_flow_with(&client, &server.uri(), |c| c).await;
-    println!("[wallet] result: {result:?}");
     assert_eq!(result.expect("issuance"), CREDENTIAL.as_bytes());
 }
 
@@ -913,7 +863,7 @@ async fn unlisted_issuer_without_iss_is_refused_while_another_is_listed() {
 
     let client = client_allowing_missing_iss(&[listed.uri()]);
     let result = run_flow_with(&client, &unlisted.uri(), |c| c).await;
-    let reqs = dump("unlisted", &unlisted).await;
+    let reqs = requests_to(&unlisted).await;
     assert!(
         matches!(&result, Err(Oid4vciError::MissingIssuer { .. })),
         "{result:?}"
@@ -935,8 +885,8 @@ async fn listed_issuer_response_to_another_issuer_flow_is_refused() {
 
     let client = client_allowing_missing_iss(&[listed.uri()]);
     let result = run_flow_with(&client, &issuer.uri(), |c| c).await;
-    let reqs = dump("issuer", &issuer).await;
-    let listed_reqs = dump("listed", &listed).await;
+    let reqs = requests_to(&issuer).await;
+    let listed_reqs = requests_to(&listed).await;
     assert!(
         matches!(&result, Err(Oid4vciError::MissingIssuer { .. })),
         "{result:?}"
@@ -977,7 +927,7 @@ async fn listed_issuer_with_wrong_state_or_iss_is_refused() {
         })
     })
     .await;
-    let reqs = dump("server", &server).await;
+    let reqs = requests_to(&server).await;
     assert!(
         matches!(
             &wrong_iss,
@@ -1001,7 +951,7 @@ async fn listed_issuer_that_advertises_iss_must_send_it() {
 
     let client = client_allowing_missing_iss(&[server.uri()]);
     let result = run_flow_with(&client, &server.uri(), |c| c).await;
-    let reqs = dump("server", &server).await;
+    let reqs = requests_to(&server).await;
     assert!(
         matches!(&result, Err(Oid4vciError::MissingIssuer { .. })),
         "{result:?}"
@@ -1022,7 +972,7 @@ async fn listed_issuer_with_token_endpoint_on_another_host_completes_without_iss
 
     let client = client_allowing_missing_iss(&[server.uri()]);
     let result = run_flow_with(&client, &server.uri(), |c| c).await;
-    let api_reqs = dump("as-api", &api).await;
+    let api_reqs = requests_to(&api).await;
     assert_eq!(result.expect("issuance"), CREDENTIAL.as_bytes());
     assert_eq!(posts_to(&api_reqs, "/token"), 1);
 }

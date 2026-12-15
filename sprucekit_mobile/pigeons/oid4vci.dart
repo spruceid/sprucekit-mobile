@@ -310,6 +310,8 @@ abstract class Oid4vci {
   ///
   /// Returns `Oid4vciSuccess` on success or `Oid4vciError` for any failure
   /// (state or issuer mismatch, error response, token endpoint, network).
+  /// `Oid4vciError` carries only a `message`, so callers cannot tell these
+  /// causes apart at this layer.
   ///
   /// The session is consumed and removed from the registry in all cases.
   @async
