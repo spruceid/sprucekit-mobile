@@ -10200,6 +10200,9 @@ open class Oid4vciClient: Oid4vciClientProtocol, @unchecked Sendable {
     public func uniffiCloneHandle() -> UInt64 {
         return try! rustCall { uniffi_mobile_sdk_rs_fn_clone_oid4vciclient(self.handle, $0) }
     }
+    /**
+     * Client that requires `iss` (RFC 9207) in every authorization response.
+     */
 public convenience init(clientId: String) {
     let handle =
         try! rustCall() {
@@ -10219,6 +10222,42 @@ public convenience init(clientId: String) {
         try! rustCall { uniffi_mobile_sdk_rs_fn_free_oid4vciclient(handle, $0) }
     }
 
+    
+    /**
+     * Client that accepts an authorization response without `iss` (RFC 9207)
+     * from the listed credential issuers. Every other issuer is handled as
+     * with [`Oid4vciClient::new`].
+     *
+     * `credential_issuers` are credential issuer identifiers, compared as
+     * exact strings with [`ResolvedCredentialOffer::credential_issuer`].
+     *
+     * List an issuer only when you trust it and know that its authorization
+     * server does not send `iss`. For that issuer, the SDK can no longer
+     * confirm from the response which authorization server issued the code,
+     * and no other check in the SDK replaces it (RFC 9700 §4.4). This covers
+     * every authorization server the issuer uses.
+     *
+     * Give such an issuer a redirect URL that no other issuer uses, and check
+     * that the response arrived on it before passing it to
+     * `proceed_with_callback_url`: the SDK does not compare the two. That
+     * separates its responses from other issuers', not those of its own
+     * authorization servers from each other.
+     *
+     * These checks still apply:
+     *
+     * - `state` must match, and an `iss` that is present must name the
+     * authorization server;
+     * - `iss` stays required when the authorization server metadata sets
+     * `authorization_response_iss_parameter_supported`.
+     */
+public static func newAllowingMissingIss(clientId: String, credentialIssuers: [String]) -> Oid4vciClient  {
+    return try!  FfiConverterTypeOid4vciClient_lift(try! rustCall() {
+    uniffi_mobile_sdk_rs_fn_constructor_oid4vciclient_new_allowing_missing_iss(
+        FfiConverterString.lower(clientId),
+        FfiConverterSequenceString.lower(credentialIssuers),$0
+    )
+})
+}
     
 
     
@@ -10525,6 +10564,22 @@ public convenience init(clientId: String, supportedVersions: [Oid4vciVersion]) {
         try! rustCall { uniffi_mobile_sdk_rs_fn_free_oid4vcifacadeclient(handle, $0) }
     }
 
+    
+    /**
+     * Like `new`, accepting an authorization response without `iss` (RFC
+     * 9207) from the listed credential issuers. See
+     * [`Oid4vciClient::new_allowing_missing_iss`] for when to list an issuer
+     * and the checks that still apply.
+     */
+public static func newAllowingMissingIss(clientId: String, supportedVersions: [Oid4vciVersion], credentialIssuers: [String]) -> Oid4vciFacadeClient  {
+    return try!  FfiConverterTypeOid4vciFacadeClient_lift(try! rustCall() {
+    uniffi_mobile_sdk_rs_fn_constructor_oid4vcifacadeclient_new_allowing_missing_iss(
+        FfiConverterString.lower(clientId),
+        FfiConverterSequenceTypeOid4vciVersion.lower(supportedVersions),
+        FfiConverterSequenceString.lower(credentialIssuers),$0
+    )
+})
+}
     
 
     
@@ -11077,7 +11132,15 @@ public func FfiConverterTypeOid4vciFacadeTxCodeRequired_lower(_ value: Oid4vciFa
 
 public protocol Oid4vciFacadeWaitingForAuthorizationCodeProtocol: AnyObject, Sendable {
     
-    func proceed(httpClient: AsyncHttpClient, authorizationCode: String) async throws  -> Oid4vciFacadeCredentialToken
+    /**
+     * Proceed with the credential issuance from the authorization response.
+     *
+     * `callback_url` is the full URL the authorization server redirected the
+     * user agent to, query included. See
+     * [`WaitingForAuthorizationCode::proceed_with_callback_url`] for the
+     * checks made before the token request.
+     */
+    func proceedWithCallbackUrl(httpClient: AsyncHttpClient, callbackUrl: String) async throws  -> Oid4vciFacadeCredentialToken
     
     func redirectUrl()  -> String
     
@@ -11135,13 +11198,21 @@ open class Oid4vciFacadeWaitingForAuthorizationCode: Oid4vciFacadeWaitingForAuth
     
 
     
-open func proceed(httpClient: AsyncHttpClient, authorizationCode: String)async throws  -> Oid4vciFacadeCredentialToken  {
+    /**
+     * Proceed with the credential issuance from the authorization response.
+     *
+     * `callback_url` is the full URL the authorization server redirected the
+     * user agent to, query included. See
+     * [`WaitingForAuthorizationCode::proceed_with_callback_url`] for the
+     * checks made before the token request.
+     */
+open func proceedWithCallbackUrl(httpClient: AsyncHttpClient, callbackUrl: String)async throws  -> Oid4vciFacadeCredentialToken  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_mobile_sdk_rs_fn_method_oid4vcifacadewaitingforauthorizationcode_proceed(
+                uniffi_mobile_sdk_rs_fn_method_oid4vcifacadewaitingforauthorizationcode_proceed_with_callback_url(
                     self.uniffiCloneHandle(),
-                    FfiConverterTypeAsyncHttpClient_lower(httpClient),FfiConverterString.lower(authorizationCode)
+                    FfiConverterTypeAsyncHttpClient_lower(httpClient),FfiConverterString.lower(callbackUrl)
                 )
             },
             pollFunc: ffi_mobile_sdk_rs_rust_future_poll_u64,
@@ -16641,9 +16712,20 @@ public func FfiConverterTypeVerification_lower(_ value: Verification) -> UInt64 
 public protocol WaitingForAuthorizationCodeProtocol: AnyObject, Sendable {
     
     /**
-     * Proceed with the credential issuance by providing an authorization code.
+     * Proceed with the credential issuance from the authorization response.
+     *
+     * `callback_url` is the full URL the authorization server redirected the
+     * user agent to, query included: pass it unchanged, not just its `code`.
+     * Before the token request, the response is refused when its `state` is
+     * missing or does not match this flow's, when its `iss` (RFC 9207) is
+     * missing or does not name the authorization server, or when it is an
+     * error response. A missing `iss` fails with
+     * `Oid4vciError::MissingIssuer`, and is accepted only for the issuers
+     * given to `Oid4vciClient::new_allowing_missing_iss`.
+     *
+     * This state is consumed by the call, whatever the outcome.
      */
-    func proceed(httpClient: AsyncHttpClient, authorizationCode: String) async throws  -> CredentialToken
+    func proceedWithCallbackUrl(httpClient: AsyncHttpClient, callbackUrl: String) async throws  -> CredentialToken
     
     /**
      * URL where the user agent needs to be redirected.
@@ -16705,15 +16787,26 @@ open class WaitingForAuthorizationCode: WaitingForAuthorizationCodeProtocol, @un
 
     
     /**
-     * Proceed with the credential issuance by providing an authorization code.
+     * Proceed with the credential issuance from the authorization response.
+     *
+     * `callback_url` is the full URL the authorization server redirected the
+     * user agent to, query included: pass it unchanged, not just its `code`.
+     * Before the token request, the response is refused when its `state` is
+     * missing or does not match this flow's, when its `iss` (RFC 9207) is
+     * missing or does not name the authorization server, or when it is an
+     * error response. A missing `iss` fails with
+     * `Oid4vciError::MissingIssuer`, and is accepted only for the issuers
+     * given to `Oid4vciClient::new_allowing_missing_iss`.
+     *
+     * This state is consumed by the call, whatever the outcome.
      */
-open func proceed(httpClient: AsyncHttpClient, authorizationCode: String)async throws  -> CredentialToken  {
+open func proceedWithCallbackUrl(httpClient: AsyncHttpClient, callbackUrl: String)async throws  -> CredentialToken  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_mobile_sdk_rs_fn_method_waitingforauthorizationcode_proceed(
+                uniffi_mobile_sdk_rs_fn_method_waitingforauthorizationcode_proceed_with_callback_url(
                     self.uniffiCloneHandle(),
-                    FfiConverterTypeAsyncHttpClient_lower(httpClient),FfiConverterString.lower(authorizationCode)
+                    FfiConverterTypeAsyncHttpClient_lower(httpClient),FfiConverterString.lower(callbackUrl)
                 )
             },
             pollFunc: ffi_mobile_sdk_rs_rust_future_poll_u64,
@@ -28603,6 +28696,13 @@ public enum Oid4vciError: Swift.Error, Equatable, Hashable, Foundation.Localized
     
     case InvalidCredentialPayload(message: String)
     
+    /**
+     * The authorization response has no `iss` (RFC 9207). Only credential
+     * issuers given to `Oid4vciClient::new_allowing_missing_iss` may leave it
+     * out, unless their authorization server advertises it.
+     */
+    case MissingIssuer(message: String)
+    
 
     
 
@@ -28664,6 +28764,10 @@ public struct FfiConverterTypeOid4vciError: FfiConverterRustBuffer {
             message: try FfiConverterString.read(from: &buf)
         )
         
+        case 9: return .MissingIssuer(
+            message: try FfiConverterString.read(from: &buf)
+        )
+        
 
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -28691,6 +28795,8 @@ public struct FfiConverterTypeOid4vciError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(7))
         case .InvalidCredentialPayload(_ /* message is ignored*/):
             writeInt(&buf, Int32(8))
+        case .MissingIssuer(_ /* message is ignored*/):
+            writeInt(&buf, Int32(9))
 
         
         }
@@ -38348,7 +38454,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_authorizationcoderequired_proceed() != 55634) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_waitingforauthorizationcode_proceed() != 50437) {
+    if (uniffi_mobile_sdk_rs_checksum_method_waitingforauthorizationcode_proceed_with_callback_url() != 9341) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_waitingforauthorizationcode_redirect_url() != 47402) {
@@ -38408,7 +38514,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vcifacadetxcoderequired_proceed() != 25988) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_oid4vcifacadewaitingforauthorizationcode_proceed() != 58330) {
+    if (uniffi_mobile_sdk_rs_checksum_method_oid4vcifacadewaitingforauthorizationcode_proceed_with_callback_url() != 46694) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vcifacadewaitingforauthorizationcode_redirect_url() != 55140) {
@@ -38903,10 +39009,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_constructor_readerhandover_new_qr() != 43836) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vciclient_new() != 56300) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vciclient_new() != 7829) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vciclient_new_allowing_missing_iss() != 46555) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vcifacadeclient_new() != 25979) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vcifacadeclient_new_allowing_missing_iss() != 54069) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_constructor_iosiso18013mobiledocumentrequest_new() != 12468) {
