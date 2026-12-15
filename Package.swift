@@ -21,7 +21,7 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-algorithms", from: "1.2.0")
     ],
     targets: [
-        .binaryTarget(name: "RustFramework", url: "https://github.com/spruceid/sprucekit-mobile/releases/download/0.19.5/RustFramework.xcframework.zip", checksum: "af3cdc19f4387d7554468d932a6146166378aae6e38ace58bde80f7aa23dd8b5"),
+        .binaryTarget(name: "RustFramework", url: "https://github.com/spruceid/sprucekit-mobile/releases/download/0.19.6/RustFramework.xcframework.zip", checksum: "6986ab8609ab6e4468e2bc4a341315a817699c69c780635be25454c71d4fefd2"),
         .target(
             name: "SpruceIDMobileSdkRs",
             dependencies: [
