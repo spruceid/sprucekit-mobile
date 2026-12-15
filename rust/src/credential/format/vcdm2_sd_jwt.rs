@@ -61,6 +61,20 @@ impl VCDM2SdJwt {
             .map_err(|e| SdJwtError::Serialization(format!("{e:?}")))
     }
 
+    /// The SD-JWT's payload with every disclosure revealed, which claims path
+    /// pointers apply to (OID4VP 1.0 §7.1).
+    ///
+    /// [`Self::revealed_claims_as_json`] can differ in shape: the parsed
+    /// credential serializes a `credentialSubject` array of one as an object.
+    pub(crate) fn payload_claims(&self) -> Result<serde_json::Value, SdJwtError> {
+        let revealed = self
+            .inner
+            .decode_reveal::<AnyClaims>()
+            .map_err(|e| SdJwtError::SdJwtDecoding(format!("{e:?}")))?;
+        serde_json::to_value(revealed.claims())
+            .map_err(|e| SdJwtError::Serialization(format!("{e:?}")))
+    }
+
     /// The types of the credential from the VCDM, excluding the base `VerifiableCredential` type.
     pub fn types(&self) -> Vec<String> {
         self.credential.additional_types().to_vec()
@@ -196,14 +210,8 @@ impl CredentialPresentation for VCDM2SdJwt {
             ietf_sd_jwt_vc::issuer_jwt_alg(&self.inner)?,
         )?;
 
-        // Disclosure pointers follow the SD-JWT's own payload. Serializing
-        // `credential` can change its shape: a `credentialSubject` array of
-        // one becomes an object.
-        let revealed = self
-            .inner
-            .decode_reveal::<AnyClaims>()
-            .map_err(|e| OID4VPError::VpTokenParse(e.to_string()))?;
-        let claims = serde_json::to_value(revealed.claims())
+        let claims = self
+            .payload_claims()
             .map_err(|e| OID4VPError::VpTokenParse(e.to_string()))?;
 
         let mut sd_jwt = match selected_fields {

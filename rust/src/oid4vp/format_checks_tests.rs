@@ -473,10 +473,9 @@ async fn vcdm2_sd_jwt_selected_field_naming_no_claim_is_refused() {
     );
 }
 
-/// A `credentialSubject` array of one keeps its index in the disclosures'
-/// pointers, although the parsed credential serializes it as an object.
-#[tokio::test]
-async fn vcdm2_sd_jwt_claims_paths_follow_the_payload() {
+/// A VCDM2 SD-JWT whose `credentialSubject` is an array of one selectively
+/// disclosable element.
+async fn subject_array_sd_jwt() -> Arc<VCDM2SdJwt> {
     use ssi::claims::{
         jwt::JWTClaims,
         sd_jwt::{ConcealJwtClaims, SdAlg},
@@ -494,20 +493,58 @@ async fn vcdm2_sd_jwt_claims_paths_follow_the_payload() {
         .conceal_and_sign(SdAlg::Sha256, &[subject], &JWK::generate_p256())
         .await
         .unwrap();
-    let credential = VCDM2SdJwt::new_from_compact_sd_jwt(sd_jwt.to_string()).unwrap();
+    VCDM2SdJwt::new_from_compact_sd_jwt(sd_jwt.to_string()).unwrap()
+}
 
-    let VpTokenItem::String(vp) =
-        present_claims_path(credential, json!(["credentialSubject", 0, "name"]))
-            .await
-            .expect("the path names a claim of the payload")
-    else {
-        panic!("an SD-JWT is a string");
-    };
-    let (claims, _) = disclosed(&Json::String(vp));
+async fn present_subject_array(path: Json) -> Result<Json, OID4VPError> {
+    let query = json!({
+        "id": "q",
+        "format": "vcdm2_sd_jwt",
+        "meta": { "type_values": [["VerifiableCredential"]] },
+        "require_cryptographic_holder_binding": false,
+        "claims": [{ "path": path }]
+    });
+    present(
+        ParsedCredential::new_sd_jwt(subject_array_sd_jwt().await),
+        request(query, None),
+        None,
+    )
+    .await
+}
+
+/// Matching and presenting both resolve claims paths on the SD-JWT's payload,
+/// where a `credentialSubject` array of one needs its index. The parsed
+/// credential serializes it as an object.
+#[tokio::test]
+async fn vcdm2_sd_jwt_claims_paths_follow_the_payload() {
+    let vp = present_subject_array(json!(["credentialSubject", 0, "name"]))
+        .await
+        .expect("the path names a claim of the payload");
+    let (claims, _) = disclosed(&vp);
     assert_eq!(
         claims["credentialSubject"],
         json!([{ "name": "Arthur Dent" }])
     );
+}
+
+/// A string path component on an array is an error (OID4VP 1.0 §7.1), so the
+/// credential isn't offered.
+#[tokio::test]
+async fn vcdm2_sd_jwt_claims_path_without_the_array_index_does_not_match() {
+    let credential = ParsedCredential::new_sd_jwt(subject_array_sd_jwt().await);
+    let satisfies = |path: Json| {
+        let query = serde_json::from_value(json!({
+            "id": "q",
+            "format": "vcdm2_sd_jwt",
+            "claims": [{ "path": path }]
+        }))
+        .unwrap();
+        credential.satisfies_dcql_query(&query)
+    };
+
+    assert!(satisfies(json!(["credentialSubject", 0, "name"])));
+    assert!(satisfies(json!(["credentialSubject", null, "name"])));
+    assert!(!satisfies(json!(["credentialSubject", "name"])));
 }
 
 /// The wallet metadata states the algorithms the wallet presents with, for
