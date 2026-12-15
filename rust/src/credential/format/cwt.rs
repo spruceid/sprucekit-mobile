@@ -1,6 +1,8 @@
 use crate::credential::Credential;
 use crate::crypto::KeyAlias;
-use crate::verifier::crypto::{CoseP256Verifier, Crypto, DefaultVerifier};
+use crate::verifier::crypto::{
+    default_p384_verify, CoseP256Verifier, CoseP384Verifier, Crypto, DefaultVerifier,
+};
 use crate::verifier::helpers;
 use crate::{trusted_roots, CborKeyMapper};
 use crate::{CborValue, CredentialType};
@@ -23,7 +25,30 @@ use uuid::Uuid;
 
 use cose_rs::sign1::VerificationResult;
 use uniffi::deps::anyhow::anyhow;
+use x509_cert::der::referenced::OwnedToRef;
 use x509_cert::{certificate::CertificateInner, der::Encode};
+
+/// The elliptic curve of a certificate's signing key. The verifier selects the
+/// algorithm from this (P-256 to ES256, P-384 to ES384) instead of hardcoding one.
+enum EcCurve {
+    P256,
+    P384,
+}
+
+/// Read the elliptic curve of a certificate's public key. Return an error when the
+/// key is neither P-256 nor P-384.
+fn ec_curve(certificate: &CertificateInner) -> Result<EcCurve, CwtError> {
+    let spki = &certificate.tbs_certificate.subject_public_key_info;
+    if p256::PublicKey::try_from(spki.owned_to_ref()).is_ok() {
+        return Ok(EcCurve::P256);
+    }
+    if p384::PublicKey::try_from(spki.owned_to_ref()).is_ok() {
+        return Ok(EcCurve::P384);
+    }
+    Err(CwtError::Trust(
+        "signer certificate public key is not P-256 or P-384".to_string(),
+    ))
+}
 
 #[derive(uniffi::Object, Debug, Clone)]
 pub struct Cwt {
@@ -360,14 +385,16 @@ impl Cwt {
             .to_der()
             .map_err(|_| CwtError::UnableToEncodeSignerCertificateAsDer)?;
         let signer_signature = signer_certificate.signature.raw_bytes().to_vec();
-        crypto
-            .p256_verify(
-                root_certificate
-                    .to_der()
-                    .map_err(|_| CwtError::UnableToEncodeRootCertificateAsDer)?,
-                signer_tbs_der,
-                signer_signature,
-            )
+        let root_der = root_certificate
+            .to_der()
+            .map_err(|_| CwtError::UnableToEncodeRootCertificateAsDer)?;
+        // This check verifies the signer certificate's signature with the root
+        // certificate's public key. Select the algorithm from the root certificate's curve.
+        let link_result = match ec_curve(root_certificate)? {
+            EcCurve::P256 => crypto.p256_verify(root_der, signer_tbs_der, signer_signature),
+            EcCurve::P384 => default_p384_verify(root_der, signer_tbs_der, signer_signature),
+        };
+        link_result
             .into_result()
             .map_err(|e| CwtError::CwtSignatureVerification(e.to_string()))?;
 
@@ -388,15 +415,28 @@ impl Cwt {
             // TODO: Check crl
         }
 
-        // Validate that Signer issued CWT.
-        let verifier = CoseP256Verifier {
-            crypto,
-            certificate_der: signer_certificate
-                .to_der()
-                .map_err(|_| CwtError::UnableToEncodeSignerCertificateAsDer)?,
+        // Validate that Signer issued CWT. Select the algorithm from the signer
+        // certificate's curve, so a P-256 signer verifies ES256 and a P-384 signer verifies ES384.
+        let signer_der = signer_certificate
+            .to_der()
+            .map_err(|_| CwtError::UnableToEncodeSignerCertificateAsDer)?;
+        let cwt_result = match ec_curve(signer_certificate)? {
+            EcCurve::P256 => {
+                let verifier = CoseP256Verifier {
+                    crypto,
+                    certificate_der: signer_der,
+                };
+                self.cwt.verify(&verifier, None, None)
+            }
+            EcCurve::P384 => {
+                let verifier = CoseP384Verifier {
+                    certificate_der: signer_der,
+                };
+                self.cwt.verify(&verifier, None, None)
+            }
         };
 
-        match self.cwt.verify(&verifier, None, None) {
+        match cwt_result {
             VerificationResult::Success => Ok(()),
             VerificationResult::Failure(e) => {
                 Err(CwtError::CwtSignatureVerification(e.to_string()))
@@ -596,4 +636,23 @@ pub enum CwtError {
     StatusListDecode(String),
     #[error("Status index out of bounds")]
     StatusIndexOutOfBounds,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ec_curve, EcCurve};
+    use x509_cert::der::DecodePem;
+    use x509_cert::Certificate;
+
+    const P256_CERT_PEM: &str = include_str!("../../../tests/examples/pem_cert.txt");
+    const P384_CERT_PEM: &str = include_str!("../../../tests/examples/p384_pem_cert.txt");
+
+    #[test]
+    fn ec_curve_detects_p256_and_p384() {
+        let p256 = Certificate::from_pem(P256_CERT_PEM.as_bytes()).expect("parse p256 cert");
+        assert!(matches!(ec_curve(&p256), Ok(EcCurve::P256)));
+
+        let p384 = Certificate::from_pem(P384_CERT_PEM.as_bytes()).expect("parse p384 cert");
+        assert!(matches!(ec_curve(&p384), Ok(EcCurve::P384)));
+    }
 }

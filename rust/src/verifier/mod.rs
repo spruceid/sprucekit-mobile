@@ -349,4 +349,53 @@ mod tests {
         let cwt = Cwt::new_from_bytes(cwt_bytes).expect("failed to parse base10 cwt");
         cwt.claims_json().expect("failed to retrieve claims");
     }
+
+    #[test]
+    fn default_p384_verify_accepts_valid_and_rejects_wrong_input() {
+        use crate::verifier::crypto::default_p384_verify;
+        use p384::ecdsa::{signature::Signer, Signature, SigningKey};
+        use p384::pkcs8::DecodePrivateKey;
+
+        const P384_CERT_PEM: &str = include_str!("../../tests/examples/p384_pem_cert.txt");
+        const P384_KEY_PEM: &str = include_str!("../../tests/examples/p384_test_key.txt");
+
+        let cert = Certificate::from_pem(P384_CERT_PEM.as_bytes()).expect("parse p384 cert");
+        let cert_der = cert.to_der().expect("p384 cert to der");
+
+        let signing_key = SigningKey::from_pkcs8_pem(P384_KEY_PEM).expect("parse p384 key");
+        let payload = b"es384 verifier test payload".to_vec();
+        let signature: Signature = signing_key.sign(&payload);
+        let der_signature = signature.to_der().as_bytes().to_vec();
+
+        // A valid P-384 signature verifies.
+        assert!(
+            matches!(
+                default_p384_verify(cert_der.clone(), payload.clone(), der_signature.clone()),
+                VerificationResult::Success
+            ),
+            "expected a valid P-384 signature to verify"
+        );
+
+        // A tampered payload fails, and does not panic.
+        let mut tampered = payload.clone();
+        tampered[0] ^= 0xff;
+        assert!(
+            matches!(
+                default_p384_verify(cert_der, tampered, der_signature.clone()),
+                VerificationResult::Failure { .. }
+            ),
+            "expected a tampered payload to fail"
+        );
+
+        // A P-256 certificate (wrong curve) fails, and does not panic.
+        let p256_cert = Certificate::from_pem(CERT_PEM.as_bytes()).expect("parse p256 cert");
+        let p256_der = p256_cert.to_der().expect("p256 cert to der");
+        assert!(
+            matches!(
+                default_p384_verify(p256_der, payload, der_signature),
+                VerificationResult::Failure { .. }
+            ),
+            "expected a P-256 certificate to be rejected by the P-384 verifier"
+        );
+    }
 }
