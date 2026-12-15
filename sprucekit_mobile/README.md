@@ -112,14 +112,18 @@ await MdlPresentation().initializeQrPresentation(
 
 `initializeNfcPresentation` takes the same parameter. The SDK ships no reader
 CA certificates: per ISO 18013-5 9.3.3 they come from the issuing authority.
-A certificate that does not parse makes the presentation fail to start.
+A certificate that does not parse makes the presentation fail to start: the
+initialize call returns `MdlPresentationError` with the parse message.
 
-The `selectingNamespaces` update carries the result next to `itemsRequests`:
+The `selectingNamespaces` update carries the result next to `itemsRequests`.
+A request can ask for several document types, each signed on its own. The
+result covers only the requests for the document type of the presented
+credential, because those are the ones the wallet answers.
 
 | Field | Meaning |
 |---|---|
-| `readerAuthentication` | `valid`: the request is signed by a reader certificate that chains to one of your trust anchors. `invalid`: the request is signed, but the signature or the chain did not verify. `unchecked`: the reader did not sign the request, or you gave no trust anchors. |
-| `readerName` | The common name of the reader certificate. Null unless `readerAuthentication` is `valid`. |
+| `readerAuthentication` | `valid`: the request is signed by a reader certificate that chains to one of your trust anchors. `invalid`: the request is signed, but the signature or the chain did not verify. `unchecked`: the reader did not sign the request, it signed only the request as a whole (readerAuthAll, which the SDK cannot verify yet), it did not ask for the presented document type, or you gave no trust anchors. |
+| `readerName` | The common name of the reader certificate. Null unless `readerAuthentication` is `valid`, and null when two requests for the presented document type carry different names. |
 | `readerAuthenticationErrors` | Why the result is not `valid`, for logs and support. Do not show it as the reader's identity. |
 
 The result is informational. The SDK does not remove requested items when the

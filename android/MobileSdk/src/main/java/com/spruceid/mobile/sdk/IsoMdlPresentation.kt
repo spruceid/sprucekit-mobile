@@ -54,6 +54,8 @@ class IsoMdlPresentation(
     val mode: PresentationMode? = null,
     /// PEM-encoded reader CA certificates to authenticate the reader's request against
     /// (ISO/IEC 18013-5 9.1.4). If null or empty, reader authentication is reported as unchecked.
+    /// They are parsed in `initialize`, which throws `SessionException` for one that does not
+    /// parse. To refuse a bad list before that, call `validateReaderTrustAnchors` first.
     val readerTrustAnchors: List<String>? = null,
 ) {
     private var uuidCentral: UUID = UUID.randomUUID()

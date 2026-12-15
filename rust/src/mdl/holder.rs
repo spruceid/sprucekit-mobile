@@ -172,7 +172,8 @@ pub async fn initialize_mdl_presentation(
     })?;
     // Keyed by the credential's own doctype: `isomdl` matches an incoming `DocRequest` against
     // this map, so hardcoding mDL here would make any other doctype unanswerable.
-    let documents = NonEmptyMap::new(mdoc.doctype(), mdoc.document().clone());
+    let doc_type = mdoc.doctype();
+    let documents = NonEmptyMap::new(doc_type.clone(), mdoc.document().clone());
     let engagement_type = engagement.handover_info();
     let session = match engagement {
         DeviceEngagementData::QR => {
@@ -213,6 +214,7 @@ pub async fn initialize_mdl_presentation(
         engaged: Mutex::new(engaged_state),
         in_process: Mutex::new(None),
         reader_trust_anchors,
+        doc_type,
         ble_ident,
     })
 }
@@ -273,7 +275,8 @@ pub fn initialize_mdl_presentation_from_bytes(
     }));
 
     // See `initialize_mdl_presentation`: the map must be keyed by the credential's own doctype.
-    let documents = NonEmptyMap::new(mdoc.doctype(), mdoc.document().clone());
+    let doc_type = mdoc.doctype();
+    let documents = NonEmptyMap::new(doc_type.clone(), mdoc.document().clone());
     let handover = engagement.handover_info();
 
     let session = match engagement {
@@ -331,8 +334,22 @@ pub fn initialize_mdl_presentation_from_bytes(
         engaged: Mutex::new(engaged_state),
         in_process: Mutex::new(None),
         reader_trust_anchors,
+        doc_type,
         ble_ident,
     })
+}
+
+/// Check that every reader trust anchor parses, with the same code that
+/// [`initialize_mdl_presentation_from_bytes`] and [`initialize_mdl_presentation`] use.
+///
+/// Lets a caller that starts the session later (after Bluetooth is ready, or after an NFC tap)
+/// refuse a bad list before it reports that the presentation started. An empty list is valid.
+/// The error carries the parse message.
+#[uniffi::export]
+pub fn validate_reader_trust_anchors(
+    reader_trust_anchors: Vec<String>,
+) -> Result<(), SessionError> {
+    build_reader_registry(Some(reader_trust_anchors)).map(|_| ())
 }
 
 /// The holder-side counterpart of the reader's `build_registry`: the same PEM input, but the
@@ -384,6 +401,8 @@ pub struct MdlPresentationSession {
     engaged: Mutex<device::SessionManagerEngaged>,
     in_process: Mutex<Option<InProcessRecord>>,
     reader_trust_anchors: TrustAnchorRegistry,
+    /// The doc type of the presented mdoc: the holder answers only document requests for it.
+    doc_type: String,
     pub ble_ident: Vec<u8>,
 }
 
@@ -406,36 +425,79 @@ pub enum ReaderAuthenticationStatus {
     Valid,
     /// The reader signed the request, but the signature or its certificate chain did not verify.
     Invalid,
-    /// Reader authentication was not checked: the reader did not sign the request, or no reader
-    /// trust anchors were configured.
+    /// Reader authentication was not checked: the reader did not sign the request, signed only
+    /// the request as a whole (readerAuthAll, which the SDK cannot verify yet), did not ask for
+    /// the presented doc type, or no reader trust anchors were configured.
     Unchecked,
 }
 
 /// Reader authentication for the request being handled.
+///
+/// A request can hold several document requests, each with its own reader signature. The holder
+/// answers only the ones whose doc type is the doc type of the presented mdoc, so only those count
+/// here.
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
 pub struct ReaderAuthentication {
-    /// The outcome, aggregated over every document request: `Invalid` if any is invalid, `Valid`
-    /// only if all are valid, `Unchecked` otherwise.
+    /// The outcome over the document requests for the presented doc type: `Invalid` if any is
+    /// invalid, `Valid` only if all are valid, `Unchecked` otherwise, and also when the request
+    /// has none for that doc type.
     pub status: ReaderAuthenticationStatus,
     /// The common name of the reader certificate. Only set when `status` is `Valid`: the name is
     /// read before the certificate is verified, so otherwise it is only who the request claims
-    /// to be from.
+    /// to be from. Also `None` when the document requests for the presented doc type are signed
+    /// by certificates with different common names.
     pub common_name: Option<String>,
     /// Why the status is not `Valid`, for logs and support. Never an identity to show the user.
     pub errors: Option<String>,
 }
 
 impl ReaderAuthentication {
-    /// Aggregate the per-document-request outcomes of `process_session_establishment`.
+    /// Aggregate the outcomes of `process_session_establishment` for the document requests
+    /// whose doc type is `doc_type`, the doc type of the presented mdoc. `reader_auth_all` is
+    /// whether the reader signed the request as a whole.
     fn from_outcomes(
         doc_requests: &[DocRequestAuthenticationOutcome],
+        doc_type: &str,
+        reader_auth_all: bool,
         trust_anchors_configured: bool,
     ) -> Self {
-        let mut statuses = Vec::with_capacity(doc_requests.len());
+        let answered: Vec<_> = doc_requests
+            .iter()
+            .filter(|d| d.items_request.doc_type == doc_type)
+            .collect();
+        if answered.is_empty() {
+            warn!("Reader authentication: no document request for {doc_type}");
+            return Self {
+                status: ReaderAuthenticationStatus::Unchecked,
+                common_name: None,
+                errors: Some(format!(
+                    "the request has no document request for {doc_type}"
+                )),
+            };
+        }
+
+        let mut statuses = Vec::with_capacity(answered.len());
         let mut errors = Vec::new();
-        for doc_request in doc_requests {
-            let doc_type = &doc_request.items_request.doc_type;
+        let to_json = |errors: &isomdl::presentation::authentication::Errors| {
+            serde_json::to_string(errors).unwrap_or_else(|e| format!("unprintable errors: {e}"))
+        };
+        for doc_request in &answered {
             let status = if !doc_request.reader_auth_present {
+                if reader_auth_all {
+                    errors.push(format!(
+                        "{doc_type}: the reader signed the whole request (readerAuthAll), and \
+                         the SDK cannot verify that signature yet"
+                    ));
+                } else {
+                    // isomdl gives the reason as an error with trust anchors, as a warning
+                    // without.
+                    let reason = if doc_request.errors.is_empty() {
+                        &doc_request.warnings
+                    } else {
+                        &doc_request.errors
+                    };
+                    errors.push(format!("{doc_type}: {}", to_json(reason)));
+                }
                 ReaderAuthenticationStatus::Unchecked
             } else if !trust_anchors_configured {
                 errors.push(format!(
@@ -445,11 +507,7 @@ impl ReaderAuthentication {
             } else if doc_request.is_reader_authenticated() {
                 ReaderAuthenticationStatus::Valid
             } else {
-                errors.push(format!(
-                    "{doc_type}: {}",
-                    serde_json::to_string(&doc_request.errors)
-                        .unwrap_or_else(|e| format!("unprintable errors: {e}"))
-                ));
+                errors.push(format!("{doc_type}: {}", to_json(&doc_request.errors)));
                 ReaderAuthenticationStatus::Invalid
             };
             if status != ReaderAuthenticationStatus::Valid {
@@ -460,22 +518,30 @@ impl ReaderAuthentication {
 
         let status = if statuses.contains(&ReaderAuthenticationStatus::Invalid) {
             ReaderAuthenticationStatus::Invalid
-        } else if !statuses.is_empty()
-            && statuses
-                .iter()
-                .all(|s| *s == ReaderAuthenticationStatus::Valid)
+        } else if statuses
+            .iter()
+            .all(|s| *s == ReaderAuthenticationStatus::Valid)
         {
             ReaderAuthenticationStatus::Valid
         } else {
             ReaderAuthenticationStatus::Unchecked
         };
 
+        // With several document requests for the doc type, a name is only reported when they
+        // all carry the same one.
+        let common_name = match answered.split_first() {
+            Some((first, rest))
+                if status == ReaderAuthenticationStatus::Valid
+                    && rest.iter().all(|d| d.common_name == first.common_name) =>
+            {
+                first.common_name.clone()
+            }
+            _ => None,
+        };
+
         Self {
             status,
-            // The first doc request is the one this single-credential flow answers.
-            common_name: (status == ReaderAuthenticationStatus::Valid)
-                .then(|| doc_requests.first().and_then(|d| d.common_name.clone()))
-                .flatten(),
+            common_name,
             errors: (!errors.is_empty()).then(|| errors.join("; ")),
         }
     }
@@ -504,7 +570,7 @@ impl MdlPresentationSession {
             // blocking to avoid turning all functions async as revocation checks are currently unused due
             // to `()`
             // Reader certificates are checked under the ISO/IEC 18013-5 mDL reader profile
-            // (Annex B.1.7) against the reader CA trust anchors given at initialisation. Not
+            // (Annex B.1.7) against the reader CA trust anchors given at initialization. Not
             // caller-configurable yet, unlike the reader side's issuer profile.
             let profiles = profile::ProfileSelection::AnyDocTypeAsMdl;
             super::block_on(engaged.process_session_establishment(
@@ -539,6 +605,9 @@ impl MdlPresentationSession {
         // Reported rather than raised: see `ReaderAuthenticationStatus`.
         let reader_authentication = ReaderAuthentication::from_outcomes(
             &items_requests.doc_requests,
+            &self.doc_type,
+            // The key isomdl sets when the request carries readerAuthAll.
+            items_requests.warnings.contains_key("reader_auth_all"),
             !self.reader_trust_anchors.anchors.is_empty(),
         );
 
@@ -1216,6 +1285,11 @@ mod tests {
         const READER_NAME: &'static str = "Test Reader";
 
         fn generate() -> Self {
+            Self::named(Self::READER_NAME)
+        }
+
+        /// A reader whose certificate has `name` as its common name.
+        fn named(name: &str) -> Self {
             use std::time::Duration;
 
             use p256::ecdsa::{Signature, SigningKey};
@@ -1298,7 +1372,7 @@ mod tests {
                 },
                 ssi::crypto::rand::random::<u64>().into(),
                 validity,
-                format!("CN={},C=US", Self::READER_NAME).parse().unwrap(),
+                format!("CN={name},C=US").parse().unwrap(),
                 spki(&leaf_key),
                 &root_key,
             )
@@ -1352,13 +1426,26 @@ mod tests {
         .unwrap()
     }
 
-    /// The reader's SessionEstablishment, signed by `signer` if given.
-    ///
-    /// Built by hand because the library's reader never signs its requests. Mirrors isomdl's
-    /// crate-private `TestReader`.
+    const MDL: &str = "org.iso.18013.5.1.mDL";
+    const OTHER_DOC_TYPE: &str = "org.example.other";
+
+    /// The reader's SessionEstablishment with one mDL doc request, signed by `signer` if given.
     fn session_establishment(
         session: &MdlPresentationSession,
         signer: Option<&ReaderPki>,
+    ) -> Vec<u8> {
+        request(session, &[(MDL, signer)], None)
+    }
+
+    /// The reader's SessionEstablishment with one doc request per `(doc type, signer)` pair, in
+    /// that order. `reader_auth_all` signs the request as a whole.
+    ///
+    /// Built by hand because the library's reader never signs its requests. Mirrors isomdl's
+    /// crate-private `TestReader`.
+    fn request(
+        session: &MdlPresentationSession,
+        doc_requests: &[(&str, Option<&ReaderPki>)],
+        reader_auth_all: Option<&ReaderPki>,
     ) -> Vec<u8> {
         use isomdl::definitions::{
             device_request::{DeviceRequest, DocRequest},
@@ -1395,16 +1482,18 @@ mod tests {
         )
         .unwrap();
 
-        let items_request = Tag24::new(device_request::ItemsRequest::new(
-            "org.iso.18013.5.1.mDL",
-            device_request::Namespaces::new(
-                "org.iso.18013.5.1".to_string(),
-                DataElements::new("given_name".to_string(), false),
-            ),
-        ))
-        .unwrap();
+        let items_request = |doc_type: &str| {
+            Tag24::new(device_request::ItemsRequest::new(
+                doc_type,
+                device_request::Namespaces::new(
+                    "org.iso.18013.5.1".to_string(),
+                    DataElements::new("given_name".to_string(), false),
+                ),
+            ))
+            .unwrap()
+        };
 
-        let reader_auth = signer.map(|pki| {
+        let sign = |pki: &ReaderPki, items_request: &Tag24<device_request::ItemsRequest>| {
             let detached = isomdl::cbor::to_vec(
                 &Tag24::new(isomdl::presentation::reader::ReaderAuthentication(
                     "ReaderAuthentication".into(),
@@ -1438,16 +1527,27 @@ mod tests {
             .unwrap();
             let signature: p256::ecdsa::Signature = pki.leaf_key.sign(prepared.signature_payload());
             prepared.finalize(signature.to_vec())
-        });
+        };
+
+        let doc_requests: Vec<DocRequest> = doc_requests
+            .iter()
+            .map(|(doc_type, signer)| {
+                let items_request = items_request(doc_type);
+                DocRequest {
+                    reader_auth: signer.map(|pki| sign(pki, &items_request)),
+                    items_request,
+                }
+            })
+            .collect();
+        // isomdl does not verify readerAuthAll, so what it signs does not matter here.
+        let reader_auth_all =
+            reader_auth_all.map(|pki| NonEmptyVec::new(sign(pki, &doc_requests[0].items_request)));
 
         let request = DeviceRequest {
             version: DeviceRequest::VERSION.to_string(),
-            doc_requests: NonEmptyVec::new(DocRequest {
-                items_request,
-                reader_auth,
-            }),
+            doc_requests: doc_requests.try_into().unwrap(),
             device_request_info: None,
-            reader_auth_all: None,
+            reader_auth_all,
         };
         let data =
             encrypt_reader_data(&sk_reader, &isomdl::cbor::to_vec(&request).unwrap(), &mut 0)
@@ -1645,29 +1745,250 @@ mod tests {
     }
 
     #[test]
-    fn the_status_is_aggregated_over_every_doc_request() {
+    fn the_status_is_aggregated_over_the_doc_requests_for_the_doc_type() {
         let valid = outcome("a", true, Some("Reader"), None);
-        let unsigned = outcome("b", false, None, None);
-        let invalid = outcome("c", true, Some("Claimed"), Some("bad signature"));
+        let unsigned = outcome("a", false, None, None);
+        let invalid = outcome("a", true, Some("Claimed"), Some("bad signature"));
+        let other_invalid = outcome("b", true, Some("Claimed"), Some("bad signature"));
+        let aggregate = |doc_requests: &[DocRequestAuthenticationOutcome]| {
+            ReaderAuthentication::from_outcomes(doc_requests, "a", false, true)
+        };
 
-        let all_valid = ReaderAuthentication::from_outcomes(&[valid.clone(), valid.clone()], true);
+        let all_valid = aggregate(&[valid.clone(), valid.clone(), other_invalid.clone()]);
         assert_eq!(all_valid.status, ReaderAuthenticationStatus::Valid);
         assert_eq!(all_valid.common_name.as_deref(), Some("Reader"));
+        assert_eq!(all_valid.errors, None);
 
-        let partly_unsigned =
-            ReaderAuthentication::from_outcomes(&[valid.clone(), unsigned.clone()], true);
+        let partly_unsigned = aggregate(&[valid.clone(), unsigned.clone()]);
         assert_eq!(
             partly_unsigned.status,
             ReaderAuthenticationStatus::Unchecked
         );
         assert_eq!(partly_unsigned.common_name, None);
 
-        let partly_invalid = ReaderAuthentication::from_outcomes(&[valid, unsigned, invalid], true);
+        let partly_invalid = aggregate(&[valid, unsigned, invalid]);
         assert_eq!(partly_invalid.status, ReaderAuthenticationStatus::Invalid);
         assert_eq!(partly_invalid.common_name, None);
         assert!(partly_invalid
             .errors
             .as_deref()
-            .is_some_and(|e| e.contains("c: ") && e.contains("bad signature")));
+            .is_some_and(|e| e.contains("a: ") && e.contains("bad signature")));
+
+        let none_for_the_doc_type = aggregate(&[other_invalid]);
+        assert_eq!(
+            none_for_the_doc_type.status,
+            ReaderAuthenticationStatus::Unchecked
+        );
+        assert_eq!(none_for_the_doc_type.common_name, None);
+    }
+
+    #[test]
+    fn reader_trust_anchors_are_validated_with_the_session_code() {
+        let pki = ReaderPki::generate();
+        assert!(validate_reader_trust_anchors(vec![]).is_ok());
+        assert!(validate_reader_trust_anchors(vec![pki.root_pem.clone()]).is_ok());
+
+        let Err(SessionError::Generic { value }) =
+            validate_reader_trust_anchors(vec![pki.root_pem, "not a certificate".to_string()])
+        else {
+            panic!("a malformed trust anchor must be refused");
+        };
+        assert!(
+            value.starts_with("Could not build the reader trust anchor registry: "),
+            "{value}"
+        );
+    }
+
+    /// The holder answers only the doc request for the doc type of its mdoc, so reader
+    /// authentication is judged on that doc request, wherever it sits in the request.
+    #[test_log::test(tokio::test(flavor = "multi_thread"))]
+    async fn an_unsigned_doc_request_for_another_doc_type_does_not_count() {
+        let pki = ReaderPki::generate();
+        for doc_requests in [
+            [(MDL, Some(&pki)), (OTHER_DOC_TYPE, None)],
+            [(OTHER_DOC_TYPE, None), (MDL, Some(&pki))],
+        ] {
+            let session = holder_session(Some(vec![pki.root_pem.clone()])).await;
+
+            session
+                .handle_request(request(&session, &doc_requests, None))
+                .unwrap();
+
+            assert_eq!(
+                session.reader_authentication().unwrap(),
+                ReaderAuthentication {
+                    status: ReaderAuthenticationStatus::Valid,
+                    common_name: Some(ReaderPki::READER_NAME.to_string()),
+                    errors: None,
+                },
+                "{:?}",
+                doc_requests.map(|(doc_type, _)| doc_type)
+            );
+            assert_eq!(session.reader_name().unwrap(), ReaderPki::READER_NAME);
+        }
+    }
+
+    #[test_log::test(tokio::test(flavor = "multi_thread"))]
+    async fn the_name_comes_from_the_doc_request_the_holder_answers() {
+        let mdl_reader = ReaderPki::named("mDL Reader");
+        let other_reader = ReaderPki::named("Other Reader");
+        let anchors = vec![mdl_reader.root_pem.clone(), other_reader.root_pem.clone()];
+        for doc_requests in [
+            [
+                (OTHER_DOC_TYPE, Some(&other_reader)),
+                (MDL, Some(&mdl_reader)),
+            ],
+            [
+                (MDL, Some(&mdl_reader)),
+                (OTHER_DOC_TYPE, Some(&other_reader)),
+            ],
+        ] {
+            let session = holder_session(Some(anchors.clone())).await;
+
+            session
+                .handle_request(request(&session, &doc_requests, None))
+                .unwrap();
+
+            let reader_authentication = session.reader_authentication().unwrap();
+            assert_eq!(
+                reader_authentication.status,
+                ReaderAuthenticationStatus::Valid
+            );
+            assert_eq!(
+                reader_authentication.common_name.as_deref(),
+                Some("mDL Reader")
+            );
+            assert_eq!(session.reader_name().unwrap(), "mDL Reader");
+        }
+    }
+
+    #[test_log::test(tokio::test(flavor = "multi_thread"))]
+    async fn a_request_without_the_presented_doc_type_is_unchecked() {
+        let pki = ReaderPki::generate();
+        let session = holder_session(Some(vec![pki.root_pem.clone()])).await;
+
+        session
+            .handle_request(request(&session, &[(OTHER_DOC_TYPE, Some(&pki))], None))
+            .unwrap();
+
+        let reader_authentication = session.reader_authentication().unwrap();
+        assert_eq!(
+            reader_authentication.status,
+            ReaderAuthenticationStatus::Unchecked
+        );
+        assert_eq!(reader_authentication.common_name, None);
+        assert!(
+            reader_authentication
+                .errors
+                .as_deref()
+                .is_some_and(|e| e.contains(MDL)),
+            "{:?}",
+            reader_authentication.errors
+        );
+        assert_eq!(session.reader_name().unwrap(), "Unknown Reader");
+    }
+
+    /// Several doc requests for the presented doc type: all of them must verify, and the name is
+    /// reported only when they all carry the same one.
+    #[test_log::test(tokio::test(flavor = "multi_thread"))]
+    async fn doc_requests_for_the_same_doc_type_must_agree() {
+        let reader_a = ReaderPki::named("Reader A");
+        let reader_b = ReaderPki::named("Reader B");
+        let anchors = vec![reader_a.root_pem.clone(), reader_b.root_pem.clone()];
+
+        let session = holder_session(Some(anchors.clone())).await;
+        session
+            .handle_request(request(
+                &session,
+                &[(MDL, Some(&reader_a)), (MDL, Some(&reader_a))],
+                None,
+            ))
+            .unwrap();
+        let same_reader = session.reader_authentication().unwrap();
+        assert_eq!(same_reader.status, ReaderAuthenticationStatus::Valid);
+        assert_eq!(same_reader.common_name.as_deref(), Some("Reader A"));
+
+        for doc_requests in [
+            [(MDL, Some(&reader_a)), (MDL, Some(&reader_b))],
+            [(MDL, Some(&reader_b)), (MDL, Some(&reader_a))],
+        ] {
+            let session = holder_session(Some(anchors.clone())).await;
+            session
+                .handle_request(request(&session, &doc_requests, None))
+                .unwrap();
+            let two_readers = session.reader_authentication().unwrap();
+            assert_eq!(two_readers.status, ReaderAuthenticationStatus::Valid);
+            assert_eq!(two_readers.common_name, None);
+            assert_eq!(session.reader_name().unwrap(), "Unknown Reader");
+        }
+
+        for doc_requests in [
+            [(MDL, Some(&reader_a)), (MDL, None)],
+            [(MDL, None), (MDL, Some(&reader_a))],
+        ] {
+            let session = holder_session(Some(anchors.clone())).await;
+            session
+                .handle_request(request(&session, &doc_requests, None))
+                .unwrap();
+            let partly_unsigned = session.reader_authentication().unwrap();
+            assert_eq!(
+                partly_unsigned.status,
+                ReaderAuthenticationStatus::Unchecked
+            );
+            assert_eq!(partly_unsigned.common_name, None);
+        }
+    }
+
+    /// `errors` says why the status is not `Valid`, also when the doc request carries no
+    /// signature.
+    #[test_log::test(tokio::test(flavor = "multi_thread"))]
+    async fn an_unsigned_request_reports_why_it_is_unchecked() {
+        let pki = ReaderPki::generate();
+        for anchors in [Some(vec![pki.root_pem.clone()]), None] {
+            let session = holder_session(anchors.clone()).await;
+
+            session
+                .handle_request(session_establishment(&session, None))
+                .unwrap();
+
+            let reader_authentication = session.reader_authentication().unwrap();
+            assert_eq!(
+                reader_authentication.status,
+                ReaderAuthenticationStatus::Unchecked
+            );
+            assert!(
+                reader_authentication
+                    .errors
+                    .as_deref()
+                    .is_some_and(|e| e.contains("does not contain reader auth")),
+                "{anchors:?}: {:?}",
+                reader_authentication.errors
+            );
+        }
+    }
+
+    /// A request signed as a whole (readerAuthAll) is told apart from an unsigned one.
+    #[test_log::test(tokio::test(flavor = "multi_thread"))]
+    async fn a_request_signed_with_reader_auth_all_is_reported_as_such() {
+        let pki = ReaderPki::generate();
+        let session = holder_session(Some(vec![pki.root_pem.clone()])).await;
+
+        session
+            .handle_request(request(&session, &[(MDL, None)], Some(&pki)))
+            .unwrap();
+
+        let reader_authentication = session.reader_authentication().unwrap();
+        assert_eq!(
+            reader_authentication.status,
+            ReaderAuthenticationStatus::Unchecked
+        );
+        assert_eq!(reader_authentication.common_name, None);
+        assert_eq!(
+            reader_authentication.errors.as_deref(),
+            Some(
+                "org.iso.18013.5.1.mDL: the reader signed the whole request (readerAuthAll), \
+                 and the SDK cannot verify that signature yet"
+            )
+        );
     }
 }
