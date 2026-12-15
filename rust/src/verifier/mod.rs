@@ -398,4 +398,23 @@ mod tests {
             "expected a P-256 certificate to be rejected by the P-384 verifier"
         );
     }
+
+    #[tokio::test]
+    async fn verify_with_certs_accepts_a_p384_es384_cwt() {
+        // End-to-end: a COSE_Sign1 CWT signed with a real P-384 key (ES384), produced by the
+        // same signing structure the backend Lambda uses, verifies through verify_with_certs.
+        // This exercises the P-384 chain-link check and the CoseP384Verifier signature check.
+        const P384_CWT_HEX: &str = include_str!("../../tests/examples/p384_cwt.hex");
+        const P384_SIGNER_CERT_PEM: &str =
+            include_str!("../../tests/examples/p384_cwt_signer_cert.txt");
+        let bytes = hex::decode(P384_CWT_HEX.trim()).expect("decode p384 cwt hex");
+        let cwt = Cwt::new_from_bytes(bytes).expect("parse p384 cwt");
+        match cwt
+            .verify_with_certs(vec![P384_SIGNER_CERT_PEM.to_string()])
+            .await
+        {
+            Ok(()) => {}
+            Err(e) => panic!("expected the P-384 CWT to verify, got {e:?}"),
+        }
+    }
 }
