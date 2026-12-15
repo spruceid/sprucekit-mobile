@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use openid4vp::core::response::parameters::VpTokenItem;
 use serde_json::{json, Value as Json};
 use ssi::{claims::jwt::AnyClaims, claims::sd_jwt::SdJwtBuf, JWK};
 
@@ -17,6 +18,8 @@ use crate::{
     oid4vp::{
         error::OID4VPError,
         holder::{tests::KeySigner, AuthRequest, Holder},
+        permission_request::RequestedField,
+        presentation::{CredentialPresentation, PresentationOptions},
         ResponseOptions,
     },
 };
@@ -363,6 +366,148 @@ async fn vcdm2_sd_jwt_without_holder_binding_has_no_kb_jwt() {
         "IRVINGTEST"
     );
     assert!(kb.is_none(), "the credential has no `cnf`: {kb:?}");
+}
+
+/// A VCDM2 SD-JWT whose `identity` array elements are selectively disclosable.
+async fn badge_sd_jwt() -> Arc<VCDM2SdJwt> {
+    use ssi::claims::{sd_jwt::SdAlg, vc_jose_cose::SdJwtVc};
+
+    let claims: SdJwtVc = serde_json::from_value(json!({
+        "@context": ["https://www.w3.org/ns/credentials/v2"],
+        "type": ["VerifiableCredential", "OpenBadgeCredential"],
+        "issuer": "https://issuer.example",
+        "name": "TeamMembership",
+        "credentialSubject": {
+            "identity": [
+                { "identityHash": "Arthur Dent" },
+                { "identityHash": "arthur@example.com" }
+            ]
+        }
+    }))
+    .unwrap();
+    let pointers = [
+        "/name",
+        "/credentialSubject/identity/0",
+        "/credentialSubject/identity/1",
+    ]
+    .map(|pointer| ssi::JsonPointerBuf::new(pointer.to_owned()).unwrap());
+    let sd_jwt = claims
+        .conceal_and_sign(SdAlg::Sha256, &pointers, &JWK::generate_p256())
+        .await
+        .unwrap();
+    VCDM2SdJwt::new_from_compact_sd_jwt(sd_jwt.to_string()).unwrap()
+}
+
+#[tokio::test]
+async fn vcdm2_sd_jwt_null_path_component_discloses_every_element() {
+    let query = json!({
+        "id": "q",
+        "format": "vcdm2_sd_jwt",
+        "meta": { "type_values": [["VerifiableCredential", "OpenBadgeCredential"]] },
+        "require_cryptographic_holder_binding": false,
+        "claims": [{ "path": ["credentialSubject", "identity", null, "identityHash"] }]
+    });
+    let vp = present(
+        ParsedCredential::new_sd_jwt(badge_sd_jwt().await),
+        request(query, None),
+        None,
+    )
+    .await
+    .expect("a claims path with a null component is presented");
+    let (claims, _) = disclosed(&vp);
+
+    assert_eq!(
+        claims["credentialSubject"]["identity"],
+        json!([
+            { "identityHash": "Arthur Dent" },
+            { "identityHash": "arthur@example.com" }
+        ])
+    );
+    assert!(claims.get("name").is_none(), "`name` was not requested");
+}
+
+/// Present `credential` with one selected field, a DCQL claims path, without
+/// matching it to the request first.
+async fn present_claims_path(
+    credential: Arc<VCDM2SdJwt>,
+    path: Json,
+) -> Result<VpTokenItem, OID4VPError> {
+    let request = serde_json::from_value(request(
+        json!({ "id": "q", "format": "vcdm2_sd_jwt" }),
+        None,
+    ))
+    .unwrap();
+    let response_options = ResponseOptions::default();
+    let options = PresentationOptions {
+        request: &request,
+        signer: Arc::new(Box::new(KeySigner {
+            jwk: JWK::generate_p256(),
+        })),
+        key_id: String::new(),
+        context_map: None,
+        response_options: &response_options,
+        keystore: None,
+        require_holder_binding: false,
+        query_has_claims: true,
+    };
+    let path: Vec<_> = serde_json::from_value(path).unwrap();
+    let field = RequestedField::from_dcql_claim_path("q".into(), &path, vec![]);
+    credential
+        .as_vp_token_item(&options, Some(vec![field.path()]))
+        .await
+}
+
+/// Presenting without a requested claim would hide that it is missing
+/// (OID4VP 1.0 §6.4.1).
+#[tokio::test]
+async fn vcdm2_sd_jwt_selected_field_naming_no_claim_is_refused() {
+    let error = present_claims_path(
+        badge_sd_jwt().await,
+        json!(["credentialSubject", "birthDate"]),
+    )
+    .await
+    .expect_err("the credential has no `birthDate`");
+    assert!(
+        error.to_string().contains("names no claim"),
+        "unexpected error: {error}"
+    );
+}
+
+/// A `credentialSubject` array of one keeps its index in the disclosures'
+/// pointers, although the parsed credential serializes it as an object.
+#[tokio::test]
+async fn vcdm2_sd_jwt_claims_paths_follow_the_payload() {
+    use ssi::claims::{
+        jwt::JWTClaims,
+        sd_jwt::{ConcealJwtClaims, SdAlg},
+    };
+
+    let claims: JWTClaims = serde_json::from_value(json!({
+        "@context": ["https://www.w3.org/ns/credentials/v2"],
+        "type": ["VerifiableCredential"],
+        "issuer": "https://issuer.example",
+        "credentialSubject": [{ "name": "Arthur Dent" }]
+    }))
+    .unwrap();
+    let subject = ssi::JsonPointerBuf::new("/credentialSubject/0".to_owned()).unwrap();
+    let sd_jwt = claims
+        .conceal_and_sign(SdAlg::Sha256, &[subject], &JWK::generate_p256())
+        .await
+        .unwrap();
+    let credential = VCDM2SdJwt::new_from_compact_sd_jwt(sd_jwt.to_string()).unwrap();
+
+    let VpTokenItem::String(vp) =
+        present_claims_path(credential, json!(["credentialSubject", 0, "name"]))
+            .await
+            .expect("the path names a claim of the payload")
+    else {
+        panic!("an SD-JWT is a string");
+    };
+    let (claims, _) = disclosed(&Json::String(vp));
+    assert_eq!(
+        claims["credentialSubject"],
+        json!([{ "name": "Arthur Dent" }])
+    );
 }
 
 /// The wallet metadata states the algorithms the wallet presents with, for

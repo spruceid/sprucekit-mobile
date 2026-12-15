@@ -101,28 +101,10 @@ pub trait CredentialPresentation {
         claims
             .iter()
             .map(|claim| {
-                let path: Vec<String> = claim
-                    .path()
-                    .iter()
-                    .filter_map(|p| match p {
-                        openid4vp::core::dcql_query::DcqlCredentialClaimsQueryPath::String(s) => {
-                            Some(s.clone())
-                        }
-                        openid4vp::core::dcql_query::DcqlCredentialClaimsQueryPath::Integer(i) => {
-                            Some(i.to_string())
-                        }
-                        openid4vp::core::dcql_query::DcqlCredentialClaimsQueryPath::Null => None,
-                    })
-                    .collect();
-
-                // The dotted path doubles as the display name; the `path`
-                // field itself is base64url-encoded for transport.
-                let name = path.join(".");
-                Arc::new(RequestedField::from_dcql_claims_with_name(
+                Arc::new(RequestedField::from_dcql_claim_path(
                     credential_query.id().to_string(),
-                    path,
+                    claim.path(),
                     vec![], // raw_fields would need actual credential parsing
-                    Some(name),
                 ))
             })
             .collect()
@@ -488,10 +470,11 @@ impl PresentationOptions<'_> {
             return Ok(());
         }
 
-        // `VpFormats::supports_security_method` of the openid4vp revision in
-        // use reads the spec's two-list shape as "not supported" and wants
-        // the suite name in `proof_type_values`. Appendix B.1.3.2.3 lists
-        // proof types (`DataIntegrityProof`) and cryptosuites apart.
+        // OID4VP 1.0 Appendix B.1.3.2.3 lists proof types
+        // (`DataIntegrityProof`) and cryptosuites (`ecdsa-rdfc-2019`) apart,
+        // while openid4vp's `VpFormats::supports_security_method` looks for
+        // the suite name among the proof types. It can replace this check
+        // once it reads the two lists as the Appendix defines them.
         if !vp_formats_accept_credential_suite(&vp_formats.0, &format, suite.as_ref()) {
             let err_msg = format!("Cryptographic Suite not supported for this request format: {format:?} and suite: {suite:?}. Supported Cryptographic Suites: {vp_formats:?}");
             return Err(PresentationError::CryptographicSuite(err_msg));

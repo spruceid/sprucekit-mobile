@@ -8,6 +8,7 @@ use crate::{
     crypto::KeyAlias,
     oid4vp::{
         error::OID4VPError,
+        field_path,
         presentation::{CredentialPresentation, PresentationOptions},
     },
     CredentialType,
@@ -15,7 +16,6 @@ use crate::{
 
 use std::{collections::HashMap, sync::Arc};
 
-use base64::{engine::general_purpose::URL_SAFE, Engine as _};
 use openid4vp::core::{
     credential_format::ClaimFormatDesignation, response::parameters::VpTokenItem,
 };
@@ -296,8 +296,9 @@ impl JsonVc {
     ) -> Result<Json, OID4VPError> {
         let mut pointers = selected_fields
             .iter()
-            .map(|field| self.selective_pointer(field))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|field| self.selective_pointers(field))
+            .collect::<Result<Vec<_>, _>>()?
+            .concat();
         pointers.sort();
         pointers.dedup();
 
@@ -343,37 +344,19 @@ impl JsonVc {
         derived
     }
 
-    /// Resolve one requested-field path against the credential and return it
-    /// as a JSON pointer, per RFC 6901.
-    fn selective_pointer(&self, field: &str) -> Result<JsonPointerBuf, OID4VPError> {
-        let mut node = &self.raw;
-        let mut pointer = String::new();
-
-        for encoded in field.split(',') {
-            let segment = URL_SAFE
-                .decode(encoded)
-                .map_err(|e| OID4VPError::JsonPathParse(e.to_string()))
-                .and_then(|bytes| {
-                    String::from_utf8(bytes).map_err(|e| OID4VPError::JsonPathParse(e.to_string()))
-                })?;
-
-            node = match node {
-                Json::Object(object) => object.get(&segment),
-                Json::Array(items) => segment
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|index| items.get(index)),
-                _ => None,
-            }
-            .ok_or_else(|| {
-                OID4VPError::JsonPathResolve(format!("no credential member at {pointer}/{segment}"))
-            })?;
-
-            pointer.push('/');
-            pointer.push_str(&segment.replace('~', "~0").replace('/', "~1"));
+    /// Resolve one requested-field path against the credential and return
+    /// the JSON pointers (RFC 6901) of the claims it names: one, or one per
+    /// array element for a `null` path component.
+    fn selective_pointers(&self, field: &str) -> Result<Vec<JsonPointerBuf>, OID4VPError> {
+        let path = field_path::decode_field_path(field)
+            .map_err(|e| OID4VPError::JsonPathParse(e.to_string()))?;
+        let pointers = field_path::field_pointers(&self.raw, &path);
+        if pointers.is_empty() {
+            return Err(OID4VPError::JsonPathResolve(format!(
+                "no credential member at {path:?}"
+            )));
         }
-
-        JsonPointerBuf::new(pointer).map_err(|e| OID4VPError::JsonPathToPointer(e.to_string()))
+        Ok(pointers)
     }
 }
 
@@ -626,6 +609,7 @@ fn try_map_subjects<T, U, E: std::fmt::Debug>(
 mod tests {
     use super::*;
     use crate::context::default_ld_json_context;
+    use base64::{engine::general_purpose::URL_SAFE, Engine as _};
 
     fn dual_proof_badge() -> Arc<JsonVc> {
         JsonVc::new_from_json(
@@ -666,14 +650,23 @@ mod tests {
     fn resolves_requested_field_paths_to_pointers() {
         let badge = dual_proof_badge();
 
-        let pointer = badge
-            .selective_pointer(&encode_path(&["credentialSubject", "achievement", "name"]))
+        let pointers = badge
+            .selective_pointers(&encode_path(&["credentialSubject", "achievement", "name"]))
             .unwrap();
-        assert_eq!(pointer.as_str(), "/credentialSubject/achievement/name");
+        assert_eq!(pointers.len(), 1);
+        assert_eq!(pointers[0].as_str(), "/credentialSubject/achievement/name");
 
         badge
-            .selective_pointer(&encode_path(&["credentialSubject", "missing"]))
+            .selective_pointers(&encode_path(&["credentialSubject", "missing"]))
             .expect_err("a path absent from the credential must not resolve");
+
+        // A `null` component names every element of the array.
+        let types = badge.raw["type"].as_array().unwrap().len();
+        let pointers = badge
+            .selective_pointers(&format!("{},*", URL_SAFE.encode("type")))
+            .unwrap();
+        assert_eq!(pointers.len(), types);
+        assert_eq!(pointers[0].as_str(), "/type/0");
     }
 
     #[tokio::test]

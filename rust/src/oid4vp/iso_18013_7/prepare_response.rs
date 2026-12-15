@@ -137,11 +137,14 @@ pub fn ensure_mdoc_algs_accepted(request: &AuthorizationRequestObject, mdoc: &Md
 /// `None` ("MUST be `null`") when the response is not encrypted.
 ///
 /// The key is picked with `find_encryption_jwk`, as
-/// `openid4vp::core::jwe::build_encrypted_response` picks it. The
-/// `get_encryption_jwk_thumbprint` of the openid4vp revision in use takes the
-/// first key whose `use` is `enc` or absent, and returns it for `direct_post`
-/// too; either makes the SessionTranscript differ from the verifier's, and
-/// DeviceAuth fails.
+/// `openid4vp::core::jwe::build_encrypted_response` picks it. With any other
+/// key the SessionTranscript differs from the verifier's, and DeviceAuth
+/// fails.
+///
+/// openid4vp's `get_encryption_jwk_thumbprint` picks the same key from
+/// <https://github.com/spruceid/openid4vp/pull/93> on. With that in the
+/// `openid4vp` dependency, this function only has to check for
+/// `direct_post.jwt` and call it.
 pub fn response_encryption_jwk_thumbprint(
     request: &AuthorizationRequestObject,
 ) -> Option<[u8; 32]> {

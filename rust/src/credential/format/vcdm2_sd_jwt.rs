@@ -5,8 +5,7 @@ use crate::{
         status_20240406::{
             BitStringStatusListResolver20240406 as BitStringStatusListResolver, Status20240406,
         },
-        Credential, CredentialEncodingError, CredentialFormat, ParsedCredential,
-        ParsedCredentialInner,
+        Credential, CredentialFormat, ParsedCredential, ParsedCredentialInner,
     },
     crypto::KeyAlias,
     oid4vp::{
@@ -21,14 +20,12 @@ use super::ietf_sd_jwt_vc;
 use core::str;
 use std::sync::Arc;
 
-use base64::{engine::general_purpose::URL_SAFE, Engine as _};
 use futures::stream::{self, StreamExt};
 use http::StatusCode;
 use num_bigint::BigUint;
 use num_traits::Num;
-use openid4vp::{
-    core::{credential_format::ClaimFormatDesignation, response::parameters::VpTokenItem},
-    JsonPath,
+use openid4vp::core::{
+    credential_format::ClaimFormatDesignation, response::parameters::VpTokenItem,
 };
 use ssi::{
     claims::{
@@ -180,10 +177,11 @@ impl CredentialPresentation for VCDM2SdJwt {
     /// Return the credential as a VpToken
     ///
     /// Selected fields hold DCQL claims paths in the [`RequestedField`]
-    /// encoding, or a base64url-encoded JSONPath (`$…`), the encoding of
-    /// Presentation Exchange field paths, which callers may still pass. A Key Binding JWT bound to the request's `client_id` and `nonce`
-    /// is attached when Holder Binding is required or the credential has a
-    /// `cnf` key, as for `dc+sd-jwt` (OID4VP 1.0 Appendix B.3.6).
+    /// encoding. One that names no claim of the credential is an error.
+    ///
+    /// A Key Binding JWT bound to the request's `client_id` and `nonce` is
+    /// attached when Holder Binding is required or the credential has a `cnf`
+    /// key, as for `dc+sd-jwt` (OID4VP 1.0 Appendix B.3.6).
     ///
     /// [`RequestedField`]: crate::oid4vp::RequestedField
     async fn as_vp_token_item<'a>(
@@ -198,119 +196,28 @@ impl CredentialPresentation for VCDM2SdJwt {
             ietf_sd_jwt_vc::issuer_jwt_alg(&self.inner)?,
         )?;
 
-        let mut sd_jwt = match selected_fields {
-            Some(fields) if fields.iter().any(|field| legacy_json_path(field).is_some()) => {
-                self.retain_json_paths(&fields)?
-            }
-            Some(fields) => self.retain_claims_paths(&fields)?,
-            None => self.inner.clone(),
-        };
-
-        let has_cnf = self
-            .revealed_claims_as_json()
-            .map_err(|e| OID4VPError::CredentialEncoding(CredentialEncodingError::SdJwt(e)))?
-            .get("cnf")
-            .is_some();
-        if options.require_holder_binding || has_cnf {
-            ietf_sd_jwt_vc::attach_key_binding(&mut sd_jwt, options, &format).await?;
-        }
-
-        Ok(VpTokenItem::String(sd_jwt.as_str().to_string()))
-    }
-}
-
-/// The JSONPath of a selected field that holds a base64url-encoded JSONPath
-/// (`$…`), as Presentation Exchange field paths are encoded.
-fn legacy_json_path(field: &str) -> Option<String> {
-    let path = URL_SAFE.decode(field.split(',').next()?).ok()?;
-    let path = String::from_utf8(path).ok()?;
-    path.starts_with('$').then_some(path)
-}
-
-/// The JSON pointer of a selected field holding a DCQL claims path: its
-/// comma-separated, base64url-encoded components.
-fn claims_path_pointer(field: &str) -> Result<JsonPointerBuf, OID4VPError> {
-    let mut pointer = String::new();
-    for component in field.split(',') {
-        let component = URL_SAFE
-            .decode(component)
-            .map_err(|e| OID4VPError::JsonPathParse(e.to_string()))?;
-        let component =
-            String::from_utf8(component).map_err(|e| OID4VPError::JsonPathParse(e.to_string()))?;
-        pointer.push('/');
-        pointer.push_str(&component.replace('~', "~0").replace('/', "~1"));
-    }
-    JsonPointerBuf::new(pointer).map_err(|e| OID4VPError::JsonPathToPointer(e.to_string()))
-}
-
-/// Whether JSON pointer `prefix` is `pointer` or one of its ancestors.
-fn is_pointer_prefix(prefix: &str, pointer: &str) -> bool {
-    pointer
-        .strip_prefix(prefix)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-}
-
-impl VCDM2SdJwt {
-    /// The SD-JWT with only the disclosures that DCQL claims paths need: a
-    /// claim's own, those of the selectively disclosable objects containing
-    /// it, and those nested inside it. SD-JWT `retaining` keeps exact pointer
-    /// matches only, so the pointers are expanded here.
-    fn retain_claims_paths(&self, selected_fields: &[String]) -> Result<SdJwtBuf, OID4VPError> {
-        let targets = selected_fields
-            .iter()
-            .map(|field| claims_path_pointer(field))
-            .collect::<Result<Vec<_>, _>>()?;
-
+        // Disclosure pointers follow the SD-JWT's own payload. Serializing
+        // `credential` can change its shape: a `credentialSubject` array of
+        // one becomes an object.
         let revealed = self
             .inner
             .decode_reveal::<AnyClaims>()
             .map_err(|e| OID4VPError::VpTokenParse(e.to_string()))?;
+        let claims = serde_json::to_value(revealed.claims())
+            .map_err(|e| OID4VPError::VpTokenParse(e.to_string()))?;
 
-        let retained: Vec<JsonPointerBuf> = revealed
-            .disclosures
-            .keys()
-            .filter(|disclosed| {
-                targets.iter().any(|target| {
-                    is_pointer_prefix(disclosed.as_str(), target.as_str())
-                        || is_pointer_prefix(target.as_str(), disclosed.as_str())
-                })
-            })
-            .cloned()
-            .collect();
+        let mut sd_jwt = match selected_fields {
+            Some(fields) => {
+                ietf_sd_jwt_vc::retain_disclosures(&self.inner, &claims, &fields, self.id)?
+            }
+            None => self.inner.clone(),
+        };
 
-        Ok(revealed.retaining(&retained).into_encoded())
-    }
+        if options.require_holder_binding || claims.get("cnf").is_some() {
+            ietf_sd_jwt_vc::attach_key_binding(&mut sd_jwt, options, &format).await?;
+        }
 
-    /// The SD-JWT with only the disclosures that JSONPath fields (see
-    /// [`legacy_json_path`]) select, first match only.
-    fn retain_json_paths(&self, selected_fields: &[String]) -> Result<SdJwtBuf, OID4VPError> {
-        let json = self
-            .revealed_claims_as_json()
-            .map_err(|e| OID4VPError::CredentialEncoding(CredentialEncodingError::SdJwt(e)))?;
-
-        let pointers = selected_fields
-            .iter()
-            .map(|field| {
-                let path = legacy_json_path(field).ok_or_else(|| {
-                    OID4VPError::JsonPathParse(format!("{field} is not an encoded JSONPath"))
-                })?;
-                let path = JsonPath::parse(&path)
-                    .map_err(|err| OID4VPError::JsonPathParse(err.to_string()))?;
-                let located = path.query_located(&json);
-                let node = located.first().ok_or_else(|| {
-                    OID4VPError::JsonPathResolve(format!("Unable to resolve JsonPath: {path}"))
-                })?;
-                JsonPointerBuf::new(node.location().to_json_pointer())
-                    .map_err(|e| OID4VPError::JsonPathToPointer(e.to_string()))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-
-        Ok(self
-            .inner
-            .decode_reveal::<AnyClaims>()
-            .map_err(|e| OID4VPError::Debug(e.to_string()))?
-            .retaining(&pointers)
-            .into_encoded())
+        Ok(VpTokenItem::String(sd_jwt.as_str().to_string()))
     }
 }
 
@@ -611,10 +518,10 @@ pub enum SdJwtError {
 //
 // # KB-JWT
 //
-// `as_vp_token_item` does not sign a key-binding JWT in the current
-// SpruceKit (see line 176 — the `PresentationOptions` argument is ignored).
-// For the offline mDL PDF use case this is acceptable for v1: there is no
-// live verifier issuing nonces and the audit flow does not require KB-JWT.
+// `generate_credential_vp_token` does not attach a key-binding JWT, unlike
+// `as_vp_token_item`, which answers an OID4VP request. For the offline mDL
+// PDF use case this is acceptable for v1: there is no live verifier issuing
+// nonces and the audit flow does not require KB-JWT.
 // `audience` and `nonce` are accepted on this API for future-proofing but
 // are not yet used.
 // ─────────────────────────────────────────────────────────────────────────────

@@ -335,7 +335,7 @@ mod test {
     use super::*;
     use crate::crypto::{KeyAlias, RustTestKeyManager};
 
-    const ORIGIN: &str = "https://verifier.example";
+    const VERIFIER_ORIGIN: &str = "https://verifier.example";
 
     async fn test_mdl() -> Arc<Mdoc> {
         let key_manager = Arc::new(RustTestKeyManager::default());
@@ -361,11 +361,13 @@ mod test {
         })
     }
 
-    async fn handle(request: serde_json::Value) -> Result<InProgressRequestDcApi, DcApiError> {
+    async fn handle_request(
+        request: serde_json::Value,
+    ) -> Result<InProgressRequestDcApi, DcApiError> {
         handle_dc_api_request(
             "mdl".into(),
             test_mdl().await,
-            ORIGIN.into(),
+            VERIFIER_ORIGIN.into(),
             request.to_string(),
         )
         .await
@@ -378,13 +380,13 @@ mod test {
         // to a prefix that needs a signature.
         let mut request = request_claims();
         request["client_id"] = json!("x509_san_dns:verifier.example");
-        let in_progress = handle(request)
+        let in_progress = handle_request(request)
             .await
             .expect("an unsigned request with a client_id was refused");
         assert!(in_progress.request_object.client_id().is_none());
 
         // Control: without a `client_id`.
-        handle(request_claims())
+        handle_request(request_claims())
             .await
             .expect("an unsigned request was refused");
     }
@@ -399,10 +401,11 @@ mod test {
             .encode(json!({ "alg": "ES256", "typ": "oauth-authz-req+jwt" }).to_string());
         let mut claims = request_claims();
         claims["client_id"] = json!("verifier.example");
-        claims["expected_origins"] = json!([ORIGIN]);
+        claims["expected_origins"] = json!([VERIFIER_ORIGIN]);
         let claims = BASE64_URL_SAFE_NO_PAD.encode(claims.to_string());
 
-        let Err(error) = handle(json!({ "request": format!("{header}.{claims}.c2ln") })).await
+        let Err(error) =
+            handle_request(json!({ "request": format!("{header}.{claims}.c2ln") })).await
         else {
             panic!("a signed request without a prefix was accepted unverified");
         };
