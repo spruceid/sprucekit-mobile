@@ -5,6 +5,10 @@ import XCTest
 @testable import MobileSdk
 
 final class PresentationManagerTests: XCTestCase {
+    /// For the tests that let the engagement timeout fire, or check that it doesn't. Every step before that has to fit
+    /// in it, also on a slow runner.
+    private static let engagementTimeout: TimeInterval = 3
+    private static let guardThatTimesOut = PreSessionGuard(engagementTimeout: engagementTimeout)
 
     func testTerminateWhileConnectedSignalsEndAndNotifies() throws {
         let session = try connectedSession()
@@ -142,7 +146,7 @@ final class PresentationManagerTests: XCTestCase {
 
     /// No session within the engagement timeout: the session ends with a reason.
     func testEngagementTimeoutEndsTheSession() throws {
-        let session = try peripheralConnectingSession(preSession: PreSessionGuard(engagementTimeout: 0.3))
+        let session = try peripheralConnectingSession(preSession: Self.guardThatTimesOut)
         try peripheralConnect(session)
 
         let failed = session.delegate.expect(.error)
@@ -153,15 +157,16 @@ final class PresentationManagerTests: XCTestCase {
 
     /// The engagement timeout stops once the session is established.
     func testEstablishedSessionDoesNotTimeOut() throws {
-        let session = try peripheralConnectingSession(preSession: PreSessionGuard(engagementTimeout: 0.3))
+        let session = try peripheralConnectingSession(preSession: Self.guardThatTimesOut)
+        let request = try readerRequest(session)
         try peripheralConnect(session)
         let received = session.delegate.expect { if case .receivedRequest = $0 { true } else { false } }
-        session.transport.deliver(try readerRequest(session))
+        session.transport.deliver(request)
         wait(for: [received], timeout: 5)
 
         let failed = session.delegate.expect(.error)
         failed.isInverted = true
-        wait(for: [failed], timeout: 1)
+        wait(for: [failed], timeout: Self.engagementTimeout + 1)
     }
 
     /// After the session is established, errors end it (ISO/IEC 18013-5 9.1.1.4) and a lost connection is not a drop.
@@ -288,7 +293,7 @@ final class PresentationManagerTests: XCTestCase {
             delegate: delegate,
             mdoc: mdoc,
             engagement: .QRCode,
-            preSessionGuard: PreSessionGuard(engagementTimeout: 0.3)
+            preSessionGuard: Self.guardThatTimesOut
         )
         weak var releasedCentral: FakeTransport?
         weak var releasedPeripheral: FakeTransport?
@@ -324,7 +329,7 @@ final class PresentationManagerTests: XCTestCase {
     /// The central client takes over and its reader disconnects before a request: that ends the session, and the
     /// engagement timeout does not report a second end.
     func testDualModeDisconnectAfterTheTakeoverStopsTheEngagementTimeout() throws {
-        let session = try dualConnectingSession(preSession: PreSessionGuard(engagementTimeout: 0.3))
+        let session = try dualConnectingSession(preSession: Self.guardThatTimesOut)
         try peripheralConnect(session.wrapper, session.delegate)
         session.wrapper.centralDidUpdate(state: .connected)
         let disconnected = session.delegate.expect(.readerDisconnected)
@@ -333,14 +338,14 @@ final class PresentationManagerTests: XCTestCase {
 
         let failed = session.delegate.expect(.error)
         failed.isInverted = true
-        wait(for: [failed], timeout: 1)
+        wait(for: [failed], timeout: Self.engagementTimeout + 1)
         XCTAssertTrue(session.delegate.failures.isEmpty)
     }
 
     /// The stray is dropped, the reader connects through the central client, and no request comes: the engagement
     /// timeout started by the stray still ends the session.
     func testDualModeCentralClientAfterADropKeepsTheEngagementTimeout() throws {
-        let session = try dualConnectingSession(preSession: PreSessionGuard(engagementTimeout: 0.5))
+        let session = try dualConnectingSession(preSession: Self.guardThatTimesOut)
         try peripheralConnect(session.wrapper, session.delegate)
         let dropped = session.delegate.expectDrop()
         session.peripheral.deliver(Data([0xDE, 0xAD]))
@@ -355,16 +360,17 @@ final class PresentationManagerTests: XCTestCase {
 
     /// The central client takes over and its reader's request is accepted: the engagement timeout stops.
     func testDualModeRequestOnTheCentralClientStopsTheEngagementTimeout() throws {
-        let session = try dualConnectingSession(preSession: PreSessionGuard(engagementTimeout: 0.3))
+        let session = try dualConnectingSession(preSession: Self.guardThatTimesOut)
+        let request = try readerRequest(session.delegate)
         try peripheralConnect(session.wrapper, session.delegate)
         session.wrapper.centralDidUpdate(state: .connected)
         let received = session.delegate.expect { if case .receivedRequest = $0 { true } else { false } }
-        session.central.deliver(try readerRequest(session.delegate))
+        session.central.deliver(request)
         wait(for: [received], timeout: 5)
 
         let failed = session.delegate.expect(.error)
         failed.isInverted = true
-        wait(for: [failed], timeout: 1)
+        wait(for: [failed], timeout: Self.engagementTimeout + 1)
         XCTAssertTrue(session.delegate.failures.isEmpty)
     }
 
