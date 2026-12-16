@@ -75,6 +75,7 @@ miniz_oxide = "0.7.2"
 num-bigint = "0.4.4"
 num-traits = "0.2.19"
 p256 = { version = "0.13.2", features = ["pkcs8"] }
+p384 = { version = "0.13.1", features = ["pkcs8"] }
 rand = "0.9.1"
 # default-features = false: the default `native-tls` feature links OpenSSL on
 # Android, even with `rustls-tls` enabled.
