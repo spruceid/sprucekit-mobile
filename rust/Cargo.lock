@@ -3527,6 +3527,7 @@ dependencies = [
  "openid4vp 0.1.0 (git+https://github.com/spruceid/openid4vp?branch=skit-draft18-backport)",
  "openid4vp 0.1.0 (git+https://github.com/spruceid/openid4vp?rev=995dc0e)",
  "p256",
+ "p384",
  "printpdf",
  "qrcode",
  "rand 0.9.5",

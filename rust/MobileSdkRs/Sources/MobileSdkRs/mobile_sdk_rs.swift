@@ -1968,6 +1968,8 @@ public protocol Crypto: AnyObject, Sendable {
     
     func p256Verify(certificateDer: Data, payload: Data, signature: Data)  -> VerificationResult
     
+    func p384Verify(certificateDer: Data, payload: Data, signature: Data)  -> VerificationResult
+    
 }
 open class CryptoImpl: Crypto, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -2033,6 +2035,17 @@ open func p256Verify(certificateDer: Data, payload: Data, signature: Data) -> Ve
 })
 }
     
+open func p384Verify(certificateDer: Data, payload: Data, signature: Data) -> VerificationResult  {
+    return try!  FfiConverterTypeVerificationResult_lift(try! rustCall() {
+    uniffi_mobile_sdk_rs_fn_method_crypto_p384_verify(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(certificateDer),
+        FfiConverterData.lower(payload),
+        FfiConverterData.lower(signature),$0
+    )
+})
+}
+    
 
     
 }
@@ -2075,6 +2088,34 @@ fileprivate struct UniffiCallbackInterfaceCrypto {
                     throw UniffiInternalError.unexpectedStaleHandle
                 }
                 return uniffiObj.p256Verify(
+                     certificateDer: try FfiConverterData.lift(certificateDer),
+                     payload: try FfiConverterData.lift(payload),
+                     signature: try FfiConverterData.lift(signature)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterTypeVerificationResult_lower($0) }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        p384Verify: { (
+            uniffiHandle: UInt64,
+            certificateDer: RustBuffer,
+            payload: RustBuffer,
+            signature: RustBuffer,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> VerificationResult in
+                guard let uniffiObj = try? FfiConverterTypeCrypto.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.p384Verify(
                      certificateDer: try FfiConverterData.lift(certificateDer),
                      payload: try FfiConverterData.lift(payload),
                      signature: try FfiConverterData.lift(signature)
@@ -38869,6 +38910,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_crypto_p256_verify() != 52510) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_method_crypto_p384_verify() != 63017) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_constructor_parsedcredential_from_string_with_id_and_format() != 15295) {
