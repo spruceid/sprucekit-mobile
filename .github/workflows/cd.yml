@@ -317,9 +317,20 @@ jobs:
           git tag ${{ github.event.inputs.version }} -m "${{ github.event.inputs.version }}"
           git push --tags
 
+      - name: Decide whether the release is the latest
+        id: latest
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          V: ${{ github.event.inputs.version }}
+        run: |
+          current=$(gh release view --json tagName --jq .tagName)
+          top=$(printf '%s\n' "$current" "$V" | sort -V | tail -1)
+          echo "make-latest=$([ "$top" = "$V" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
       - name: Create release and attach XCFramework and Android native symbols
         uses: ncipollo/release-action@v1
         with:
+          makeLatest: ${{ steps.latest.outputs.make-latest }}
           artifacts: "MobileSdkRsFFI.xcframework.zip,MobileSdkRs-native-symbols-${{ github.event.inputs.version }}.zip"
           tag: ${{ github.event.inputs.version }}
           name: ${{ github.event.inputs.version }}
