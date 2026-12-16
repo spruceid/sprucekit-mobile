@@ -2,8 +2,7 @@ package com.spruceid.mobile.sdk.ble
 
 /**
  * Decides what happens when a central fails in peripheral server mode before a session is
- * established, so that a stray or hostile central cannot end the presentation for the real
- * reader.
+ * established, so that the presentation stays available to the reader the user is presenting to.
  *
  * The holder cannot tell centrals apart in peripheral server mode: the Ident characteristic is
  * only checked by the mdoc in central client mode (ISO/IEC 18013-5 8.3.3.1.1.3). Any central that
