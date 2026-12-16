@@ -5270,12 +5270,16 @@ open class Holder: HolderProtocol, @unchecked Sendable {
      *
      * `trusted_verifier_roots` are the PEM CA certificates that
      * `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
-     * §5.9.3). With `None` or an empty list, no certificate is
-     * trusted. An `x509_san_dns` request must send its response to the host
-     * its certificate names, whether or not the chain is trusted; without a
-     * trusted chain it is reported as
-     * [`VerifierAuthentication::X509Unverified`]. An `x509_hash` request is
-     * refused without a trusted chain.
+     * §5.9.3). With `None` or an empty list, no certificate is trusted.
+     * An X.509 request must be a signed Request Object whose `x5c` chain is
+     * valid ([`VerifierAuthentication::X509TrustedChain`] lists the
+     * checks), with or without trusted roots. An `x509_san_dns` request must also send its
+     * response to the host its certificate names, whether or not the chain is
+     * trusted. A valid chain that does not lead to a trusted root is accepted
+     * only for `x509_san_dns`, and reported as
+     * [`VerifierAuthentication::X509Unverified`]; an `x509_hash` request is
+     * refused without a trusted chain. A refused verifier is
+     * [`OID4VPError::UntrustedVerifier`].
      * A certificate that does not parse fails construction with
      * [`OID4VPError::InvalidTrustedVerifierRoots`].
      */
@@ -10095,12 +10099,16 @@ open class Oid4vp180137: Oid4vp180137Protocol, @unchecked Sendable {
     /**
      * `trusted_verifier_roots` are the PEM CA certificates that
      * `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
-     * §5.9.3). With `None` or an empty list, no certificate is
-     * trusted. An `x509_san_dns` request must send its response to the host
-     * its certificate names, whether or not the chain is trusted; without a
-     * trusted chain it is reported as
-     * [`VerifierAuthentication::X509Unverified`]. An `x509_hash` request is
-     * refused without a trusted chain.
+     * §5.9.3). With `None` or an empty list, no certificate is trusted.
+     * An X.509 request must be a signed Request Object whose `x5c` chain is
+     * valid ([`VerifierAuthentication::X509TrustedChain`] lists the
+     * checks), with or without trusted roots. An `x509_san_dns` request must also send its
+     * response to the host its certificate names, whether or not the chain is
+     * trusted. A valid chain that does not lead to a trusted root is accepted
+     * only for `x509_san_dns`, and reported as
+     * [`VerifierAuthentication::X509Unverified`]; an `x509_hash` request is
+     * refused without a trusted chain. A refused verifier is
+     * [`OID4VP180137Error::UntrustedVerifier`].
      * A certificate that does not parse fails construction with
      * [`OID4VP180137Error::Initialization`].
      */
@@ -11325,12 +11333,17 @@ open class Oid4vp180137Facade: Oid4vp180137FacadeProtocol, @unchecked Sendable {
     /**
      * `trusted_verifier_roots` are the PEM CA certificates that X.509
      * requests (`x509_san_dns` and `x509_hash`, and draft 18 `x509_san_uri`)
-     * must chain to (OID4VP 1.0 §5.9.3). With `None` or an empty list, no certificate is
-     * trusted. An `x509_san_dns` request must send its response to the host
-     * its certificate names (draft 18 `x509_san_uri`: to the `client_id`
-     * URI itself), whether or not the chain is trusted; without a trusted
-     * chain it is reported as [`VerifierAuthentication::X509Unverified`]. An
-     * `x509_hash` request is refused without a trusted chain.
+     * must chain to (OID4VP 1.0 §5.9.3). With `None` or an empty list, no
+     * certificate is trusted. An X.509 request must be a signed Request
+     * Object whose `x5c` chain is valid
+     * ([`VerifierAuthentication::X509TrustedChain`] lists the checks), with or
+     * without trusted roots. An `x509_san_dns` request must also send its
+     * response to the host its certificate names (draft 18 `x509_san_uri`: to
+     * the `client_id` URI itself), whether or not the chain is trusted. A
+     * valid chain that does not lead to a trusted root is accepted only for
+     * those two, and reported as [`VerifierAuthentication::X509Unverified`];
+     * an `x509_hash` request is refused without a trusted chain. A refused
+     * verifier is [`Oid4vp180137FacadeError::UntrustedVerifier`].
      * A certificate that does not parse fails construction with
      * [`Oid4vp180137FacadeError::Initialization`].
      */
@@ -11676,7 +11689,8 @@ open class Oid4vpHolder: Oid4vpHolderProtocol, @unchecked Sendable {
      * `trusted_verifier_roots` are the PEM CA certificates that v1
      * `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
      * §5.9.3). See [`Holder::new`]. Draft 18 / Draft 13 sessions do not
-     * accept X.509 requests.
+     * accept X.509 requests. A refused X.509 verifier is
+     * [`Oid4vpFacadeError::UntrustedVerifier`].
      */
 public convenience init(vdcCollection: VdcCollection, trustedDids: [String], signer: Oid4vpPresentationSigner, keyId: String, contextMap: [String: String]?, keystore: KeyStore?, trustedVerifierRoots: [String]? = nil)async throws  {
     let handle =
@@ -24031,6 +24045,19 @@ public enum DcApiError: Swift.Error, Equatable, Hashable, Foundation.LocalizedEr
     )
     case InternalError(String
     )
+    /**
+     * The request uses an X.509 Client Identifier Prefix and its verifier is
+     * not trusted: the request is not signed, its `x5c` chain is not valid,
+     * or the chain does not lead to a trusted verifier root and the expected
+     * origins are not all on the host the certificate names.
+     */
+    case UntrustedVerifier(String
+    )
+    /**
+     * A trusted verifier root passed by the caller is not a PEM certificate.
+     */
+    case InvalidTrustedVerifierRoots(String
+    )
 
     
 
@@ -24066,6 +24093,12 @@ public struct FfiConverterTypeDcApiError: FfiConverterRustBuffer {
         case 2: return .InternalError(
             try FfiConverterString.read(from: &buf)
             )
+        case 3: return .UntrustedVerifier(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 4: return .InvalidTrustedVerifierRoots(
+            try FfiConverterString.read(from: &buf)
+            )
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -24085,6 +24118,16 @@ public struct FfiConverterTypeDcApiError: FfiConverterRustBuffer {
         
         case let .InternalError(v1):
             writeInt(&buf, Int32(2))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .UntrustedVerifier(v1):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .InvalidTrustedVerifierRoots(v1):
+            writeInt(&buf, Int32(4))
             FfiConverterString.write(v1, into: &buf)
             
         }
@@ -24801,6 +24844,13 @@ public enum Draft18Oid4vpError: Swift.Error, Equatable, Hashable, Foundation.Loc
     case RequestSignerNotFound
     case MetadataInitialization(String
     )
+    /**
+     * The request uses an X.509 Client Identifier Scheme and its verifier is
+     * not trusted: a request object passed by value carries no signature, so
+     * there is no certificate to check.
+     */
+    case UntrustedVerifier(String
+    )
     case Draft18PermissionRequest(Draft18PermissionRequestError
     )
     case Presentation(Draft18PresentationError
@@ -24911,33 +24961,36 @@ public struct FfiConverterTypeDraft18OID4VPError: FfiConverterRustBuffer {
         case 23: return .MetadataInitialization(
             try FfiConverterString.read(from: &buf)
             )
-        case 24: return .Draft18PermissionRequest(
+        case 24: return .UntrustedVerifier(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 25: return .Draft18PermissionRequest(
             try FfiConverterTypeDraft18PermissionRequestError.read(from: &buf)
             )
-        case 25: return .Presentation(
+        case 26: return .Presentation(
             try FfiConverterTypeDraft18PresentationError.read(from: &buf)
             )
-        case 26: return .CredentialEncoding(
+        case 27: return .CredentialEncoding(
             try FfiConverterTypeCredentialEncodingError.read(from: &buf)
             )
-        case 27: return .JsonPathParse(
+        case 28: return .JsonPathParse(
             try FfiConverterString.read(from: &buf)
             )
-        case 28: return .JsonPathResolve(
+        case 29: return .JsonPathResolve(
             try FfiConverterString.read(from: &buf)
             )
-        case 29: return .JsonPathToPointer(
+        case 30: return .JsonPathToPointer(
             try FfiConverterString.read(from: &buf)
             )
-        case 30: return .LimitDisclosure(
+        case 31: return .LimitDisclosure(
             try FfiConverterString.read(from: &buf)
             )
-        case 31: return .EmptyCredentialSubject(
+        case 32: return .EmptyCredentialSubject(
             try FfiConverterString.read(from: &buf)
             )
-        case 32: return .SelectiveDisclosureInvalidFields
-        case 33: return .SelectiveDisclosureEmptySelection
-        case 34: return .Debug(
+        case 33: return .SelectiveDisclosureInvalidFields
+        case 34: return .SelectiveDisclosureEmptySelection
+        case 35: return .Debug(
             try FfiConverterString.read(from: &buf)
             )
 
@@ -25063,56 +25116,61 @@ public struct FfiConverterTypeDraft18OID4VPError: FfiConverterRustBuffer {
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .Draft18PermissionRequest(v1):
+        case let .UntrustedVerifier(v1):
             writeInt(&buf, Int32(24))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .Draft18PermissionRequest(v1):
+            writeInt(&buf, Int32(25))
             FfiConverterTypeDraft18PermissionRequestError.write(v1, into: &buf)
             
         
         case let .Presentation(v1):
-            writeInt(&buf, Int32(25))
+            writeInt(&buf, Int32(26))
             FfiConverterTypeDraft18PresentationError.write(v1, into: &buf)
             
         
         case let .CredentialEncoding(v1):
-            writeInt(&buf, Int32(26))
+            writeInt(&buf, Int32(27))
             FfiConverterTypeCredentialEncodingError.write(v1, into: &buf)
             
         
         case let .JsonPathParse(v1):
-            writeInt(&buf, Int32(27))
-            FfiConverterString.write(v1, into: &buf)
-            
-        
-        case let .JsonPathResolve(v1):
             writeInt(&buf, Int32(28))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .JsonPathToPointer(v1):
+        case let .JsonPathResolve(v1):
             writeInt(&buf, Int32(29))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .LimitDisclosure(v1):
+        case let .JsonPathToPointer(v1):
             writeInt(&buf, Int32(30))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .EmptyCredentialSubject(v1):
+        case let .LimitDisclosure(v1):
             writeInt(&buf, Int32(31))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case .SelectiveDisclosureInvalidFields:
+        case let .EmptyCredentialSubject(v1):
             writeInt(&buf, Int32(32))
+            FfiConverterString.write(v1, into: &buf)
+            
         
-        
-        case .SelectiveDisclosureEmptySelection:
+        case .SelectiveDisclosureInvalidFields:
             writeInt(&buf, Int32(33))
         
         
-        case let .Debug(v1):
+        case .SelectiveDisclosureEmptySelection:
             writeInt(&buf, Int32(34))
+        
+        
+        case let .Debug(v1):
+            writeInt(&buf, Int32(35))
             FfiConverterString.write(v1, into: &buf)
             
         }
@@ -28197,6 +28255,14 @@ public enum Oid4vp180137Error: Swift.Error, Equatable, Hashable, Foundation.Loca
     )
     case ResponseProcessing(String
     )
+    /**
+     * The request uses an X.509 Client Identifier Prefix and its verifier is
+     * not trusted: the request is not signed, its `x5c` chain is not valid,
+     * or the chain does not lead to a trusted verifier root and the response
+     * goes to a host the certificate does not name.
+     */
+    case UntrustedVerifier(String
+    )
 
     
 
@@ -28235,6 +28301,9 @@ public struct FfiConverterTypeOID4VP180137Error: FfiConverterRustBuffer {
         case 3: return .ResponseProcessing(
             try FfiConverterString.read(from: &buf)
             )
+        case 4: return .UntrustedVerifier(
+            try FfiConverterString.read(from: &buf)
+            )
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -28259,6 +28328,11 @@ public struct FfiConverterTypeOID4VP180137Error: FfiConverterRustBuffer {
         
         case let .ResponseProcessing(v1):
             writeInt(&buf, Int32(3))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .UntrustedVerifier(v1):
+            writeInt(&buf, Int32(4))
             FfiConverterString.write(v1, into: &buf)
             
         }
@@ -28332,6 +28406,14 @@ public enum Oid4vpError: Swift.Error, Equatable, Hashable, Foundation.LocalizedE
     case MetadataInitialization(String
     )
     case InvalidTrustedVerifierRoots(String
+    )
+    /**
+     * The request uses an X.509 Client Identifier Prefix and its verifier is
+     * not trusted: the request is not signed, its `x5c` chain is not valid,
+     * or the chain does not lead to a trusted verifier root and the response
+     * goes to a host the certificate does not name.
+     */
+    case UntrustedVerifier(String
     )
     case PermissionRequest(PermissionRequestError
     )
@@ -28444,30 +28526,33 @@ public struct FfiConverterTypeOID4VPError: FfiConverterRustBuffer {
         case 24: return .InvalidTrustedVerifierRoots(
             try FfiConverterString.read(from: &buf)
             )
-        case 25: return .PermissionRequest(
+        case 25: return .UntrustedVerifier(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 26: return .PermissionRequest(
             try FfiConverterTypePermissionRequestError.read(from: &buf)
             )
-        case 26: return .Presentation(
+        case 27: return .Presentation(
             try FfiConverterTypePresentationError.read(from: &buf)
             )
-        case 27: return .CredentialEncoding(
+        case 28: return .CredentialEncoding(
             try FfiConverterTypeCredentialEncodingError.read(from: &buf)
             )
-        case 28: return .JsonPathParse(
+        case 29: return .JsonPathParse(
             try FfiConverterString.read(from: &buf)
             )
-        case 29: return .JsonPathResolve(
+        case 30: return .JsonPathResolve(
             try FfiConverterString.read(from: &buf)
             )
-        case 30: return .JsonPathToPointer(
+        case 31: return .JsonPathToPointer(
             try FfiConverterString.read(from: &buf)
             )
-        case 31: return .EmptyCredentialSubject(
+        case 32: return .EmptyCredentialSubject(
             try FfiConverterString.read(from: &buf)
             )
-        case 32: return .SelectiveDisclosureInvalidFields
-        case 33: return .SelectiveDisclosureEmptySelection
-        case 34: return .Debug(
+        case 33: return .SelectiveDisclosureInvalidFields
+        case 34: return .SelectiveDisclosureEmptySelection
+        case 35: return .Debug(
             try FfiConverterString.read(from: &buf)
             )
 
@@ -28598,51 +28683,56 @@ public struct FfiConverterTypeOID4VPError: FfiConverterRustBuffer {
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .PermissionRequest(v1):
+        case let .UntrustedVerifier(v1):
             writeInt(&buf, Int32(25))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .PermissionRequest(v1):
+            writeInt(&buf, Int32(26))
             FfiConverterTypePermissionRequestError.write(v1, into: &buf)
             
         
         case let .Presentation(v1):
-            writeInt(&buf, Int32(26))
+            writeInt(&buf, Int32(27))
             FfiConverterTypePresentationError.write(v1, into: &buf)
             
         
         case let .CredentialEncoding(v1):
-            writeInt(&buf, Int32(27))
+            writeInt(&buf, Int32(28))
             FfiConverterTypeCredentialEncodingError.write(v1, into: &buf)
             
         
         case let .JsonPathParse(v1):
-            writeInt(&buf, Int32(28))
-            FfiConverterString.write(v1, into: &buf)
-            
-        
-        case let .JsonPathResolve(v1):
             writeInt(&buf, Int32(29))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .JsonPathToPointer(v1):
+        case let .JsonPathResolve(v1):
             writeInt(&buf, Int32(30))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .EmptyCredentialSubject(v1):
+        case let .JsonPathToPointer(v1):
             writeInt(&buf, Int32(31))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case .SelectiveDisclosureInvalidFields:
+        case let .EmptyCredentialSubject(v1):
             writeInt(&buf, Int32(32))
+            FfiConverterString.write(v1, into: &buf)
+            
         
-        
-        case .SelectiveDisclosureEmptySelection:
+        case .SelectiveDisclosureInvalidFields:
             writeInt(&buf, Int32(33))
         
         
-        case let .Debug(v1):
+        case .SelectiveDisclosureEmptySelection:
             writeInt(&buf, Int32(34))
+        
+        
+        case let .Debug(v1):
+            writeInt(&buf, Int32(35))
             FfiConverterString.write(v1, into: &buf)
             
         }
@@ -29130,6 +29220,14 @@ public enum Oid4vp180137FacadeError: Swift.Error, Equatable, Hashable, Foundatio
     )
     case Initialization(String
     )
+    /**
+     * The request uses an X.509 Client Identifier Prefix and its verifier is
+     * not trusted: the request is not signed, its `x5c` chain is not valid,
+     * or the chain does not lead to a trusted verifier root and the response
+     * goes to a host the certificate does not name.
+     */
+    case UntrustedVerifier(String
+    )
 
     
 
@@ -29172,6 +29270,9 @@ public struct FfiConverterTypeOid4vp180137FacadeError: FfiConverterRustBuffer {
         case 5: return .Initialization(
             try FfiConverterString.read(from: &buf)
             )
+        case 6: return .UntrustedVerifier(
+            try FfiConverterString.read(from: &buf)
+            )
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -29207,6 +29308,11 @@ public struct FfiConverterTypeOid4vp180137FacadeError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(5))
             FfiConverterString.write(v1, into: &buf)
             
+        
+        case let .UntrustedVerifier(v1):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(v1, into: &buf)
+            
         }
     }
 }
@@ -29239,6 +29345,15 @@ public enum Oid4vpFacadeError: Swift.Error, Equatable, Hashable, Foundation.Loca
     case V1(Oid4vpError
     )
     case Draft18(Draft18Oid4vpError
+    )
+    /**
+     * The request uses an X.509 Client Identifier Prefix and its verifier is
+     * not trusted: the request is not signed, its `x5c` chain is not valid,
+     * or the chain does not lead to a trusted verifier root and the response
+     * goes to a host the certificate does not name. Never wrapped in
+     * [`Oid4vpFacadeError::V1`] or [`Oid4vpFacadeError::Draft18`].
+     */
+    case UntrustedVerifier(String
     )
 
     
@@ -29281,6 +29396,9 @@ public struct FfiConverterTypeOid4vpFacadeError: FfiConverterRustBuffer {
         case 6: return .Draft18(
             try FfiConverterTypeDraft18OID4VPError.read(from: &buf)
             )
+        case 7: return .UntrustedVerifier(
+            try FfiConverterString.read(from: &buf)
+            )
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -29318,6 +29436,11 @@ public struct FfiConverterTypeOid4vpFacadeError: FfiConverterRustBuffer {
         case let .Draft18(v1):
             writeInt(&buf, Int32(6))
             FfiConverterTypeDraft18OID4VPError.write(v1, into: &buf)
+            
+        
+        case let .UntrustedVerifier(v1):
+            writeInt(&buf, Int32(7))
+            FfiConverterString.write(v1, into: &buf)
             
         }
     }
@@ -32544,17 +32667,32 @@ public enum VerifierAuthentication: Equatable, Hashable {
     
     /**
      * `x509_san_dns` / `x509_hash` (and draft 18 `x509_san_dns` /
-     * `x509_san_uri`): the `x5c` chain was validated to a configured trust
-     * root.
+     * `x509_san_uri`): the Request Object is signed by the `x5c` leaf, and
+     * the chain was validated to a configured trust root (RFC 5280 path
+     * validation): every certificate within its validity period, each issuer
+     * signature, CA and path length constraints, name constraints of every CA
+     * in the path (DNS, directory and URI names), and no unrecognized
+     * critical extension.
+     *
+     * Not checked: revocation (no CRL or OCSP lookup), and the leaf's
+     * extendedKeyUsage (OID4VP 1.0 defines none for verifiers).
      */
     case x509TrustedChain
     /**
-     * An X.509 prefix whose chain does not lead to a configured trust root
-     * (or none are configured), accepted only because the response goes to
-     * the host the certificate names (OID4VP 1.0 §5.9.3); or a request that
-     * skipped client authentication. No trusted root vouches for this
-     * verifier, so treat it as unauthenticated: name it by the host its
-     * response goes to, not by its `client_id`.
+     * An `x509_san_dns` (or draft 18 `x509_san_uri`) request whose signed
+     * chain is sound but does not lead to a configured trust root (or none
+     * are configured), accepted only because the response goes to the host
+     * the certificate names (OID4VP 1.0 §5.9.3, which itself requires a
+     * trusted chain). No trusted root vouches for this verifier, so treat it
+     * as unauthenticated: name it by the host its response goes to, not by
+     * its `client_id`.
+     *
+     * Also reported for an X.509 prefix by a [`PermissionRequest`] built
+     * with [`PermissionRequest::new`], which does not know whether the
+     * request was verified.
+     *
+     * [`PermissionRequest`]: super::permission_request::PermissionRequest
+     * [`PermissionRequest::new`]: super::permission_request::PermissionRequest::new
      */
     case x509Unverified
     /**
@@ -37799,12 +37937,15 @@ public func getOid4vpVersion(request: String) -> Oid4vpVersion  {
  *
  * `trusted_verifier_roots` are the PEM CA certificates that `x509_san_dns`
  * and `x509_hash` requests must chain to (OID4VP 1.0 §5.9.3). With `None` or
- * an empty list, no certificate is trusted. A certificate that does not chain
- * to a root is accepted only when every `expected_origins` entry, and so the
- * calling `origin`, is on the host it names (`x509_san_dns`), and is reported
- * as [`VerifierAuthentication::X509Unverified`]; otherwise, and always for
- * `x509_hash`, the request is refused. A certificate that does not parse
- * fails the call with [`DcApiError::InternalError`].
+ * an empty list, no certificate is trusted. An X.509 request must be signed,
+ * with a valid `x5c` chain ([`VerifierAuthentication::X509TrustedChain`]
+ * lists the checks), with or without trusted roots. A valid chain that does
+ * not lead to a root is accepted only when every `expected_origins` entry,
+ * and so the calling `origin`, is on the host it names (`x509_san_dns`), and
+ * is reported as [`VerifierAuthentication::X509Unverified`]; otherwise, and
+ * always for `x509_hash`, the request is refused with
+ * [`DcApiError::UntrustedVerifier`]. A certificate that does not parse fails
+ * the call with [`DcApiError::InvalidTrustedVerifierRoots`].
  */
 public func handleDcApiRequest(dcqlCredentialId: String, mdoc: Mdoc, origin: String, requestJson: String, trustedVerifierRoots: [String]? = nil)async throws  -> InProgressRequestDcApi  {
     return
@@ -38071,7 +38212,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_func_get_oid4vp_version() != 38672) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_func_handle_dc_api_request() != 5229) {
+    if (uniffi_mobile_sdk_rs_checksum_func_handle_dc_api_request() != 65037) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_func_build_annex_c_response() != 28837) {
@@ -39244,7 +39385,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_constructor_draft18delegatedverifier_new_client() != 39564) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new() != 60157) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new() != 30747) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new_with_credentials() != 57648) {
@@ -39256,7 +39397,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new_with_providers() != 55022) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new() != 46367) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new() != 36307) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new_with_credentials() != 53783) {
@@ -39268,10 +39409,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new_with_providers() != 41853) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vp180137_new() != 49610) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vp180137_new() != 13717) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vp180137facade_new() != 59783) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vp180137facade_new() != 33516) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_constructor_delegatedverifier_new_client() != 46518) {

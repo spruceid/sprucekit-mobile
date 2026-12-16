@@ -18,13 +18,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
@@ -48,8 +53,6 @@ import com.spruceid.mobilesdkexample.utils.activityHiltViewModel
 import com.spruceid.mobilesdkexample.viewmodels.FileData
 import com.spruceid.mobilesdkexample.viewmodels.TrustedCertificatesViewModel
 import kotlinx.coroutines.launch
-import java.io.BufferedReader
-import java.io.InputStreamReader
 
 @Composable
 fun VerifierSettingsTrustedCertificatesView(
@@ -123,7 +126,10 @@ fun VerifierSettingsTrustedCertificatesBody() {
 
 data class CertificateListItem(val id: Long, val name: String, val content: String)
 
-/** A list of PEM certificates with "+ New Certificate" (file picker) and delete. */
+/**
+ * A list of PEM certificates with "+ New Certificate" (file picker) and delete. A picked PEM or DER
+ * certificate is stored as PEM; any other file is refused with a dialog.
+ */
 @Composable
 fun TrustedCertificatesListBody(
     certificates: List<CertificateListItem>,
@@ -134,19 +140,24 @@ fun TrustedCertificatesListBody(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var importError by remember { mutableStateOf<String?>(null) }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri>? ->
         uris?.let {
+            val refused = mutableListOf<String>()
             val selectedFiles = it.mapNotNull { uri ->
-                val name = getFileName(context, uri)
-                val content = readFileContent(context, uri)
-                if (name != null && content != null) {
-                    FileData(name, content)
-                } else {
+                val name = getFileName(context, uri) ?: "Unknown Name"
+                try {
+                    FileData(name, readCertificateFile(context, uri))
+                } catch (e: CertificateFileException) {
+                    refused.add("$name: ${e.message}")
                     null
                 }
+            }
+            if (refused.isNotEmpty()) {
+                importError = refused.joinToString("\n")
             }
 
             selectedFiles.forEach { file ->
@@ -155,6 +166,16 @@ fun TrustedCertificatesListBody(
                 }
             }
         }
+    }
+    importError?.let { message ->
+        AlertDialog(
+            onDismissRequest = { importError = null },
+            confirmButton = {
+                TextButton(onClick = { importError = null }) { Text("OK") }
+            },
+            title = { Text("Certificate not added") },
+            text = { Text(message) }
+        )
     }
     Row(
         modifier = Modifier
@@ -246,14 +267,18 @@ fun TrustedCertificatesListBody(
     }
 }
 
-fun readFileContent(context: Context, uri: Uri): String? {
-    return try {
-        context.contentResolver.openInputStream(uri)?.use { inputStream ->
-            BufferedReader(InputStreamReader(inputStream)).readText()
-        }
+/**
+ * The certificates in the file at [uri], as PEM (see [certificateFileToPem]).
+ *
+ * @throws CertificateFileException when the file can't be read or holds no certificate.
+ */
+fun readCertificateFile(context: Context, uri: Uri): String {
+    val bytes = try {
+        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
     } catch (e: Exception) {
-        "Error reading file: ${e.message}"
-    }
+        throw CertificateFileException("The file could not be read: ${e.message}")
+    } ?: throw CertificateFileException("The file could not be read.")
+    return certificateFileToPem(bytes)
 }
 
 fun getFileName(context: Context, uri: Uri): String? {

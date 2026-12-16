@@ -169,12 +169,16 @@ impl Holder {
     ///
     /// `trusted_verifier_roots` are the PEM CA certificates that
     /// `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
-    /// §5.9.3). With `None` or an empty list, no certificate is
-    /// trusted. An `x509_san_dns` request must send its response to the host
-    /// its certificate names, whether or not the chain is trusted; without a
-    /// trusted chain it is reported as
-    /// [`VerifierAuthentication::X509Unverified`]. An `x509_hash` request is
-    /// refused without a trusted chain.
+    /// §5.9.3). With `None` or an empty list, no certificate is trusted.
+    /// An X.509 request must be a signed Request Object whose `x5c` chain is
+    /// valid ([`VerifierAuthentication::X509TrustedChain`] lists the
+    /// checks), with or without trusted roots. An `x509_san_dns` request must also send its
+    /// response to the host its certificate names, whether or not the chain is
+    /// trusted. A valid chain that does not lead to a trusted root is accepted
+    /// only for `x509_san_dns`, and reported as
+    /// [`VerifierAuthentication::X509Unverified`]; an `x509_hash` request is
+    /// refused without a trusted chain. A refused verifier is
+    /// [`OID4VPError::UntrustedVerifier`].
     /// A certificate that does not parse fails construction with
     /// [`OID4VPError::InvalidTrustedVerifierRoots`].
     #[uniffi::constructor(default(trusted_verifier_roots = None))]
@@ -322,22 +326,18 @@ impl Holder {
 
                 let (request, x509_trust) =
                     verifier_trust::with_x509_trust(self.validate_request(url)).await;
-                let request =
-                    request.map_err(|e| OID4VPError::RequestValidation(format!("{e:?}")))?;
+                let request = request.map_err(OID4VPError::request_validation)?;
                 let verifier_authentication =
                     VerifierAuthentication::authenticated(client_id_scheme(&request), x509_trust);
                 (request, verifier_authentication)
             }
-            // A pre-parsed request object skips client authentication: nothing
-            // about its `client_id` was checked, so an X.509 one is held to the
-            // §5.9.3 fallback.
+            // A pre-parsed request object carries no signature, so nothing about
+            // its `client_id` can be checked: an X.509 one is refused.
             AuthRequest::Request(req) => {
-                verifier_trust::check_unsigned_x509_request(
-                    client_id_scheme(&req),
-                    req.client_id().map(|id| id.0.as_str()),
-                    req.return_uri(),
-                )
-                .map_err(|e| OID4VPError::RequestValidation(format!("{e:#}")))?;
+                verifier_trust::check_unsigned_x509_request(client_id_scheme(&req))
+                    .map_err(OID4VPError::request_validation)?;
+                client_auth::refuse_redirect_uri_with_response_uri(&req)
+                    .map_err(OID4VPError::request_validation)?;
                 let verifier_authentication =
                     VerifierAuthentication::unauthenticated(client_id_scheme(&req));
                 (*req, verifier_authentication)
@@ -695,8 +695,7 @@ impl RequestVerifier for Holder {
     ) -> anyhow::Result<()> {
         log::debug!("Verifying x509_san_dns request.");
 
-        let request_jwt =
-            request_jwt.context("request JWT is required for x509_san_dns verification")?;
+        let request_jwt = verifier_trust::signed_request_jwt("x509_san_dns", request_jwt)?;
 
         client_auth::ensure_signed(&request_jwt)?;
 
@@ -723,8 +722,7 @@ impl RequestVerifier for Holder {
     ) -> anyhow::Result<()> {
         log::debug!("Verifying x509_hash request.");
 
-        let request_jwt =
-            request_jwt.context("request JWT is required for x509_hash verification")?;
+        let request_jwt = verifier_trust::signed_request_jwt("x509_hash", request_jwt)?;
 
         client_auth::ensure_signed(&request_jwt)?;
 
@@ -3254,12 +3252,10 @@ pub(crate) mod tests {
         assert_untrusted_chain(&err);
     }
 
-    /// A pre-parsed request object skips client authentication, so it never
-    /// reports a trusted chain, even with roots configured, and an X.509 one is
-    /// held to the §5.9.3 fallback: `x509_san_dns` only for its own host,
-    /// `x509_hash` never.
+    /// A pre-parsed request object carries no signature, so an X.509 one is
+    /// refused as untrusted, even on its own host and with roots configured.
     #[tokio::test]
-    async fn pre_parsed_requests_are_never_trusted() {
+    async fn pre_parsed_x509_requests_are_refused() {
         let pki = TestPki::new("bank.example");
         let holder = holder_with_roots(Some(vec![pki.root.pem()])).await.unwrap();
         let pre_parsed = |claims: serde_json::Value| {
@@ -3268,16 +3264,8 @@ pub(crate) mod tests {
 
         let mut own_host = x509_request_claims("x509_san_dns:bank.example");
         own_host["response_uri"] = json!("https://bank.example/post");
-        let permission_request = holder
-            .authorization_request(pre_parsed(own_host))
-            .await
-            .unwrap();
-        assert_eq!(
-            permission_request.verifier_authentication(),
-            VerifierAuthentication::X509Unverified
-        );
-
         for claims in [
+            own_host,
             x509_request_claims("x509_san_dns:bank.example"),
             x509_request_claims(&x509_hash_client_id(&pki.leaf)),
         ] {
@@ -3285,7 +3273,7 @@ pub(crate) mod tests {
                 .authorization_request(pre_parsed(claims))
                 .await
                 .expect_err("an unsigned X.509 request was accepted");
-            assert!(format!("{err}").contains("not trusted"), "{err}");
+            assert!(matches!(err, OID4VPError::UntrustedVerifier(_)), "{err}");
         }
 
         let permission_request = holder

@@ -90,8 +90,7 @@ impl RequestVerifier for WalletActivity {
         decoded_request: &AuthorizationRequestObject,
         request_jwt: Option<String>,
     ) -> Result<()> {
-        let request_jwt =
-            request_jwt.context("request JWT is required for x509_san_dns verification")?;
+        let request_jwt = verifier_trust::signed_request_jwt("x509_san_dns", request_jwt)?;
         // The calling origin must be in `expected_origins`: the crate's
         // fallback for a certificate that does not chain to the trusted
         // verifier roots relies on it, accepting the request (as
@@ -115,8 +114,7 @@ impl RequestVerifier for WalletActivity {
         request_jwt: Option<String>,
     ) -> Result<()> {
         log::debug!("Verifying x509_hash request.");
-        let request_jwt =
-            request_jwt.context("request JWT is required for x509_hash verification")?;
+        let request_jwt = verifier_trust::signed_request_jwt("x509_hash", request_jwt)?;
         self.check_expected_origins(decoded_request)?;
         // OID4VP 1.0 §5.9.3: the chain must lead to the trusted verifier
         // roots. A hash names no host to fall back on.
@@ -153,12 +151,15 @@ impl RequestVerifier for WalletActivity {
 ///
 /// `trusted_verifier_roots` are the PEM CA certificates that `x509_san_dns`
 /// and `x509_hash` requests must chain to (OID4VP 1.0 §5.9.3). With `None` or
-/// an empty list, no certificate is trusted. A certificate that does not chain
-/// to a root is accepted only when every `expected_origins` entry, and so the
-/// calling `origin`, is on the host it names (`x509_san_dns`), and is reported
-/// as [`VerifierAuthentication::X509Unverified`]; otherwise, and always for
-/// `x509_hash`, the request is refused. A certificate that does not parse
-/// fails the call with [`DcApiError::InternalError`].
+/// an empty list, no certificate is trusted. An X.509 request must be signed,
+/// with a valid `x5c` chain ([`VerifierAuthentication::X509TrustedChain`]
+/// lists the checks), with or without trusted roots. A valid chain that does
+/// not lead to a root is accepted only when every `expected_origins` entry,
+/// and so the calling `origin`, is on the host it names (`x509_san_dns`), and
+/// is reported as [`VerifierAuthentication::X509Unverified`]; otherwise, and
+/// always for `x509_hash`, the request is refused with
+/// [`DcApiError::UntrustedVerifier`]. A certificate that does not parse fails
+/// the call with [`DcApiError::InvalidTrustedVerifierRoots`].
 #[uniffi::export(async_runtime = "tokio", default(trusted_verifier_roots = None))]
 pub async fn handle_dc_api_request(
     dcql_credential_id: String,
@@ -169,7 +170,7 @@ pub async fn handle_dc_api_request(
 ) -> Result<InProgressRequestDcApi, DcApiError> {
     let trusted_verifier_roots =
         verifier_trust::parse_trusted_verifier_roots(trusted_verifier_roots.as_deref())
-            .map_err(DcApiError::internal_error)?;
+            .map_err(|e| DcApiError::InvalidTrustedVerifierRoots(format!("{e:#}")))?;
     let wallet_activity = WalletActivity {
         http_client: HttpClient::shared(),
         origin: origin.clone(),
@@ -186,7 +187,7 @@ pub async fn handle_dc_api_request(
         verifier_trust::with_x509_trust(request.clone().validate(&wallet_activity)).await;
     let request_object = request_object
         .context("the request is could not be verified")
-        .map_err(DcApiError::invalid_request)?;
+        .map_err(DcApiError::request_validation)?;
     let verifier_authentication = VerifierAuthentication::authenticated(
         request_object
             .client_id_scheme()
@@ -302,11 +303,28 @@ impl InProgressRequestDcApi {
 pub enum DcApiError {
     InvalidRequest(String),
     InternalError(String),
+    /// The request uses an X.509 Client Identifier Prefix and its verifier is
+    /// not trusted: the request is not signed, its `x5c` chain is not valid,
+    /// or the chain does not lead to a trusted verifier root and the expected
+    /// origins are not all on the host the certificate names.
+    UntrustedVerifier(String),
+    /// A trusted verifier root passed by the caller is not a PEM certificate.
+    InvalidTrustedVerifierRoots(String),
 }
 
 impl DcApiError {
     fn invalid_request<E: fmt::Display>(error: E) -> Self {
         Self::InvalidRequest(format!("{error:#}"))
+    }
+
+    /// A request that failed validation: [`DcApiError::UntrustedVerifier`]
+    /// when the verifier is refused as untrusted.
+    fn request_validation(error: anyhow::Error) -> Self {
+        if verifier_trust::is_untrusted_verifier(&error) {
+            Self::UntrustedVerifier(format!("{error:#}"))
+        } else {
+            Self::invalid_request(error)
+        }
     }
 
     fn internal_error<E: fmt::Display>(error: E) -> Self {
@@ -317,6 +335,8 @@ impl DcApiError {
         match self {
             DcApiError::InvalidRequest(s) => s,
             DcApiError::InternalError(s) => s,
+            DcApiError::UntrustedVerifier(s) => s,
+            DcApiError::InvalidTrustedVerifierRoots(s) => s,
         }
     }
 
@@ -324,6 +344,8 @@ impl DcApiError {
         match self {
             DcApiError::InvalidRequest(_) => "InvalidRequest",
             DcApiError::InternalError(_) => "InternalError",
+            DcApiError::UntrustedVerifier(_) => "UntrustedVerifier",
+            DcApiError::InvalidTrustedVerifierRoots(_) => "InvalidTrustedVerifierRoots",
         }
     }
 }
@@ -443,7 +465,7 @@ mod test {
                     .await
                     .err()
                     .expect("a request with an untrusted chain was accepted");
-                assert!(matches!(err, DcApiError::InvalidRequest(_)), "{err}");
+                assert!(matches!(err, DcApiError::UntrustedVerifier(_)), "{err}");
             }
         }
 
@@ -486,7 +508,10 @@ mod test {
                 .await
                 .err()
                 .expect("an invalid trusted verifier root was accepted");
-            assert!(matches!(err, DcApiError::InternalError(_)), "{err}");
+            assert!(
+                matches!(err, DcApiError::InvalidTrustedVerifierRoots(_)),
+                "{err}"
+            );
         }
     }
 
