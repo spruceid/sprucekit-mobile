@@ -58,7 +58,9 @@ import com.spruceid.mobile.sdk.rs.Draft18ResponseOptions
 import com.spruceid.mobile.sdk.rs.Oid4vpVersion
 import com.spruceid.mobile.sdk.rs.Holder
 import com.spruceid.mobile.sdk.rs.ParsedCredential
+import com.spruceid.mobile.sdk.rs.Oid4vpException
 import com.spruceid.mobile.sdk.rs.PermissionRequest
+import com.spruceid.mobile.sdk.rs.PermissionRequestException
 import com.spruceid.mobile.sdk.rs.PermissionResponse
 import com.spruceid.mobile.sdk.rs.PresentableCredential
 import com.spruceid.mobile.sdk.rs.PresentationSigner
@@ -186,6 +188,9 @@ fun HandleOID4VPView(
     }
     var state by remember { mutableStateOf(OID4VPState.None) }
     var error by remember { mutableStateOf<OID4VPError?>(null) }
+    // A v1 request without a matching credential: nothing is sent unless the user declines.
+    var canDeclineUnmatched by remember { mutableStateOf(false) }
+    var declining by remember { mutableStateOf(false) }
 
     // Track selective disclosure progress for multiple credentials
     var currentDisclosureIndex by remember { mutableIntStateOf(0) }
@@ -375,6 +380,8 @@ fun HandleOID4VPView(
                     }
                 }
             } catch (e: Exception) {
+                canDeclineUnmatched = e is Oid4vpException.PermissionRequest &&
+                    e.v1 is PermissionRequestException.NoCredentialsFound
                 error = OID4VPError(
                     oid4vpErrorTitle(e),
                     oid4vpErrorDetails(e)
@@ -387,6 +394,28 @@ fun HandleOID4VPView(
             ErrorView(
                 errorTitle = error!!.title,
                 errorDetails = error!!.details,
+                note = if (canDeclineUnmatched) {
+                    "Declining tells the verifier that you won't share anything. Closing sends nothing."
+                } else {
+                    null
+                },
+                declineEnabled = !declining,
+                onDecline = if (canDeclineUnmatched) {
+                    {
+                        declining = true
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) { holder!!.denyUnmatchedRequest() }
+                                onBack()
+                            } catch (_: Exception) {
+                                Toast.showError("Failed to decline the request")
+                                declining = false
+                            }
+                        }
+                    }
+                } else {
+                    null
+                },
                 onClose = { onBack() }
             )
 

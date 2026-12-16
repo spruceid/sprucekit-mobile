@@ -7,8 +7,11 @@ pub mod facade;
 pub(crate) mod field_path;
 pub mod holder;
 pub mod iso_18013_7;
+pub(crate) mod latest_unmatched;
 pub mod permission_request;
 pub mod presentation;
+#[cfg(test)]
+mod request_validation_tests;
 #[cfg(test)]
 pub(crate) mod test_x509;
 pub(crate) mod type_values;

@@ -5217,6 +5217,20 @@ public protocol HolderProtocol: AnyObject, Sendable {
     
     func denyPermission(request: PermissionRequest) async throws  -> Url?
     
+    /**
+     * Tell the verifier of the last request refused with
+     * [`PermissionRequestError::NoCredentialsFound`] that the user declined
+     * it, as [`Holder::deny_permission`] does, and return the verifier's
+     * `redirect_uri`, if any.
+     *
+     * Call it only after the user chose to decline: the holder sends nothing
+     * for such a request on its own. The request can be declined once, or
+     * again if sending failed, and only until the next
+     * [`Holder::authorization_request`] call. Otherwise this returns
+     * [`OID4VPError::AuthorizationRequestNotFound`].
+     */
+    func denyUnmatchedRequest() async throws  -> Url?
+    
     func submitPermissionResponse(response: PermissionResponse) async throws  -> Url?
     
 }
@@ -5414,6 +5428,35 @@ open func denyPermission(request: PermissionRequest)async throws  -> Url?  {
                 uniffi_mobile_sdk_rs_fn_method_holder_deny_permission(
                     self.uniffiCloneHandle(),
                     FfiConverterTypePermissionRequest_lower(request)
+                )
+            },
+            pollFunc: ffi_mobile_sdk_rs_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mobile_sdk_rs_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mobile_sdk_rs_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionTypeUrl.lift,
+            errorHandler: FfiConverterTypeOID4VPError_lift
+        )
+}
+    
+    /**
+     * Tell the verifier of the last request refused with
+     * [`PermissionRequestError::NoCredentialsFound`] that the user declined
+     * it, as [`Holder::deny_permission`] does, and return the verifier's
+     * `redirect_uri`, if any.
+     *
+     * Call it only after the user chose to decline: the holder sends nothing
+     * for such a request on its own. The request can be declined once, or
+     * again if sending failed, and only until the next
+     * [`Holder::authorization_request`] call. Otherwise this returns
+     * [`OID4VPError::AuthorizationRequestNotFound`].
+     */
+open func denyUnmatchedRequest()async throws  -> Url?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mobile_sdk_rs_fn_method_holder_deny_unmatched_request(
+                    self.uniffiCloneHandle()
+                    
                 )
             },
             pollFunc: ffi_mobile_sdk_rs_rust_future_poll_rust_buffer,
@@ -11622,6 +11665,20 @@ public func FfiConverterTypeOid4vp180137Session_lower(_ value: Oid4vp180137Sessi
 
 public protocol Oid4vpHolderProtocol: AnyObject, Sendable {
     
+    /**
+     * Tell the verifier of the last OID4VP 1.0 request that a `start*` call
+     * refused with [`PermissionRequestError::NoCredentialsFound`] that the
+     * user declined it, and return the verifier's `redirect_uri`, if any.
+     * See [`Holder::deny_unmatched_request`].
+     *
+     * Call it only after the user chose to decline: nothing is sent for such
+     * a request on its own. The request can be declined once, or again if
+     * sending failed, and only until the next request starts. Otherwise, and
+     * for Draft 18 / Draft 13 requests, this returns
+     * [`OID4VPError::AuthorizationRequestNotFound`].
+     */
+    func denyUnmatchedRequest() async throws  -> Url?
+    
     func newDraft18Holder() async throws  -> Draft18Holder
     
     func newV1Holder() async throws  -> Holder
@@ -11786,6 +11843,35 @@ public static func newWithProviders(vdcCollection: VdcCollection, trustedDids: [
 }
     
 
+    
+    /**
+     * Tell the verifier of the last OID4VP 1.0 request that a `start*` call
+     * refused with [`PermissionRequestError::NoCredentialsFound`] that the
+     * user declined it, and return the verifier's `redirect_uri`, if any.
+     * See [`Holder::deny_unmatched_request`].
+     *
+     * Call it only after the user chose to decline: nothing is sent for such
+     * a request on its own. The request can be declined once, or again if
+     * sending failed, and only until the next request starts. Otherwise, and
+     * for Draft 18 / Draft 13 requests, this returns
+     * [`OID4VPError::AuthorizationRequestNotFound`].
+     */
+open func denyUnmatchedRequest()async throws  -> Url?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mobile_sdk_rs_fn_method_oid4vpholder_deny_unmatched_request(
+                    self.uniffiCloneHandle()
+                    
+                )
+            },
+            pollFunc: ffi_mobile_sdk_rs_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mobile_sdk_rs_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mobile_sdk_rs_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionTypeUrl.lift,
+            errorHandler: FfiConverterTypeOid4vpFacadeError_lift
+        )
+}
     
 open func newDraft18Holder()async throws  -> Draft18Holder  {
     return
@@ -38959,6 +39045,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_dynamiccredentialprovider_issue() != 18116) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_mobile_sdk_rs_checksum_method_oid4vpholder_deny_unmatched_request() != 65519) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vpholder_new_draft18_holder() != 23738) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -39044,6 +39133,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_holder_deny_permission() != 37955) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_method_holder_deny_unmatched_request() != 62466) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_holder_submit_permission_response() != 15226) {

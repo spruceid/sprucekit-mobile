@@ -109,6 +109,9 @@ struct HandleOID4VPView: View {
     @State private var allSelectedFields: [[String]] = []
 
     @State private var err: OID4VPError?
+    // A v1 request without a matching credential: nothing is sent unless the user declines.
+    @State private var canDeclineUnmatched = false
+    @State private var declining = false
     @State private var state = OID4VPState.none
 
     func credentialTitle(parsedCredential: ParsedCredential) -> String {
@@ -285,10 +288,25 @@ struct HandleOID4VPView: View {
                 state = .err
             }
         } catch {
+            canDeclineUnmatched =
+                (error as? Oid4vpError) == .PermissionRequest(.NoCredentialsFound)
             err = OID4VPError(
                 title: oid4vpErrorTitle(error),
                 details: oid4vpErrorDetails(error))
             state = .err
+        }
+    }
+
+    func declineUnmatchedRequest() {
+        declining = true
+        Task {
+            do {
+                _ = try await holder?.denyUnmatchedRequest()
+                back()
+            } catch {
+                ToastManager.shared.showError(message: "Failed to decline the request")
+                declining = false
+            }
         }
     }
 
@@ -384,7 +402,12 @@ struct HandleOID4VPView: View {
             ErrorView(
                 errorTitle: err!.title,
                 errorDetails: err!.details,
-                onClose: back
+                note: canDeclineUnmatched
+                    ? "Declining tells the verifier that you won't share anything. Closing sends nothing."
+                    : nil,
+                declineDisabled: declining,
+                onClose: back,
+                onDecline: canDeclineUnmatched ? declineUnmatchedRequest : nil
             )
         case .selectCredential:
             if requestVersion == .draft18 || requestVersion == .draft13 {

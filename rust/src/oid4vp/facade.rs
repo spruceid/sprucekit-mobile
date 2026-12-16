@@ -21,6 +21,7 @@ use super::draft18::{
 };
 use super::dynamic_credential::{DynamicCredentialOffer, DynamicCredentialProvider};
 use super::holder::{AuthRequest, Holder};
+use super::latest_unmatched::LatestUnmatched;
 use super::permission_request::{
     PermissionRequest, PermissionRequestError, PermissionResponse, RequestedField, ResponseOptions,
 };
@@ -145,6 +146,10 @@ pub struct Oid4vpHolder {
     /// PEM trust anchors for X.509 requests, checked at construction and
     /// passed to each v1 [`Holder`].
     trusted_verifier_roots: Option<Vec<String>>,
+    /// The v1 holder of the last `start*` call refused with
+    /// `NoCredentialsFound`, which keeps that request for
+    /// [`Oid4vpHolder::deny_unmatched_request`].
+    unmatched_holder: LatestUnmatched<Arc<Holder>>,
 }
 
 impl std::fmt::Debug for Oid4vpHolder {
@@ -373,6 +378,7 @@ impl Oid4vpHolder {
             keystore,
             providers,
             trusted_verifier_roots,
+            unmatched_holder: LatestUnmatched::default(),
         }))
     }
 
@@ -430,6 +436,7 @@ impl Oid4vpHolder {
             keystore,
             providers,
             trusted_verifier_roots,
+            unmatched_holder: LatestUnmatched::default(),
         }))
     }
 
@@ -468,12 +475,25 @@ impl Oid4vpHolder {
         version: Oid4vpVersion,
         request: &str,
     ) -> Result<Arc<Oid4vpSession>, Oid4vpFacadeError> {
+        let ticket = self.unmatched_holder.start();
         match version {
             Oid4vpVersion::V1 => {
                 let holder = self.new_v1_holder().await?;
-                let permission_request = holder
+                let permission_request = match holder
                     .authorization_request(parse_v1_auth_request(request)?)
-                    .await?;
+                    .await
+                {
+                    Ok(permission_request) => permission_request,
+                    Err(
+                        e @ OID4VPError::PermissionRequest(
+                            PermissionRequestError::NoCredentialsFound,
+                        ),
+                    ) => {
+                        self.unmatched_holder.keep(ticket, holder);
+                        return Err(e.into());
+                    }
+                    Err(e) => return Err(e.into()),
+                };
 
                 Ok(Arc::new(Oid4vpSession {
                     inner: Oid4vpSessionInner::V1 {
@@ -515,6 +535,28 @@ impl Oid4vpHolder {
             }
             Oid4vpVersion::Unsupported => Err(Oid4vpFacadeError::UnsupportedRequest),
         }
+    }
+
+    /// Tell the verifier of the last OID4VP 1.0 request that a `start*` call
+    /// refused with [`PermissionRequestError::NoCredentialsFound`] that the
+    /// user declined it, and return the verifier's `redirect_uri`, if any.
+    /// See [`Holder::deny_unmatched_request`].
+    ///
+    /// Call it only after the user chose to decline: nothing is sent for such
+    /// a request on its own. The request can be declined once, or again if
+    /// sending failed, and only until the next request starts. Otherwise, and
+    /// for Draft 18 / Draft 13 requests, this returns
+    /// [`OID4VPError::AuthorizationRequestNotFound`].
+    pub async fn deny_unmatched_request(&self) -> Result<Option<Url>, Oid4vpFacadeError> {
+        let (ticket, holder) = self
+            .unmatched_holder
+            .take()
+            .ok_or(OID4VPError::AuthorizationRequestNotFound)?;
+        let result = holder.deny_unmatched_request().await;
+        if result.is_err() {
+            self.unmatched_holder.keep(ticket, holder);
+        }
+        result.map_err(Into::into)
     }
 
     async fn new_v1_holder(&self) -> Result<Arc<Holder>, Oid4vpFacadeError> {

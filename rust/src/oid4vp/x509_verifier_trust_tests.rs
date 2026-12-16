@@ -1207,9 +1207,10 @@ async fn unsigned_request_with_an_x509_client_id_is_refused() {
     cases.finish();
 }
 
-/// Unsigned requests without an X.509 prefix keep working.
+/// Without a signature, only a `redirect_uri` request can be checked against
+/// its Client Identifier. One without a prefix is refused.
 #[tokio::test]
-async fn unsigned_request_without_an_x509_client_id_is_accepted() {
+async fn unsigned_request_is_accepted_only_with_the_redirect_uri_prefix() {
     let _dev = allow_mock_verifier_http().await;
     let not_x509 = VerifierAuthentication::NotX509;
     let mut cases = Cases::default();
@@ -1218,7 +1219,11 @@ async fn unsigned_request_without_an_x509_client_id_is_accepted() {
     cases.accepted("Oid4vpJson redirect_uri", outcome, not_x509, 1);
     let no_prefix = |uri: &str| ldp_claims("verifier.example", uri);
     let outcome = run_unsigned(UnsignedEntry::Oid4vpJson, None, no_prefix).await;
-    cases.accepted("Oid4vpJson without a prefix", outcome, not_x509, 1);
+    cases.refused_for(
+        "Oid4vpJson without a prefix",
+        outcome,
+        "'pre-registered' client verification not implemented",
+    );
     cases.finish();
 }
 
@@ -1249,8 +1254,7 @@ fn ldp_draft18_claims(client_id: &str, response_uri: &str) -> Value {
 // ---------------------------------------------------------------------------
 
 /// The request parses, and every entry point refuses it before anything is
-/// sent: `validate` for signed requests and URL requests, a wallet check for a
-/// request object passed by value.
+/// sent.
 #[tokio::test]
 async fn redirect_uri_with_response_uri_is_refused() {
     let _dev = allow_mock_verifier_http().await;
@@ -1302,9 +1306,6 @@ async fn redirect_uri_with_response_uri_is_refused() {
         |uri: &str| with_redirect_uri(ldp_claims(&format!("redirect_uri:{uri}"), uri), uri);
     let outcome = run_unsigned(UnsignedEntry::Oid4vpJson, None, redirect_uri).await;
     cases.refused_for("Oid4vpJson redirect_uri", outcome, reason);
-    let no_prefix = |uri: &str| with_redirect_uri(ldp_claims("verifier.example", uri), uri);
-    let outcome = run_unsigned(UnsignedEntry::Oid4vpJson, None, no_prefix).await;
-    cases.refused_for("Oid4vpJson without a prefix", outcome, reason);
     let mdoc_redirect_uri =
         |uri: &str| with_redirect_uri(mdoc_v1_claims(&format!("redirect_uri:{uri}"), uri), uri);
     let outcome = run_unsigned(UnsignedEntry::MdocFacadeJson, None, mdoc_redirect_uri).await;
