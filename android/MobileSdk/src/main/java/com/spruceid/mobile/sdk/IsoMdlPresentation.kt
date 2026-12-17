@@ -240,7 +240,7 @@ class IsoMdlPresentation(
                 }
             }
         } catch (e: Exception) {
-            Log.w("IsoMdlPresentation", "Error terminating unused transport: ${e.message}")
+            Log.w("IsoMdlPresentation", "Error terminating unused transport: ${e.javaClass.name}")
         }
     }
 
