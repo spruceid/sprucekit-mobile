@@ -88,9 +88,9 @@ import com.spruceid.mobilesdkexample.utils.removeUnderscores
 import com.spruceid.mobilesdkexample.utils.splitCamelCase
 import com.spruceid.mobilesdkexample.utils.trustedDids
 import com.spruceid.mobilesdkexample.utils.UnverifiedVerifierNote
-import com.spruceid.mobilesdkexample.utils.isUntrustedVerifierError
 import com.spruceid.mobilesdkexample.utils.isUnverifiedVerifier
 import com.spruceid.mobilesdkexample.utils.oid4vpErrorDetails
+import com.spruceid.mobilesdkexample.utils.oid4vpErrorTitle
 import com.spruceid.mobilesdkexample.viewmodels.CredentialPacksViewModel
 import com.spruceid.mobilesdkexample.viewmodels.TrustedVerifiersViewModel
 import com.spruceid.mobilesdkexample.viewmodels.WalletActivityLogsViewModel
@@ -376,7 +376,7 @@ fun HandleOID4VPView(
                 }
             } catch (e: Exception) {
                 error = OID4VPError(
-                    if (isUntrustedVerifierError(e)) "Untrusted verifier" else "No matching credential(s)",
+                    oid4vpErrorTitle(e),
                     oid4vpErrorDetails(e)
                 )
                 state = OID4VPState.Err

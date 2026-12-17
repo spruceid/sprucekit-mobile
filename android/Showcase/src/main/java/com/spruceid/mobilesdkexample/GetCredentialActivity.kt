@@ -15,7 +15,9 @@ import com.spruceid.mobile.sdk.rs.FieldId180137
 import com.spruceid.mobile.sdk.rs.RequestMatch180137
 import com.spruceid.mobile.sdk.rs.VerifierAuthentication
 import com.spruceid.mobilesdkexample.db.AppDatabase
+import com.spruceid.mobilesdkexample.utils.INVALID_TRUSTED_VERIFIER_ROOTS_HINT
 import com.spruceid.mobilesdkexample.utils.UNTRUSTED_VERIFIER_HINT
+import com.spruceid.mobilesdkexample.utils.isInvalidTrustedVerifierRootsError
 import com.spruceid.mobilesdkexample.utils.isUntrustedVerifierError
 import com.spruceid.mobilesdkexample.utils.isUnverifiedVerifier
 import com.spruceid.mobilesdkexample.wallet.MdocFieldSelector
@@ -35,11 +37,15 @@ class GetCredentialActivity : DcApiActivity() {
                 .ifEmpty { null }
         }
 
-    // The website only gets an unknown error, so explain a rejected verifier here.
+    // The website only gets an unknown error, so explain a rejected verifier or an unusable
+    // Trusted Verifiers list here.
     override fun onRequestFailed(error: Exception) {
-        if (isUntrustedVerifierError(error)) {
-            Toast.makeText(applicationContext, UNTRUSTED_VERIFIER_HINT, Toast.LENGTH_LONG).show()
+        val hint = when {
+            isInvalidTrustedVerifierRootsError(error) -> INVALID_TRUSTED_VERIFIER_ROOTS_HINT
+            isUntrustedVerifierError(error) -> UNTRUSTED_VERIFIER_HINT
+            else -> return
         }
+        Toast.makeText(applicationContext, hint, Toast.LENGTH_LONG).show()
     }
 
     @Composable

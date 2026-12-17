@@ -286,8 +286,7 @@ struct HandleOID4VPView: View {
             }
         } catch {
             err = OID4VPError(
-                title: isUntrustedVerifierError(error)
-                    ? "Untrusted verifier" : "No matching credential(s)",
+                title: oid4vpErrorTitle(error),
                 details: oid4vpErrorDetails(error))
             state = .err
         }

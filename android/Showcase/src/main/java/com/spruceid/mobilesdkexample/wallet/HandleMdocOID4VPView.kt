@@ -72,9 +72,9 @@ import com.spruceid.mobilesdkexample.utils.getCredentialIdTitleAndIssuer
 import com.spruceid.mobilesdkexample.utils.getCurrentSqlDate
 import com.spruceid.mobilesdkexample.utils.credentialTypeDisplayName
 import com.spruceid.mobilesdkexample.utils.UnverifiedVerifierNote
-import com.spruceid.mobilesdkexample.utils.isUntrustedVerifierError
 import com.spruceid.mobilesdkexample.utils.isUnverifiedVerifier
 import com.spruceid.mobilesdkexample.utils.oid4vpErrorDetails
+import com.spruceid.mobilesdkexample.utils.oid4vpErrorTitle
 import com.spruceid.mobilesdkexample.viewmodels.CredentialPacksViewModel
 import com.spruceid.mobilesdkexample.viewmodels.TrustedVerifiersViewModel
 import com.spruceid.mobilesdkexample.viewmodels.WalletActivityLogsViewModel
@@ -173,7 +173,7 @@ fun HandleMdocOID4VPView(
                 }
             } catch (e: Exception) {
                 error = MdocOID4VPError(
-                    if (isUntrustedVerifierError(e)) "Untrusted verifier" else "No matching credential(s)",
+                    oid4vpErrorTitle(e),
                     oid4vpErrorDetails(e)
                 )
                 state = MdocOID4VPState.Err

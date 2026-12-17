@@ -3525,7 +3525,7 @@ dependencies = [
  "oid4vci 0.1.0 (git+https://github.com/spruceid/oid4vci-rs?rev=490c135)",
  "oid4vci 0.1.0 (git+https://github.com/spruceid/oid4vci-rs?rev=e64ae8d)",
  "openid4vp 0.1.0 (git+https://github.com/spruceid/openid4vp?branch=skit-draft18-backport)",
- "openid4vp 0.1.0 (git+https://github.com/spruceid/openid4vp?rev=b3febb6)",
+ "openid4vp 0.1.0 (git+https://github.com/spruceid/openid4vp?rev=d31405d)",
  "p256",
  "printpdf",
  "qrcode",
@@ -3948,7 +3948,7 @@ dependencies = [
 [[package]]
 name = "openid4vp"
 version = "0.1.0"
-source = "git+https://github.com/spruceid/openid4vp?rev=b3febb6#b3febb632fc1e5591b5f4904942f8e322ee4e71f"
+source = "git+https://github.com/spruceid/openid4vp?rev=d31405d#d31405d1b12ffe2ef1f324d3788304e1193f7edf"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3959,7 +3959,7 @@ dependencies = [
  "josekit",
  "json-syntax",
  "jsonschema",
- "openid4vp-frontend 0.1.0 (git+https://github.com/spruceid/openid4vp?rev=b3febb6)",
+ "openid4vp-frontend 0.1.0 (git+https://github.com/spruceid/openid4vp?rev=d31405d)",
  "p256",
  "p384",
  "rand 0.8.8",
@@ -3993,7 +3993,7 @@ dependencies = [
 [[package]]
 name = "openid4vp-frontend"
 version = "0.1.0"
-source = "git+https://github.com/spruceid/openid4vp?rev=b3febb6#b3febb632fc1e5591b5f4904942f8e322ee4e71f"
+source = "git+https://github.com/spruceid/openid4vp?rev=d31405d#d31405d1b12ffe2ef1f324d3788304e1193f7edf"
 dependencies = [
  "serde",
  "serde_json",

@@ -72,6 +72,11 @@ pub enum OID4VP180137Error {
     Initialization(String),
     InvalidRequest(String),
     ResponseProcessing(String),
+    /// The request uses an X.509 Client Identifier Prefix and its verifier is
+    /// not trusted: the request is not signed, its `x5c` chain is not valid,
+    /// or the chain does not lead to a trusted verifier root and the response
+    /// goes to a host the certificate does not name.
+    UntrustedVerifier(String),
 }
 
 impl fmt::Display for OID4VP180137Error {
@@ -83,6 +88,7 @@ impl fmt::Display for OID4VP180137Error {
                 OID4VP180137Error::Initialization(s) => s,
                 OID4VP180137Error::InvalidRequest(s) => s,
                 OID4VP180137Error::ResponseProcessing(s) => s,
+                OID4VP180137Error::UntrustedVerifier(s) => s,
             }
         )
     }
@@ -90,7 +96,11 @@ impl fmt::Display for OID4VP180137Error {
 
 impl OID4VP180137Error {
     fn invalid_request(error: anyhow::Error) -> Self {
-        Self::InvalidRequest(format!("{error:#}"))
+        if verifier_trust::is_untrusted_verifier(&error) {
+            Self::UntrustedVerifier(format!("{error:#}"))
+        } else {
+            Self::InvalidRequest(format!("{error:#}"))
+        }
     }
 
     fn response_processing(error: anyhow::Error) -> Self {
@@ -102,12 +112,16 @@ impl OID4VP180137Error {
 impl OID4VP180137 {
     /// `trusted_verifier_roots` are the PEM CA certificates that
     /// `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
-    /// §5.9.3). With `None` or an empty list, no certificate is
-    /// trusted. An `x509_san_dns` request must send its response to the host
-    /// its certificate names, whether or not the chain is trusted; without a
-    /// trusted chain it is reported as
-    /// [`VerifierAuthentication::X509Unverified`]. An `x509_hash` request is
-    /// refused without a trusted chain.
+    /// §5.9.3). With `None` or an empty list, no certificate is trusted.
+    /// An X.509 request must be a signed Request Object whose `x5c` chain is
+    /// valid ([`VerifierAuthentication::X509TrustedChain`] lists the
+    /// checks), with or without trusted roots. An `x509_san_dns` request must also send its
+    /// response to the host its certificate names, whether or not the chain is
+    /// trusted. A valid chain that does not lead to a trusted root is accepted
+    /// only for `x509_san_dns`, and reported as
+    /// [`VerifierAuthentication::X509Unverified`]; an `x509_hash` request is
+    /// refused without a trusted chain. A refused verifier is
+    /// [`OID4VP180137Error::UntrustedVerifier`].
     /// A certificate that does not parse fails construction with
     /// [`OID4VP180137Error::Initialization`].
     #[uniffi::constructor(default(trusted_verifier_roots = None))]
@@ -271,8 +285,7 @@ impl RequestVerifier for OID4VP180137 {
         decoded_request: &AuthorizationRequestObject,
         request_jwt: Option<String>,
     ) -> Result<()> {
-        let request_jwt =
-            request_jwt.context("request JWT is required for x509_san_dns verification")?;
+        let request_jwt = verifier_trust::signed_request_jwt("x509_san_dns", request_jwt)?;
         // OID4VP 1.0 §5.9.3: with no trusted client_id list, `response_uri`
         // must be on the SAN's host. A chain to the trusted verifier roots
         // authenticates the verifier; otherwise it is unauthenticated.
@@ -295,8 +308,7 @@ impl RequestVerifier for OID4VP180137 {
         request_jwt: Option<String>,
     ) -> Result<()> {
         log::debug!("Verifying x509_hash request.");
-        let request_jwt =
-            request_jwt.context("request JWT is required for x509_hash verification")?;
+        let request_jwt = verifier_trust::signed_request_jwt("x509_hash", request_jwt)?;
         // Not checking the origin like it's done for DC API as this is a redirect.
         // OID4VP 1.0 §5.9.3: the chain must lead to the trusted verifier
         // roots. A hash names no host to fall back on.

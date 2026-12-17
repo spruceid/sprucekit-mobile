@@ -47,9 +47,39 @@ pub enum Oid4vpFacadeError {
     #[error("Draft 13 and Draft 18 cannot both be supported: a bare request_uri is indistinguishable between them before its single-use fetch.")]
     ConflictingVersions,
     #[error(transparent)]
-    V1(#[from] OID4VPError),
+    V1(OID4VPError),
     #[error(transparent)]
-    Draft18(#[from] Draft18OID4VPError),
+    Draft18(Draft18OID4VPError),
+    /// The request uses an X.509 Client Identifier Prefix and its verifier is
+    /// not trusted: the request is not signed, its `x5c` chain is not valid,
+    /// or the chain does not lead to a trusted verifier root and the response
+    /// goes to a host the certificate does not name. Never wrapped in
+    /// [`Oid4vpFacadeError::V1`] or [`Oid4vpFacadeError::Draft18`].
+    #[error("The verifier is not trusted: {0}")]
+    UntrustedVerifier(String),
+}
+
+impl From<OID4VPError> for Oid4vpFacadeError {
+    /// [`OID4VPError::UntrustedVerifier`] becomes
+    /// [`Oid4vpFacadeError::UntrustedVerifier`], so that one case covers every
+    /// request version.
+    fn from(value: OID4VPError) -> Self {
+        match value {
+            OID4VPError::UntrustedVerifier(message) => Self::UntrustedVerifier(message),
+            other => Self::V1(other),
+        }
+    }
+}
+
+impl From<Draft18OID4VPError> for Oid4vpFacadeError {
+    /// [`Draft18OID4VPError::UntrustedVerifier`] becomes
+    /// [`Oid4vpFacadeError::UntrustedVerifier`], as for v1.
+    fn from(value: Draft18OID4VPError) -> Self {
+        match value {
+            Draft18OID4VPError::UntrustedVerifier(message) => Self::UntrustedVerifier(message),
+            other => Self::Draft18(other),
+        }
+    }
 }
 
 impl From<PermissionRequestError> for Oid4vpFacadeError {
@@ -291,7 +321,8 @@ impl Oid4vpHolder {
     /// `trusted_verifier_roots` are the PEM CA certificates that v1
     /// `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
     /// §5.9.3). See [`Holder::new`]. Draft 18 / Draft 13 sessions do not
-    /// accept X.509 requests.
+    /// accept X.509 requests. A refused X.509 verifier is
+    /// [`Oid4vpFacadeError::UntrustedVerifier`].
     #[uniffi::constructor(default(trusted_verifier_roots = None))]
     pub async fn new(
         vdc_collection: Arc<VdcCollection>,
@@ -454,7 +485,6 @@ impl Oid4vpHolder {
             Oid4vpVersion::Draft18 => {
                 let holder = self.new_draft18_holder().await?;
                 let request = parse_draft18_auth_request(request)?;
-                check_unsigned_draft18_x509_request(&request)?;
                 let permission_request = holder.authorization_request(request).await?;
 
                 Ok(Arc::new(Oid4vpSession {
@@ -473,7 +503,6 @@ impl Oid4vpHolder {
                 // the resulting POST is exactly the draft-13 §7.2 response.
                 let holder = self.new_draft18_holder().await?;
                 let translated = draft13_request_to_draft18(request).await?;
-                check_unsigned_draft18_x509_request(&translated)?;
                 let permission_request = holder.authorization_request(translated).await?;
 
                 Ok(Arc::new(Oid4vpSession {
@@ -998,23 +1027,6 @@ fn parse_v1_auth_request(request: &str) -> Result<AuthRequest, Oid4vpFacadeError
         .map(|req| AuthRequest::Request(Box::new(req)))
         .map_err(|e| Oid4vpFacadeError::RequestParsing(format!("{e:?}"))),
     }
-}
-
-/// A draft 18 (or translated draft 13) request object passed by value skips
-/// client authentication in the draft 18 holder, so an X.509 one is held to the
-/// OID4VP 1.0 §5.9.3 fallback here.
-fn check_unsigned_draft18_x509_request(
-    request: &Draft18AuthRequest,
-) -> Result<(), Oid4vpFacadeError> {
-    let Draft18AuthRequest::Request(request) = request else {
-        return Ok(());
-    };
-    super::verifier_trust::check_unsigned_x509_request(
-        request.client_id_scheme().map(|scheme| scheme.0.as_str()),
-        request.client_id().map(|id| id.0.as_str()),
-        request.return_uri(),
-    )
-    .map_err(|e| Oid4vpFacadeError::RequestParsing(format!("{e:#}")))
 }
 
 fn parse_draft18_auth_request(request: &str) -> Result<Draft18AuthRequest, Oid4vpFacadeError> {

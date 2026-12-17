@@ -10,12 +10,18 @@ use sha2::{Digest, Sha256};
 use ssi::crypto::rand;
 use x509_cert::{
     builder::{Builder, CertificateBuilder, Profile},
-    der::{asn1::Ia5String, Encode, EncodePem},
-    ext::pkix::{name::GeneralName, SubjectAltName},
+    der::{
+        asn1::{BitString, Ia5String, ObjectIdentifier, UtcTime},
+        DateTime, Encode, EncodePem,
+    },
+    ext::pkix::{
+        constraints::name::GeneralSubtree, name::GeneralName, BasicConstraints, ExtendedKeyUsage,
+        NameConstraints, SubjectAltName,
+    },
     name::Name,
     serial_number::SerialNumber,
     spki::SubjectPublicKeyInfoOwned,
-    time::Validity,
+    time::{Time, Validity},
     Certificate,
 };
 
@@ -44,20 +50,109 @@ impl TestCert {
 
     /// A verifier certificate for `dns_name`, issued by `self`.
     pub fn issue_leaf(&self, dns_name: &str) -> Self {
+        self.issue_leaf_with(dns_name, validity(), None)
+    }
+
+    /// A verifier certificate for `dns_name`, issued by `self`, that expired
+    /// in 2021.
+    pub fn issue_expired_leaf(&self, dns_name: &str) -> Self {
+        let validity = Validity {
+            not_before: utc(2020),
+            not_after: utc(2021),
+        };
+        self.issue_leaf_with(dns_name, validity, None)
+    }
+
+    /// A verifier certificate for `dns_name`, issued by `self`, whose
+    /// extendedKeyUsage (marked critical) holds only `purpose`.
+    pub fn issue_leaf_with_extended_key_usage(
+        &self,
+        dns_name: &str,
+        purpose: ObjectIdentifier,
+    ) -> Self {
+        self.issue_leaf_with(dns_name, validity(), Some(purpose))
+    }
+
+    fn issue_leaf_with(
+        &self,
+        dns_name: &str,
+        validity: Validity,
+        extended_key_usage: Option<ObjectIdentifier>,
+    ) -> Self {
         let key = SigningKey::random(&mut rand::thread_rng());
-        Self::leaf(dns_name, &self.cert.tbs_certificate.subject, key, &self.key)
+        let mut builder = CertificateBuilder::new(
+            Profile::Leaf {
+                issuer: self.cert.tbs_certificate.subject.clone(),
+                enable_key_agreement: false,
+                enable_key_encipherment: false,
+                include_subject_key_identifier: true,
+            },
+            SerialNumber::from(2u32),
+            validity,
+            name(dns_name),
+            spki(&key),
+            &self.key,
+        )
+        .unwrap();
+        builder.add_extension(&dns_san(dns_name)).unwrap();
+        if let Some(purpose) = extended_key_usage {
+            // Critical, since it does not hold anyExtendedKeyUsage.
+            builder
+                .add_extension(&ExtendedKeyUsage(vec![purpose]))
+                .unwrap();
+        }
+        let cert = builder.build::<DerSignature>().unwrap();
+        Self { cert, key }
+    }
+
+    /// An intermediate CA issued by `self`.
+    pub fn issue_intermediate(&self, common_name: &str) -> Self {
+        self.issue_ca(common_name, None)
+    }
+
+    /// An intermediate CA issued by `self` whose name constraints permit only
+    /// the DNS name `permitted` and its subdomains.
+    pub fn issue_constrained_ca(&self, common_name: &str, permitted: &str) -> Self {
+        self.issue_ca(common_name, Some(permitted))
+    }
+
+    fn issue_ca(&self, common_name: &str, permitted: Option<&str>) -> Self {
+        let key = SigningKey::random(&mut rand::thread_rng());
+        let mut builder = CertificateBuilder::new(
+            Profile::SubCA {
+                issuer: self.cert.tbs_certificate.subject.clone(),
+                path_len_constraint: None,
+            },
+            SerialNumber::from(3u32),
+            validity(),
+            name(common_name),
+            spki(&key),
+            &self.key,
+        )
+        .unwrap();
+        if let Some(permitted) = permitted {
+            builder
+                .add_extension(&NameConstraints {
+                    permitted_subtrees: Some(vec![GeneralSubtree {
+                        base: GeneralName::DnsName(Ia5String::new(permitted).unwrap()),
+                        minimum: 0,
+                        maximum: None,
+                    }]),
+                    excluded_subtrees: None,
+                })
+                .unwrap();
+        }
+        let cert = builder.build::<DerSignature>().unwrap();
+        Self { cert, key }
     }
 
     /// A self-signed (non-CA) verifier certificate for `dns_name`.
     pub fn self_signed_leaf(dns_name: &str) -> Self {
         let key = SigningKey::random(&mut rand::thread_rng());
-        Self::leaf(dns_name, &name(dns_name), key.clone(), &key)
-    }
-
-    fn leaf(dns_name: &str, issuer: &Name, key: SigningKey, issuer_key: &SigningKey) -> Self {
-        let mut builder = CertificateBuilder::new(
+        let signer = key.clone();
+        let builder = CertificateBuilder::new(
             Profile::Leaf {
-                issuer: issuer.clone(),
+                issuer: name(dns_name),
                 enable_key_agreement: false,
                 enable_key_encipherment: false,
                 include_subject_key_identifier: true,
@@ -66,16 +161,57 @@ impl TestCert {
             validity(),
             name(dns_name),
             spki(&key),
-            issuer_key,
+            &signer,
+        )
+        .unwrap();
+        Self::build_with_san(builder, dns_name, key)
+    }
+
+    /// A self-signed certificate for `dns_name` marked as a CA (critical
+    /// basicConstraints, `cA` true) with no keyUsage, as `openssl req -x509`
+    /// makes by default, used directly to sign requests.
+    pub fn self_signed_ca_leaf(dns_name: &str) -> Self {
+        let key = SigningKey::random(&mut rand::thread_rng());
+        let signer = key.clone();
+        let mut builder = CertificateBuilder::new(
+            Profile::Manual { issuer: None },
+            SerialNumber::from(4u32),
+            validity(),
+            name(dns_name),
+            spki(&key),
+            &signer,
         )
         .unwrap();
         builder
-            .add_extension(&SubjectAltName(vec![GeneralName::DnsName(
-                Ia5String::new(dns_name).unwrap(),
-            )]))
+            .add_extension(&BasicConstraints {
+                ca: true,
+                path_len_constraint: None,
+            })
             .unwrap();
+        Self::build_with_san(builder, dns_name, key)
+    }
+
+    fn build_with_san(
+        mut builder: CertificateBuilder<'_, SigningKey>,
+        dns_name: &str,
+        key: SigningKey,
+    ) -> Self {
+        builder.add_extension(&dns_san(dns_name)).unwrap();
         let cert = builder.build::<DerSignature>().unwrap();
         Self { cert, key }
+    }
+
+    /// This certificate with one bit of its issuer's signature flipped. The
+    /// DER stays valid.
+    pub fn with_corrupted_signature(&self) -> Self {
+        let mut cert = self.cert.clone();
+        let mut bytes = cert.signature.raw_bytes().to_vec();
+        *bytes.last_mut().unwrap() ^= 0x01;
+        cert.signature = BitString::from_bytes(&bytes).unwrap();
+        Self {
+            cert,
+            key: self.key.clone(),
+        }
     }
 
     pub fn der(&self) -> Vec<u8> {
@@ -96,6 +232,17 @@ impl TestCert {
 
 fn validity() -> Validity {
     Validity::from_now(Duration::from_secs(60 * 60 * 24)).unwrap()
+}
+
+/// 1 January of `year`, 00:00 UTC.
+fn utc(year: u16) -> Time {
+    Time::UtcTime(UtcTime::from_date_time(DateTime::new(year, 1, 1, 0, 0, 0).unwrap()).unwrap())
+}
+
+fn dns_san(dns_name: &str) -> SubjectAltName {
+    SubjectAltName(vec![GeneralName::DnsName(
+        Ia5String::new(dns_name).unwrap(),
+    )])
 }
 
 fn name(common_name: &str) -> Name {

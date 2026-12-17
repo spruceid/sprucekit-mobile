@@ -100,6 +100,12 @@ pub enum Oid4vp180137FacadeError {
     ResponseProcessing(String),
     #[error("Failed to initialize the OID4VP handler: {0}")]
     Initialization(String),
+    /// The request uses an X.509 Client Identifier Prefix and its verifier is
+    /// not trusted: the request is not signed, its `x5c` chain is not valid,
+    /// or the chain does not lead to a trusted verifier root and the response
+    /// goes to a host the certificate does not name.
+    #[error("The verifier is not trusted: {0}")]
+    UntrustedVerifier(String),
 }
 
 #[derive(Debug)]
@@ -187,12 +193,17 @@ impl fmt::Debug for Oid4vp180137Facade {
 impl Oid4vp180137Facade {
     /// `trusted_verifier_roots` are the PEM CA certificates that X.509
     /// requests (`x509_san_dns` and `x509_hash`, and draft 18 `x509_san_uri`)
-    /// must chain to (OID4VP 1.0 §5.9.3). With `None` or an empty list, no certificate is
-    /// trusted. An `x509_san_dns` request must send its response to the host
-    /// its certificate names (draft 18 `x509_san_uri`: to the `client_id`
-    /// URI itself), whether or not the chain is trusted; without a trusted
-    /// chain it is reported as [`VerifierAuthentication::X509Unverified`]. An
-    /// `x509_hash` request is refused without a trusted chain.
+    /// must chain to (OID4VP 1.0 §5.9.3). With `None` or an empty list, no
+    /// certificate is trusted. An X.509 request must be a signed Request
+    /// Object whose `x5c` chain is valid
+    /// ([`VerifierAuthentication::X509TrustedChain`] lists the checks), with or
+    /// without trusted roots. An `x509_san_dns` request must also send its
+    /// response to the host its certificate names (draft 18 `x509_san_uri`: to
+    /// the `client_id` URI itself), whether or not the chain is trusted. A
+    /// valid chain that does not lead to a trusted root is accepted only for
+    /// those two, and reported as [`VerifierAuthentication::X509Unverified`];
+    /// an `x509_hash` request is refused without a trusted chain. A refused
+    /// verifier is [`Oid4vp180137FacadeError::UntrustedVerifier`].
     /// A certificate that does not parse fails construction with
     /// [`Oid4vp180137FacadeError::Initialization`].
     #[uniffi::constructor(default(trusted_verifier_roots = None))]
@@ -636,8 +647,7 @@ impl RequestVerifier for Oid4vp180137Facade {
         decoded_request: &AuthorizationRequestObject,
         request_jwt: Option<String>,
     ) -> Result<()> {
-        let request_jwt =
-            request_jwt.context("request JWT is required for x509_san_dns verification")?;
+        let request_jwt = verifier_trust::signed_request_jwt("x509_san_dns", request_jwt)?;
         // OID4VP 1.0 §5.9.3: with no trusted client_id list, `response_uri`
         // must be on the SAN's host. A chain to the trusted verifier roots
         // authenticates the verifier; otherwise it is unauthenticated.
@@ -659,8 +669,7 @@ impl RequestVerifier for Oid4vp180137Facade {
         decoded_request: &AuthorizationRequestObject,
         request_jwt: Option<String>,
     ) -> Result<()> {
-        let request_jwt =
-            request_jwt.context("request JWT is required for x509_hash verification")?;
+        let request_jwt = verifier_trust::signed_request_jwt("x509_hash", request_jwt)?;
         // OID4VP 1.0 §5.9.3: the chain must lead to the trusted verifier
         // roots. A hash names no host to fall back on.
         x509_hash::validate::<P256Verifier>(
@@ -705,8 +714,7 @@ impl draft18_verification::RequestVerifier for Oid4vp180137Facade {
         decoded_request: &Draft18AuthorizationRequestObject,
         request_jwt: Option<String>,
     ) -> Result<()> {
-        let request_jwt =
-            request_jwt.context("request JWT is required for x509_san_dns verification")?;
+        let request_jwt = verifier_trust::signed_request_jwt("x509_san_dns", request_jwt)?;
         self.verify_draft18_x5c_chain(decoded_request, &request_jwt, Draft18X509Scheme::SanDns)?;
         openidvp_draft18::core::authorization_request::verification::x509_san::validate::<Draft18P256>(
             X509SanVariant::Dns,
@@ -722,8 +730,7 @@ impl draft18_verification::RequestVerifier for Oid4vp180137Facade {
         decoded_request: &Draft18AuthorizationRequestObject,
         request_jwt: Option<String>,
     ) -> Result<()> {
-        let request_jwt =
-            request_jwt.context("request JWT is required for x509_san_uri verification")?;
+        let request_jwt = verifier_trust::signed_request_jwt("x509_san_uri", request_jwt)?;
         self.verify_draft18_x5c_chain(decoded_request, &request_jwt, Draft18X509Scheme::SanUri)?;
         openidvp_draft18::core::authorization_request::verification::x509_san::validate::<Draft18P256>(
             X509SanVariant::Uri,
@@ -744,8 +751,7 @@ impl draft18_verification::RequestVerifier for Oid4vp180137Facade {
             bail!("'{client_id_scheme}' client verification not implemented")
         }
 
-        let request_jwt =
-            request_jwt.context("request JWT is required for x509_hash verification")?;
+        let request_jwt = verifier_trust::signed_request_jwt("x509_hash", request_jwt)?;
         let current_request = convert_request_object(decoded_request)?;
         // OID4VP 1.0 §5.9.3: the chain must lead to the trusted verifier
         // roots. A hash names no host to fall back on.
@@ -1416,7 +1422,11 @@ fn warn_about_unapproved_required_fields(
 }
 
 fn invalid_request(error: anyhow::Error) -> Oid4vp180137FacadeError {
-    Oid4vp180137FacadeError::InvalidRequest(format!("{error:#}"))
+    if verifier_trust::is_untrusted_verifier(&error) {
+        Oid4vp180137FacadeError::UntrustedVerifier(format!("{error:#}"))
+    } else {
+        Oid4vp180137FacadeError::InvalidRequest(format!("{error:#}"))
+    }
 }
 
 fn response_processing(error: anyhow::Error) -> Oid4vp180137FacadeError {
