@@ -15,7 +15,7 @@ class BleLogger(
      */
     fun v(message: String) {
         if (config.logLevel.ordinal >= BleConfiguration.LogLevel.VERBOSE.ordinal) {
-            Log.v(tag, sanitize(message))
+            write(sanitize(message)) { Log.v(tag, it) }
         }
     }
 
@@ -24,7 +24,7 @@ class BleLogger(
      */
     fun d(message: String) {
         if (config.logLevel.ordinal >= BleConfiguration.LogLevel.DEBUG.ordinal) {
-            Log.d(tag, sanitize(message))
+            write(sanitize(message)) { Log.d(tag, it) }
         }
     }
 
@@ -33,7 +33,7 @@ class BleLogger(
      */
     fun i(message: String) {
         if (config.logLevel.ordinal >= BleConfiguration.LogLevel.INFO.ordinal) {
-            Log.i(tag, sanitize(message))
+            write(sanitize(message)) { Log.i(tag, it) }
         }
     }
 
@@ -42,11 +42,12 @@ class BleLogger(
      */
     fun w(message: String, throwable: Throwable? = null) {
         if (config.logLevel.ordinal >= BleConfiguration.LogLevel.WARN.ordinal) {
-            if (throwable != null) {
-                Log.w(tag, sanitize("$message\n${throwable.stackTraceToString()}"))
+            val text = if (throwable != null) {
+                "$message\n${throwable.stackTraceToString()}"
             } else {
-                Log.w(tag, sanitize(message))
+                message
             }
+            write(sanitize(text)) { Log.w(tag, it) }
         }
     }
 
@@ -55,11 +56,12 @@ class BleLogger(
      */
     fun e(message: String, throwable: Throwable? = null) {
         if (config.logLevel.ordinal >= BleConfiguration.LogLevel.ERROR.ordinal) {
-            if (throwable != null) {
-                Log.e(tag, sanitize("$message\n${throwable.stackTraceToString()}"))
+            val text = if (throwable != null) {
+                "$message\n${throwable.stackTraceToString()}"
             } else {
-                Log.e(tag, sanitize(message))
+                message
             }
+            write(sanitize(text)) { Log.e(tag, it) }
         }
     }
 
@@ -69,6 +71,18 @@ class BleLogger(
     fun logDataTransfer(direction: String, size: Int, mode: String = "GATT") {
         if (config.logLevel.ordinal >= BleConfiguration.LogLevel.DEBUG.ordinal) {
             Log.d(tag, "$direction $size bytes via $mode")
+        }
+    }
+
+    /**
+     * Writes [text] as one log entry, or as several when it is longer than [MAX_ENTRY_BYTES], so
+     * that logcat does not cut the end of a long stack trace.
+     */
+    private inline fun write(text: String, log: (String) -> Unit) {
+        if (text.length * 3 <= MAX_ENTRY_BYTES || utf8Size(text) <= MAX_ENTRY_BYTES) {
+            log(text)
+        } else {
+            entries(text).forEach(log)
         }
     }
 
@@ -102,6 +116,54 @@ class BleLogger(
     }
 
     companion object {
+        /** The size of one log entry: logcat keeps about 4 KB of tag and message. */
+        internal const val MAX_ENTRY_BYTES = 4000
+
+        /**
+         * Splits [text] into entries of at most [MAX_ENTRY_BYTES] bytes in UTF-8. An entry ends at
+         * a line break where it can; a line longer than one entry is split between characters.
+         */
+        internal fun entries(text: String): List<String> {
+            val entries = mutableListOf<String>()
+            val entry = StringBuilder()
+            var entrySize = 0
+            fun flush() {
+                if (entry.isNotEmpty()) entries += entry.toString()
+                entry.clear()
+                entrySize = 0
+            }
+            for (line in text.split('\n')) {
+                val separator = if (entry.isEmpty()) 0 else 1
+                val lineSize = utf8Size(line)
+                if (entrySize + separator + lineSize <= MAX_ENTRY_BYTES) {
+                    if (separator == 1) entry.append('\n')
+                    entry.append(line)
+                    entrySize += separator + lineSize
+                    continue
+                }
+                flush()
+                if (lineSize <= MAX_ENTRY_BYTES) {
+                    entry.append(line)
+                    entrySize = lineSize
+                    continue
+                }
+                var index = 0
+                while (index < line.length) {
+                    val codePoint = line.codePointAt(index)
+                    val charCount = Character.charCount(codePoint)
+                    val size = utf8Size(line.substring(index, index + charCount))
+                    if (entrySize + size > MAX_ENTRY_BYTES) flush()
+                    entry.append(line, index, index + charCount)
+                    entrySize += size
+                    index += charCount
+                }
+            }
+            flush()
+            return entries
+        }
+
+        private fun utf8Size(text: String) = text.toByteArray(Charsets.UTF_8).size
+
         private val loggers = mutableMapOf<String, BleLogger>()
 
         /**

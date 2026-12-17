@@ -49,10 +49,36 @@ class BleLoggerTest {
 
         BleLogger("test").e("connection failed", error)
 
-        val line = logged.single()
-        assertTrue(line, "ConnectionException: lost [ADDRESS]" in line)
-        assertTrue(line, "IllegalStateException: read [REDACTED]" in line)
-        assertTrue(line, "at ${BleLoggerTest::class.java.name}" in line)
+        val text = logged.joinToString("\n")
+        assertTrue(text, text.startsWith("test connection failed\n"))
+        assertTrue(text, "ConnectionException: lost [ADDRESS]" in text)
+        assertTrue(text, "IllegalStateException: read [REDACTED]" in text)
+        assertTrue(text, "at ${BleLoggerTest::class.java.name}" in text)
+    }
+
+    /** Logcat cuts an entry at about 4 KB, so a long trace goes out in several entries. */
+    @Test
+    fun splitsLongStackTracesAndKeepsTheRootCause() {
+        var error: Throwable = IllegalStateException("root cause")
+        repeat(40) { error = RuntimeException("wrapper $it", error) }
+
+        BleLogger("test").e("connection failed", error)
+
+        assertTrue(logged.size > 1)
+        logged.forEach { line ->
+            val message = line.removePrefix("test ")
+            assertTrue(message.toByteArray().size <= BleLogger.MAX_ENTRY_BYTES)
+        }
+        assertTrue(logged.first().startsWith("test connection failed\n"))
+        assertTrue(logged.any { "Caused by: java.lang.IllegalStateException: root cause" in it })
+    }
+
+    @Test
+    fun splitsALongLineBetweenCharacters() {
+        val entries = BleLogger.entries("é".repeat(BleLogger.MAX_ENTRY_BYTES))
+
+        assertEquals(2, entries.size)
+        entries.forEach { assertEquals(BleLogger.MAX_ENTRY_BYTES, it.toByteArray().size) }
     }
 
     @Test

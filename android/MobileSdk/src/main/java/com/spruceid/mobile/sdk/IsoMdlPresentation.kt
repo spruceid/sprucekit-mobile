@@ -142,7 +142,7 @@ class IsoMdlPresentation(
             }
 
         } catch (e: Error) {
-            Log.e("IsoMdlPresentation.initialize", e.toString())
+            Log.e("IsoMdlPresentation.initialize", e.javaClass.name)
             this.callback.error(Exception(e.message, e))
         }
     }
@@ -204,7 +204,7 @@ class IsoMdlPresentation(
                         }
                     }
                 } catch (e: Exception) {
-                    Log.w("IsoMdlPresentation", "Error terminating unused transport: ${e.message}")
+                    Log.w("IsoMdlPresentation", "Error terminating unused transport: ${e.javaClass.name}")
                 }
                 true // Process this data
             } else if (connectedMode == mode) {
@@ -251,7 +251,7 @@ class IsoMdlPresentation(
             activeTransport?.send(response)
                 ?: throw IllegalStateException("Active transport is null")
         } catch (e: Error) {
-            Log.e("CredentialsViewModel.submitNamespaces", e.toString())
+            Log.e("IsoMdlPresentation.submitNamespaces", e.javaClass.name)
             this.callback.update(mapOf(Pair("error", e.toString())))
             throw e
         }
@@ -263,14 +263,14 @@ class IsoMdlPresentation(
             centralTransport?.terminate()
             centralTransport = null
         } catch (e: Exception) {
-            Log.w("IsoMdlPresentation", "Error terminating central transport: ${e.message}")
+            Log.w("IsoMdlPresentation", "Error terminating central transport: ${e.javaClass.name}")
         }
 
         try {
             peripheralTransport?.terminate()
             peripheralTransport = null
         } catch (e: Exception) {
-            Log.w("IsoMdlPresentation", "Error terminating peripheral transport: ${e.message}")
+            Log.w("IsoMdlPresentation", "Error terminating peripheral transport: ${e.javaClass.name}")
         }
 
         connectedMode = null

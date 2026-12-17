@@ -108,7 +108,7 @@ class IsoMdlReader(
                     else -> throw IllegalStateException("No BLE transport options in Device Engagement")
                 }
             } catch (e: SecurityException) {
-                Log.e("IsoMdlReader", "SecurityException during BLE initialization: ${e.message}", e)
+                Log.e("IsoMdlReader", "SecurityException during BLE initialization")
                 callback.update(mapOf("error" to "Bluetooth permission denied: ${e.message}"))
             }
 

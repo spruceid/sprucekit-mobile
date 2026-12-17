@@ -163,7 +163,7 @@ class CredentialsViewModel(application: Application) : AndroidViewModel(applicat
 
         if (!hasSelectedFields) {
             val e = Error("Select at least one attribute to share")
-            Log.e("CredentialsViewModel.submitNamespaces", e.toString())
+            Log.e("CredentialsViewModel.submitNamespaces", "no attribute selected")
             _currState.value = PresentmentState.ERROR
             _error.value = e
             throw e
@@ -172,7 +172,7 @@ class CredentialsViewModel(application: Application) : AndroidViewModel(applicat
         try {
             presentation?.submitNamespaces(allowedNamespaces)
         } catch (e: Error) {
-            Log.e("CredentialsViewModel.submitNamespaces", e.toString())
+            Log.e("CredentialsViewModel.submitNamespaces", e.javaClass.name)
             _currState.value = PresentmentState.ERROR
             _error.value = e
             throw e

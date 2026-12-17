@@ -2,6 +2,7 @@ package com.spruceid.mobile.sdk.dcapi
 
 import com.spruceid.mobile.sdk.ble.mockAndroidLog
 import io.mockk.unmockkAll
+import org.json.JSONException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -43,11 +44,34 @@ class ActivityLoggingTest {
         assertContentsNotLogged()
     }
 
-    /** The exception for a protocol that is not a string contains its value. */
+    /**
+     * The JVM `org.json` of these tests throws for a protocol that is not a string, and the
+     * exception contains its value. The Android `org.json` reads the number as a string, so on a
+     * device this request takes the unsupported protocol branch.
+     */
     @Test
     fun malformedRequest() {
         assertTrue(parse(CONTENTS_NUMBER, "{}").isEmpty())
         assertContentsNotLogged()
+    }
+
+    /** Truncated JSON throws on the JVM and on Android, and the Android message quotes it. */
+    @Test
+    fun truncatedRequest() {
+        assertTrue(Activity.parseOid4vpRequestJson(TRUNCATED_REQUEST).isEmpty())
+        assertContentsNotLogged()
+    }
+
+    @Test
+    fun describeKeepsTheMessageOfAStep() {
+        assertEquals("missing request", Activity.describe(Activity.StepException("missing request")))
+    }
+
+    @Test
+    fun describeGivesOnlyTheClassOfOtherExceptions() {
+        val e = JSONException("Unterminated object at character 48 of $TRUNCATED_REQUEST")
+
+        assertEquals("org.json.JSONException", Activity.describe(e))
     }
 
     @Test
@@ -61,5 +85,6 @@ class ActivityLoggingTest {
     private companion object {
         const val CONTENTS = "test-request-contents"
         const val CONTENTS_NUMBER = "20261214"
+        const val TRUNCATED_REQUEST = """{"requests":[{"protocol":"$CONTENTS""""
     }
 }

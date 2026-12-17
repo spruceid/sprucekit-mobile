@@ -379,7 +379,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
     }
 
     /** A failed step of this activity. The [message] is fixed text, so it can be logged. */
-    private class StepException(message: String) : Exception(message)
+    internal class StepException(message: String) : Exception(message)
 
     private data class OpenID4VPRequest(
         val credentialPackId: String,
@@ -498,7 +498,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
          * messages can quote the request or the credential (a JSON error contains the parsed
          * text).
          */
-        private fun describe(e: Exception): String =
+        internal fun describe(e: Exception): String =
             if (e is StepException) "${e.message}" else e.javaClass.name
 
         private const val TAG = "dcapi.Activity"
