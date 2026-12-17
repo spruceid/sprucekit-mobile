@@ -399,12 +399,12 @@ impl Holder {
                     VerifierAuthentication::authenticated(client_id_scheme(&request), x509_trust);
                 (request, verifier_authentication)
             }
-            // A request object passed by value carries no signature, so an X.509
-            // one is refused. Any other goes through the same Client Identifier
-            // Prefix verification as a URL request, so only a bound
-            // `redirect_uri` request passes.
+            // The signature of a request object passed already parsed is not
+            // checked, so an X.509 one is refused. Any other goes through the
+            // same Client Identifier Prefix verification as a URL request, so
+            // only a bound `redirect_uri` request passes.
             AuthRequest::Request(req) => {
-                verifier_trust::check_unsigned_x509_request(client_id_scheme(&req))
+                verifier_trust::check_unverified_x509_request(client_id_scheme(&req))
                     .map_err(OID4VPError::request_validation)?;
                 let verifier_authentication =
                     VerifierAuthentication::unauthenticated(client_id_scheme(&req));

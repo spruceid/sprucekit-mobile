@@ -52,8 +52,9 @@ pub enum Oid4vpFacadeError {
     #[error(transparent)]
     Draft18(Draft18OID4VPError),
     /// The request uses an X.509 Client Identifier Prefix and its verifier is
-    /// not trusted: the request is not signed, its `x5c` chain is not valid,
-    /// or the chain does not lead to a trusted verifier root and the response
+    /// not trusted: the request is not signed, its signature is not checked
+    /// (a pre-parsed or draft 13 request), its `x5c` chain is not valid, or
+    /// the chain does not lead to a trusted verifier root and the response
     /// goes to a host the certificate does not name. Never wrapped in
     /// [`Oid4vpFacadeError::V1`] or [`Oid4vpFacadeError::Draft18`].
     #[error("The verifier is not trusted: {0}")]
@@ -652,10 +653,11 @@ impl Oid4vpSession {
     /// accepted v1 [`VerifierAuthentication::X509Unverified`] `x509_san_dns`
     /// verifier names the host its response goes to ([`Self::domain`]).
     ///
-    /// Draft 18 / Draft 13 sessions never validate an X.509 verifier (the
-    /// draft 18 holder refuses those prefixes, and a pre-parsed or draft 13
-    /// request skips client authentication), so they report
-    /// [`VerifierAuthentication::X509Unverified`] for an X.509 `client_id`.
+    /// Draft 18 and draft 13 sessions refuse an X.509 `client_id_scheme`
+    /// with [`Oid4vpFacadeError::UntrustedVerifier`] (the SDK does not check
+    /// the signature of a pre-parsed or draft 13 request object), so they never
+    /// report [`VerifierAuthentication::X509Unverified`] or
+    /// [`VerifierAuthentication::X509TrustedChain`].
     pub fn verifier_authentication(&self) -> VerifierAuthentication {
         match &self.inner {
             Oid4vpSessionInner::V1 { request, .. } => request.verifier_authentication(),
@@ -1086,8 +1088,8 @@ fn parse_draft18_auth_request(request: &str) -> Result<Draft18AuthRequest, Oid4v
 // OpenID4VP draft-13 → draft-18 request translation
 // ---------------------------------------------------------------------------
 //
-// Draft 13 predates `client_id_scheme`, uses Presentation Exchange (like draft
-// 18), and — for the verifier-initiated cross-device flow — uses the bare `post`
+// Draft 13 uses `client_id_scheme` and Presentation Exchange (like draft 18),
+// and — for the verifier-initiated cross-device flow — uses the bare `post`
 // response mode delivering the form-encoded `vp_token` + `presentation_submission`
 // to `redirect_uri` (§7.2). Draft 18 spells the same wire exchange as
 // `direct_post` delivering to `response_uri`. So a draft-13 request becomes a
@@ -1098,11 +1100,12 @@ fn parse_draft18_auth_request(request: &str) -> Result<Draft18AuthRequest, Oid4v
 //
 // The translated object is handed to the draft-18 holder as a pre-parsed
 // `Request` (not a `Url`), which skips the draft-18 crate's request-object
-// signature verification. Draft-13 requests are commonly unsigned, and signed
-// draft-13 request objects cannot be re-signed after translation anyway; this
-// matches the existing (finding-tracked) no-verify behavior of the `Request`
-// variant. A warning is logged whenever a signed JWT request object is accepted
-// without verification.
+// signature verification: draft-13 requests are commonly unsigned, and a signed
+// draft-13 request object cannot be re-signed after translation. Because the
+// signature is not checked, the `Request` variant refuses an X.509
+// `client_id_scheme` as an untrusted verifier; other schemes are accepted, and
+// a warning is logged whenever a signed JWT request object is decoded without
+// verification.
 
 /// Translate a draft-13 OpenID4VP request (any transport) into a draft-18
 /// `AuthorizationRequestObject`, returned as a pre-parsed `Request`.
@@ -2129,6 +2132,57 @@ mod tests {
         let vp_token = response.vp_token().unwrap();
         assert!(vp_token.contains("AlumniCredential"));
         assert!(vp_token.contains("Example University"));
+    }
+
+    /// The draft 13 path decodes a request object without checking its
+    /// signature, so it refuses an X.509 `client_id_scheme` whether the request
+    /// came as JSON or as a signed JWT, and accepts other schemes as `NotX509`.
+    #[tokio::test]
+    async fn facade_draft13_refuses_x509_client_id_scheme() {
+        let holder = Oid4vpHolder::new_with_credentials(
+            vec![alumni_credential()],
+            Vec::new(),
+            Box::new(TestSigner { jwk: load_jwk() }),
+            String::new(),
+            Some(default_ld_json_context()),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let mut x509: Value = serde_json::from_str(&draft13_request()).unwrap();
+        x509["client_id"] = json!("verifier.example");
+        x509["client_id_scheme"] = json!("x509_san_dns");
+        x509["redirect_uri"] = json!("https://verifier.example/post");
+        let header = BASE64_URL_SAFE_NO_PAD.encode(br#"{"alg":"ES256","x5c":["AAAA"]}"#);
+        let payload = BASE64_URL_SAFE_NO_PAD.encode(x509.to_string());
+        let signed_jwt = format!("{header}.{payload}.c2ln");
+
+        for request in [x509.to_string(), signed_jwt] {
+            let error = holder
+                .start_with_supported_versions(request, vec![Oid4vpVersion::Draft13])
+                .await
+                .expect_err("a draft 13 x509_san_dns request was accepted");
+            let Oid4vpFacadeError::UntrustedVerifier(message) = error else {
+                panic!("expected UntrustedVerifier, got {error:?}");
+            };
+            assert!(message.contains("x509_san_dns"), "{message}");
+            assert!(message.contains("not checked"), "{message}");
+            assert!(!message.contains("unsigned request"), "{message}");
+        }
+
+        let mut redirect: Value = serde_json::from_str(&draft13_request()).unwrap();
+        redirect["client_id_scheme"] = json!("redirect_uri");
+        let session = holder
+            .start_with_supported_versions(redirect.to_string(), vec![Oid4vpVersion::Draft13])
+            .await
+            .unwrap();
+        assert_eq!(session.version(), Oid4vpVersion::Draft13);
+        assert_eq!(
+            session.verifier_authentication(),
+            VerifierAuthentication::NotX509
+        );
     }
 
     #[test]

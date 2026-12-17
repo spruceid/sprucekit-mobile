@@ -317,6 +317,7 @@ struct HandleOID4VPView: View {
     }
 
     func submitResponse() async {
+        var redirectUri: Url?
         do {
             switch requestVersion {
             case .v1:
@@ -328,7 +329,7 @@ struct HandleOID4VPView: View {
                             forceArraySerialization: false
                         )
                     )
-                _ = try await holder?.submitPermissionResponse(
+                redirectUri = try await holder?.submitPermissionResponse(
                     response: permissionResponse!)
 
                 for credential in lSelectedCredentials! {
@@ -387,6 +388,11 @@ struct HandleOID4VPView: View {
 
             ToastManager.shared.showSuccess(message: "Shared successfully")
             back()
+            // OID4VP 1.0 §8.2: when the verifier answers the response with a
+            // redirect_uri, the wallet MUST send the user agent there.
+            if let redirectUri, let url = URL(string: redirectUri) {
+                await UIApplication.shared.open(url)
+            }
         } catch {
             err = OID4VPError(
                 title: "Failed to submit presentation",

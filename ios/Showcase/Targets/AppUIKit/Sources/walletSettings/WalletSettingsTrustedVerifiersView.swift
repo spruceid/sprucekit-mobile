@@ -23,9 +23,9 @@ struct WalletSettingsTrustedVerifiersView: View {
             VerifierSettingsTrustedCertificatesBody(
                 store: TrustedCertificatesDataStore.trustedVerifiers,
                 explanation:
-                    "Verifiers that sign their requests with an X.509 certificate (x509_san_dns, x509_hash) are checked against the CA certificates listed here. To trust a verifier, tap \"+ New Certificate\" and pick its CA certificate (a PEM file). A verifier whose certificate doesn't chain to one of them, or any verifier while the list is empty, is accepted only when its response goes to the host its certificate names, and is shown as unverified; otherwise it is rejected.",
+                    "Verifiers that sign their requests with an X.509 certificate (x509_san_dns, x509_hash) are checked against the CA certificates listed here. To trust a verifier, tap \"+ New Certificate\" and pick its CA certificate (a PEM or DER file). An x509_hash verifier must chain to one of them. An x509_san_dns verifier with a valid certificate chain that doesn't lead to one of them, or any x509_san_dns verifier while the list is empty, is accepted only when its response goes to the host its certificate names, and is shown as unverified. Any other X.509 verifier, and any expired or otherwise invalid chain, is rejected.",
                 emptyMessage:
-                    "No trusted verifiers. Verifiers that sign requests with X.509 are shown as unverified, or rejected when their response goes to another host."
+                    "No trusted verifiers. An x509_san_dns verifier with a valid certificate chain is shown as unverified, or rejected when its response goes to another host. An x509_hash verifier is rejected."
             )
         }
         .navigationBarBackButtonHidden(true)

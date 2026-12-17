@@ -108,8 +108,24 @@ pub enum Oid4vciFacadeCredentialTokenState {
 impl Oid4vciFacadeClient {
     #[uniffi::constructor]
     pub fn new(client_id: String, supported_versions: Vec<Oid4vciVersion>) -> Self {
+        Self::new_allowing_missing_iss(client_id, supported_versions, Vec::new())
+    }
+
+    /// Like `new`, accepting an authorization response without `iss` (RFC
+    /// 9207) from the listed credential issuers. See
+    /// [`Oid4vciClient::new_allowing_missing_iss`] for when to list an issuer
+    /// and the checks that still apply.
+    #[uniffi::constructor]
+    pub fn new_allowing_missing_iss(
+        client_id: String,
+        supported_versions: Vec<Oid4vciVersion>,
+        credential_issuers: Vec<String>,
+    ) -> Self {
         Self {
-            v1_client: Oid4vciClient::new(client_id.clone()),
+            v1_client: Oid4vciClient::new_allowing_missing_iss(
+                client_id.clone(),
+                credential_issuers,
+            ),
             client_id,
             supported_versions,
         }
@@ -279,13 +295,19 @@ impl Oid4vciFacadeWaitingForAuthorizationCode {
         self.inner.redirect_url()
     }
 
-    pub async fn proceed(
+    /// Proceed with the credential issuance from the authorization response.
+    ///
+    /// `callback_url` is the full URL the authorization server redirected the
+    /// user agent to, query included. See
+    /// [`WaitingForAuthorizationCode::proceed_with_callback_url`] for the
+    /// checks made before the token request.
+    pub async fn proceed_with_callback_url(
         &self,
         http_client: Arc<dyn AsyncHttpClient>,
-        authorization_code: String,
+        callback_url: String,
     ) -> Result<Oid4vciFacadeCredentialToken, Oid4vciError> {
         self.inner
-            .proceed(http_client, authorization_code)
+            .proceed_with_callback_url(http_client, callback_url)
             .await
             .map(|token| Oid4vciFacadeCredentialToken {
                 version: Oid4vciVersion::V1,
