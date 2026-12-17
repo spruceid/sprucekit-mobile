@@ -206,13 +206,17 @@ pub(crate) fn parse_trusted_verifier_roots(
     Ok(Some(roots))
 }
 
-/// Refuse a request object that came without a signed Request Object
-/// (passed by value as JSON) if it uses an X.509 Client Identifier Prefix: with
-/// no `x5c` there is no certificate to check (OID4VP 1.0 §5.9.3), so the error
-/// is an [`UntrustedVerifier`]. Other prefixes are not judged here.
-pub(crate) fn check_unsigned_x509_request(client_id_scheme: Option<&str>) -> Result<()> {
+/// Refuse a request object whose signature the SDK does not check (passed
+/// already parsed, as JSON, or decoded from a JWT without verification) if it
+/// uses an X.509 Client Identifier Prefix: without a checked signature under
+/// the `x5c` leaf there is no certificate to trust (OID4VP 1.0 §5.9.3), so the
+/// error is an [`UntrustedVerifier`]. Other prefixes are not judged here.
+pub(crate) fn check_unverified_x509_request(client_id_scheme: Option<&str>) -> Result<()> {
     match client_id_scheme.filter(|s| is_x509_client_id_scheme(Some(s))) {
-        Some(scheme) => Err(unsigned_x509_request(scheme).into()),
+        Some(scheme) => Err(UntrustedVerifier(format!(
+            "an {scheme} request must be a signed Request Object that the SDK verifies, and the signature of this request is not checked, so its verifier is not trusted"
+        ))
+        .into()),
         None => Ok(()),
     }
 }
@@ -329,13 +333,13 @@ mod tests {
     }
 
     #[test]
-    fn unsigned_x509_requests_are_refused() {
+    fn unsigned_or_unverified_x509_requests_are_refused() {
         for scheme in [Some("redirect_uri"), Some("decentralized_identifier"), None] {
-            check_unsigned_x509_request(scheme).unwrap_or_else(|e| panic!("{scheme:?}: {e:#}"));
+            check_unverified_x509_request(scheme).unwrap_or_else(|e| panic!("{scheme:?}: {e:#}"));
         }
         for scheme in ["x509_san_dns", "x509_hash", "x509_san_uri"] {
-            let err = check_unsigned_x509_request(Some(scheme))
-                .expect_err("an unsigned X.509 request was accepted");
+            let err = check_unverified_x509_request(Some(scheme))
+                .expect_err("an unverified X.509 request was accepted");
             assert!(is_untrusted_verifier(&err), "{err:#}");
             let err = signed_request_jwt(scheme, None).unwrap_err();
             assert!(is_untrusted_verifier(&err.context("wrapped")), "{scheme}");

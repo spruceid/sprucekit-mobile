@@ -145,14 +145,18 @@ struct VerifierSettingsTrustedCertificatesBody: View {
     private func handleFileSelection(result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
-            urls
-                .compactMap { readFileContent(from: $0) }
-                .forEach { file in
-                    _ = store.insert(
-                        name: file.0,
-                        content: file.1
-                    )
+            var refused: [String] = []
+            for url in urls {
+                do {
+                    let content = try readCertificateFile(from: url)
+                    _ = store.insert(name: url.lastPathComponent, content: content)
+                } catch {
+                    refused.append("\(url.lastPathComponent): \(error.localizedDescription)")
                 }
+            }
+            if !refused.isEmpty {
+                ToastManager.shared.showError(message: refused.joined(separator: "\n"))
+            }
         case .failure(let error):
             ToastManager.shared.showError(
                 message: "Error selecting file: \(error.localizedDescription)")
@@ -160,22 +164,24 @@ struct VerifierSettingsTrustedCertificatesBody: View {
         loadCertificates()
     }
 
-    private func readFileContent(from url: URL) -> (String, String)? {
-        do {
-            if url.startAccessingSecurityScopedResource() {
-                defer { url.stopAccessingSecurityScopedResource() }
-
-                let content = try String(contentsOf: url, encoding: .utf8)
-                return (url.lastPathComponent, content)
-            } else {
-                ToastManager.shared.showError(
-                    message: "Error accessing file: \(url.lastPathComponent)")
-                return nil
-            }
-        } catch {
-            ToastManager.shared.showError(
-                message: "Error reading file: \(error.localizedDescription)")
-            return nil
+    /// The certificates in the file at `url`, as PEM (see `certificateFileToPem`).
+    private func readCertificateFile(from url: URL) throws -> String {
+        guard url.startAccessingSecurityScopedResource() else {
+            throw CertificateFileReadError(message: "The file could not be opened.")
         }
+        defer { url.stopAccessingSecurityScopedResource() }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            throw CertificateFileReadError(
+                message: "The file could not be read: \(error.localizedDescription)")
+        }
+        return try certificateFileToPem(data)
     }
+}
+
+private struct CertificateFileReadError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
 }

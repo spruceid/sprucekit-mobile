@@ -12276,10 +12276,11 @@ public protocol Oid4vpSessionProtocol: AnyObject, Sendable {
      * accepted v1 [`VerifierAuthentication::X509Unverified`] `x509_san_dns`
      * verifier names the host its response goes to ([`Self::domain`]).
      *
-     * Draft 18 / Draft 13 sessions never validate an X.509 verifier (the
-     * draft 18 holder refuses those prefixes, and a pre-parsed or draft 13
-     * request skips client authentication), so they report
-     * [`VerifierAuthentication::X509Unverified`] for an X.509 `client_id`.
+     * Draft 18 and draft 13 sessions refuse an X.509 `client_id_scheme`
+     * with [`Oid4vpFacadeError::UntrustedVerifier`] (the SDK does not check
+     * the signature of a pre-parsed or draft 13 request object), so they never
+     * report [`VerifierAuthentication::X509Unverified`] or
+     * [`VerifierAuthentication::X509TrustedChain`].
      */
     func verifierAuthentication()  -> VerifierAuthentication
     
@@ -12511,10 +12512,11 @@ open func submitPermissionResponse(response: Oid4vpPermissionResponse)async thro
      * accepted v1 [`VerifierAuthentication::X509Unverified`] `x509_san_dns`
      * verifier names the host its response goes to ([`Self::domain`]).
      *
-     * Draft 18 / Draft 13 sessions never validate an X.509 verifier (the
-     * draft 18 holder refuses those prefixes, and a pre-parsed or draft 13
-     * request skips client authentication), so they report
-     * [`VerifierAuthentication::X509Unverified`] for an X.509 `client_id`.
+     * Draft 18 and draft 13 sessions refuse an X.509 `client_id_scheme`
+     * with [`Oid4vpFacadeError::UntrustedVerifier`] (the SDK does not check
+     * the signature of a pre-parsed or draft 13 request object), so they never
+     * report [`VerifierAuthentication::X509Unverified`] or
+     * [`VerifierAuthentication::X509TrustedChain`].
      */
 open func verifierAuthentication() -> VerifierAuthentication  {
     return try!  FfiConverterTypeVerifierAuthentication_lift(try! rustCall() {
@@ -24846,8 +24848,9 @@ public enum Draft18Oid4vpError: Swift.Error, Equatable, Hashable, Foundation.Loc
     )
     /**
      * The request uses an X.509 Client Identifier Scheme and its verifier is
-     * not trusted: a request object passed by value carries no signature, so
-     * there is no certificate to check.
+     * not trusted: the SDK does not check the signature of a request object
+     * passed already parsed (draft 13 requests included), so there is no
+     * certificate to trust.
      */
     case UntrustedVerifier(String
     )
@@ -29348,8 +29351,9 @@ public enum Oid4vpFacadeError: Swift.Error, Equatable, Hashable, Foundation.Loca
     )
     /**
      * The request uses an X.509 Client Identifier Prefix and its verifier is
-     * not trusted: the request is not signed, its `x5c` chain is not valid,
-     * or the chain does not lead to a trusted verifier root and the response
+     * not trusted: the request is not signed, its signature is not checked
+     * (a pre-parsed or draft 13 request), its `x5c` chain is not valid, or
+     * the chain does not lead to a trusted verifier root and the response
      * goes to a host the certificate does not name. Never wrapped in
      * [`Oid4vpFacadeError::V1`] or [`Oid4vpFacadeError::Draft18`].
      */
@@ -39034,7 +39038,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_submit_permission_response() != 29028) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_verifier_authentication() != 34754) {
+    if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_verifier_authentication() != 55161) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_version() != 55766) {

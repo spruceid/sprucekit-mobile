@@ -15,10 +15,13 @@ import javax.inject.Inject
 /**
  * Wallet side: CA certificates of the verifiers this wallet trusts for X.509
  * client authentication (`x509_san_dns`, `x509_hash`). A request whose `x5c`
- * chain leads to one of them is authenticated. Any other X.509 request, also
- * while the list is empty, is accepted only when its response goes to the host
- * its certificate names, and the verifier is shown as unverified
- * (OpenID4VP 1.0 §5.9.3); otherwise the SDK rejects it.
+ * chain leads to one of them is authenticated. An `x509_san_dns` request with a
+ * valid chain that leads to none of them, also while the list is empty, is
+ * accepted only when its response goes to the host its certificate names, and
+ * the verifier is shown as unverified (OpenID4VP 1.0 §5.9.3). The SDK rejects
+ * every other X.509 request: an `x509_hash` one without a listed CA, an
+ * `x509_san_dns` one whose response goes to another host, and any invalid or
+ * expired chain.
  * Separate from [TrustedCertificatesViewModel], which holds the IACA roots the
  * verifier side uses for mdoc issuers.
  */
