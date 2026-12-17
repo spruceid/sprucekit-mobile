@@ -2,6 +2,7 @@ package com.spruceid.mobile.sdk.ui
 
 import android.graphics.ImageFormat
 import android.os.Build
+import android.util.Log
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.compose.animation.core.LinearEasing
@@ -307,7 +308,9 @@ class QrCodeAnalyzer(
                     }
                 }
             } catch (e: Exception) {
-                e.printStackTrace()
+                // The class only: the caller's callbacks run in this block too, and their
+                // exceptions can contain the scanned text.
+                Log.d("QrCodeAnalyzer", "no QR code read: ${e.javaClass.name}")
             } finally {
                 image.close()
             }
