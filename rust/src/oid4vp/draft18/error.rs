@@ -54,6 +54,12 @@ pub enum Draft18OID4VPError {
     RequestSignerNotFound,
     #[error("Failed to initialize metadata: {0}")]
     MetadataInitialization(String),
+    /// The request uses an X.509 Client Identifier Scheme and its verifier is
+    /// not trusted: the SDK does not check the signature of a request object
+    /// passed already parsed (draft 13 requests included), so there is no
+    /// certificate to trust.
+    #[error("The verifier is not trusted: {0}")]
+    UntrustedVerifier(String),
     #[error(transparent)]
     Draft18PermissionRequest(#[from] Draft18PermissionRequestError),
     #[error(transparent)]

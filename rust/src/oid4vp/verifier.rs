@@ -158,6 +158,7 @@ mod tests {
             String::new(),
             None,
             None,
+            None,
         )
         .await
         .expect("failed to create oid4vp holder");

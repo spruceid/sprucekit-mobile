@@ -7,6 +7,8 @@ import com.spruceid.mobilesdkexample.db.HacApplicationsDao
 import com.spruceid.mobilesdkexample.db.HacApplicationsRepository
 import com.spruceid.mobilesdkexample.db.TrustedCertificatesDao
 import com.spruceid.mobilesdkexample.db.TrustedCertificatesRepository
+import com.spruceid.mobilesdkexample.db.TrustedVerifierCertificatesDao
+import com.spruceid.mobilesdkexample.db.TrustedVerifierCertificatesRepository
 import com.spruceid.mobilesdkexample.db.VerificationActivityLogsDao
 import com.spruceid.mobilesdkexample.db.VerificationActivityLogsRepository
 import com.spruceid.mobilesdkexample.db.VerificationMethodsDao
@@ -57,6 +59,12 @@ object DatabaseModule {
 
     @Provides
     @JvmStatic
+    fun provideTrustedVerifierCertificatesDao(database: AppDatabase): TrustedVerifierCertificatesDao {
+        return database.trustedVerifierCertificatesDao()
+    }
+
+    @Provides
+    @JvmStatic
     fun provideHacApplicationsDao(database: AppDatabase): HacApplicationsDao {
         return database.hacApplicationsDao()
     }
@@ -87,6 +95,15 @@ object DatabaseModule {
     @JvmStatic
     fun provideTrustedCertificatesRepository(dao: TrustedCertificatesDao): TrustedCertificatesRepository {
         return TrustedCertificatesRepository(dao)
+    }
+
+    @Provides
+    @Singleton
+    @JvmStatic
+    fun provideTrustedVerifierCertificatesRepository(
+        dao: TrustedVerifierCertificatesDao
+    ): TrustedVerifierCertificatesRepository {
+        return TrustedVerifierCertificatesRepository(dao)
     }
 
     @Provides

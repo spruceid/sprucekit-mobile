@@ -20,6 +20,7 @@ struct VerifierSettingsTrustedCertificatesView: View {
 }
 
 struct VerifierSettingsTrustedCertificatesHeader: View {
+    var title = "Trusted Certificates"
     var onBack: () -> Void
 
     var body: some View {
@@ -27,7 +28,7 @@ struct VerifierSettingsTrustedCertificatesHeader: View {
             Image("Chevron")
                 .rotationEffect(.degrees(90))
                 .padding(.leading, 30)
-            Text("Trusted Certificates")
+            Text(title)
                 .font(.customFont(font: .inter, style: .bold, size: .h2))
                 .foregroundStyle(Color("ColorStone950"))
                 .padding(.leading, 10)
@@ -41,8 +42,10 @@ struct VerifierSettingsTrustedCertificatesHeader: View {
 }
 
 struct VerifierSettingsTrustedCertificatesBody: View {
-    @State var trustedCertificates = TrustedCertificatesDataStore.shared
-        .getAllCertificates()
+    var store = TrustedCertificatesDataStore.shared
+    var explanation: String?
+    var emptyMessage = "No Trusted Certificates Found"
+    @State var trustedCertificates: [TrustedCertificate] = []
 
     @State private var selectedFiles: [(String, String)] = []
     @State private var showFilePicker = false
@@ -50,8 +53,7 @@ struct VerifierSettingsTrustedCertificatesBody: View {
     @State private var alertContent = ""
 
     func loadCertificates() {
-        trustedCertificates = TrustedCertificatesDataStore.shared
-            .getAllCertificates()
+        trustedCertificates = store.getAllCertificates()
     }
 
     var body: some View {
@@ -67,9 +69,19 @@ struct VerifierSettingsTrustedCertificatesBody: View {
                         showFilePicker = true
                     }
             }
+            if let explanation {
+                Text(explanation)
+                    .font(
+                        .customFont(font: .inter, style: .regular, size: .p)
+                    )
+                    .foregroundColor(Color("ColorStone600"))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 10)
+            }
             if trustedCertificates.isEmpty {
                 VStack {
-                    Text("No Trusted Certificates Found")
+                    Text(emptyMessage)
+                        .multilineTextAlignment(.center)
                         .font(
                             .customFont(
                                 font: .inter, style: .regular, size: .h2)
@@ -99,8 +111,7 @@ struct VerifierSettingsTrustedCertificatesBody: View {
                                     .foregroundColor(Color("ColorStone950"))
                                     .font(.system(size: 20))
                                     .onTapGesture {
-                                        _ = TrustedCertificatesDataStore.shared
-                                            .delete(id: item.id)
+                                        _ = store.delete(id: item.id)
                                         loadCertificates()
                                     }
                             }
@@ -115,6 +126,7 @@ struct VerifierSettingsTrustedCertificatesBody: View {
         }
         .padding(.top, 20)
         .padding(.horizontal, 30)
+        .onAppear { loadCertificates() }
         .fileImporter(
             isPresented: $showFilePicker,
             allowedContentTypes: [UTType.x509Certificate],
@@ -133,14 +145,18 @@ struct VerifierSettingsTrustedCertificatesBody: View {
     private func handleFileSelection(result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
-            urls
-                .compactMap { readFileContent(from: $0) }
-                .forEach { file in
-                    _ = TrustedCertificatesDataStore.shared.insert(
-                        name: file.0,
-                        content: file.1
-                    )
+            var refused: [String] = []
+            for url in urls {
+                do {
+                    let content = try readCertificateFile(from: url)
+                    _ = store.insert(name: url.lastPathComponent, content: content)
+                } catch {
+                    refused.append("\(url.lastPathComponent): \(error.localizedDescription)")
                 }
+            }
+            if !refused.isEmpty {
+                ToastManager.shared.showError(message: refused.joined(separator: "\n"))
+            }
         case .failure(let error):
             ToastManager.shared.showError(
                 message: "Error selecting file: \(error.localizedDescription)")
@@ -148,22 +164,24 @@ struct VerifierSettingsTrustedCertificatesBody: View {
         loadCertificates()
     }
 
-    private func readFileContent(from url: URL) -> (String, String)? {
-        do {
-            if url.startAccessingSecurityScopedResource() {
-                defer { url.stopAccessingSecurityScopedResource() }
-
-                let content = try String(contentsOf: url, encoding: .utf8)
-                return (url.lastPathComponent, content)
-            } else {
-                ToastManager.shared.showError(
-                    message: "Error accessing file: \(url.lastPathComponent)")
-                return nil
-            }
-        } catch {
-            ToastManager.shared.showError(
-                message: "Error reading file: \(error.localizedDescription)")
-            return nil
+    /// The certificates in the file at `url`, as PEM (see `certificateFileToPem`).
+    private func readCertificateFile(from url: URL) throws -> String {
+        guard url.startAccessingSecurityScopedResource() else {
+            throw CertificateFileReadError(message: "The file could not be opened.")
         }
+        defer { url.stopAccessingSecurityScopedResource() }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            throw CertificateFileReadError(
+                message: "The file could not be read: \(error.localizedDescription)")
+        }
+        return try certificateFileToPem(data)
     }
+}
+
+private struct CertificateFileReadError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
 }
