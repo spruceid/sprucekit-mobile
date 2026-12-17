@@ -51,8 +51,8 @@ class DcApiAdapter: DcApi {
             // it only ever sees the signed in user's packs. Once the app uses a scope, a missing
             // one means no user: clear the picker and copy nothing.
             let appGroupId = activeAppGroupId()
-            let scope = appGroupId.flatMap { DcApiActiveScope.get(appGroupId: $0) }
-            if appGroupId != nil && scope == nil {
+            let scope = DcApiActiveScope.get(appGroupId: appGroupId)
+            if scope == nil && DcApiActiveScope.isRequired(appGroupId: appGroupId) {
                 try await replaceRegistrations(keeping: [])
                 setRegistered([])
                 return DcApiError(message: "No active scope, the registered credentials were cleared")
