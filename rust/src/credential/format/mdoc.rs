@@ -23,6 +23,7 @@ use openid4vp::core::{
 use ssi::claims::cose::coset;
 use time::{format_description::well_known::Iso8601, OffsetDateTime};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::{
     credential::{
@@ -84,11 +85,11 @@ impl Mdoc {
         base64url_encoded_issuer_signed: String,
         key_alias: KeyAlias,
     ) -> Result<Arc<Self>, MdocInitError> {
-        let issuer_signed = isomdl::cbor::from_slice(
-            &BASE64_URL_SAFE_NO_PAD
+        let issuer_signed = isomdl::cbor::from_slice(&Zeroizing::new(
+            BASE64_URL_SAFE_NO_PAD
                 .decode(base64url_encoded_issuer_signed)
                 .map_err(|_| MdocInitError::IssuerSignedBase64UrlDecoding)?,
-        )
+        ))
         .map_err(|_| MdocInitError::IssuerSignedCborDecoding)?;
         Self::new_from_issuer_signed(key_alias, issuer_signed)
     }
@@ -151,6 +152,7 @@ impl Mdoc {
         cbor_encoded_document: Vec<u8>,
         key_alias: KeyAlias,
     ) -> Result<Arc<Self>, MdocInitError> {
+        let cbor_encoded_document = Zeroizing::new(cbor_encoded_document);
         let inner = isomdl::cbor::from_slice(&cbor_encoded_document)
             .map_err(|e| MdocInitError::DocumentCborDecoding(e.to_string()))?;
         Ok(Arc::new(Self { inner, key_alias }))
@@ -453,10 +455,12 @@ impl Mdoc {
             CredentialEncodingError::VpToken(format!("Failed to build device response: {e}"))
         })?;
 
-        // Encode as base64url
-        let device_response_bytes = cbor::to_vec(&device_response).map_err(|e| {
-            CredentialEncodingError::VpToken(format!("Failed to encode device response: {e}"))
-        })?;
+        // Encode as base64url. Only the CBOR buffer is zeroized. The base64url
+        // string and the vp_token built from it hold the same claims and are not.
+        let device_response_bytes =
+            Zeroizing::new(cbor::to_vec(&device_response).map_err(|e| {
+                CredentialEncodingError::VpToken(format!("Failed to encode device response: {e}"))
+            })?);
 
         let device_response_b64 = BASE64_URL_SAFE_NO_PAD.encode(&device_response_bytes);
 
@@ -523,6 +527,9 @@ impl Mdoc {
         namespaced_data: Vec<u8>,
         key_alias: KeyAlias,
     ) -> Result<Arc<Self>, MdocInitError> {
+        let cbor_encoded_issuer_signed_dehydrated =
+            Zeroizing::new(cbor_encoded_issuer_signed_dehydrated);
+        let namespaced_data = Zeroizing::new(namespaced_data);
         let issuer_signed_dehdrated: IssuerSignedDehydrated =
             isomdl::cbor::from_slice(&cbor_encoded_issuer_signed_dehydrated)
                 .map_err(|_| MdocInitError::IssuerSignedCborDecoding)?;

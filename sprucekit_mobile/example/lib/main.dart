@@ -10,8 +10,13 @@ import 'demos/vcalm_demo.dart';
 import 'demos/oid4vp_mdoc_demo.dart';
 import 'demos/credential_pdf_demo.dart';
 import 'demos/scanner_demo.dart';
+import 'widgets/verifier_roots.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // Before any other DC API setup: the Android DC API activity reads the
+  // roots stored by this call.
+  await VerifierRootsStore.syncToDcApi();
   runApp(const MyApp());
 }
 

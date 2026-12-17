@@ -56,6 +56,7 @@ pub async fn test_vc_playground_oid4vp() {
         String::new(),
         Some(default_ld_json_context()),
         None,
+        None,
     )
     .await
     .expect("Failed to create holder");

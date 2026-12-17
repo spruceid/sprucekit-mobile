@@ -3,11 +3,12 @@
 use crate::{
     credential::{
         status::{BitStringStatusListResolver, Status, StatusListError},
-        Credential, CredentialEncodingError, CredentialFormat, VcdmVersion,
+        Credential, CredentialEncodingError, CredentialFormat, VcdmVersion, Wipeable,
     },
     crypto::KeyAlias,
     oid4vp::{
         error::OID4VPError,
+        field_path,
         presentation::{CredentialPresentation, PresentationOptions},
     },
     CredentialType,
@@ -15,7 +16,6 @@ use crate::{
 
 use std::{collections::HashMap, sync::Arc};
 
-use base64::{engine::general_purpose::URL_SAFE, Engine as _};
 use openid4vp::core::{
     credential_format::ClaimFormatDesignation, response::parameters::VpTokenItem,
 };
@@ -40,6 +40,7 @@ use ssi::{
     JsonPointerBuf,
 };
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 const ACCEPTED_CRYPTOSUITES: &[&str] = &["ecdsa-rdfc-2019"];
 
@@ -72,7 +73,7 @@ pub enum JsonVcEncodingError {
 pub struct JsonVc {
     id: Uuid,
     pub(crate) raw: Json,
-    credential_string: String,
+    credential_string: Wipeable<String>,
     parsed: AnyJsonCredential,
     key_alias: Option<KeyAlias>,
 }
@@ -83,6 +84,7 @@ impl JsonVc {
     /// Construct a new credential from UTF-8 encoded JSON.
     pub fn new_from_json(utf8_json_string: String) -> Result<Arc<Self>, JsonVcInitError> {
         let id = Uuid::new_v4();
+        let utf8_json_string = Zeroizing::new(utf8_json_string);
         let json = serde_json::from_str(&utf8_json_string)
             .map_err(|_| JsonVcInitError::JsonStringDecoding)?;
         Self::from_json(id, json, None)
@@ -105,6 +107,7 @@ impl JsonVc {
         utf8_json_string: String,
         key_alias: KeyAlias,
     ) -> Result<Arc<Self>, JsonVcInitError> {
+        let utf8_json_string = Zeroizing::new(utf8_json_string);
         let json = serde_json::from_str(&utf8_json_string)
             .map_err(|_| JsonVcInitError::JsonStringDecoding)?;
         Self::from_json(id, json, Some(key_alias))
@@ -130,7 +133,7 @@ impl JsonVc {
 
     /// Access the W3C VCDM credential as a JSON encoded UTF-8 string.
     pub fn credential_as_json_encoded_utf8_string(&self) -> String {
-        self.credential_string.clone()
+        self.credential_string.with(String::clone)
     }
 
     /// The type of this credential. Note that if there is more than one type (i.e. `types()`
@@ -159,11 +162,19 @@ impl JsonVc {
         serde_json::to_vec(&self.raw).map_err(|_| JsonVcEncodingError::JsonBytesEncoding)
     }
 
+    /// Zeroizes the JSON encoded credential string in place. The parsed JSON
+    /// is a third party type that cannot be zeroized, so it stays in memory
+    /// until the last reference to this credential is dropped.
+    pub(crate) fn wipe(&self) {
+        self.credential_string.wipe();
+    }
+
     fn from_json_bytes(
         id: Uuid,
         raw: Vec<u8>,
         key_alias: Option<KeyAlias>,
     ) -> Result<Arc<Self>, JsonVcInitError> {
+        let raw = Zeroizing::new(raw);
         let json = serde_json::from_slice(&raw).map_err(|_| JsonVcInitError::JsonBytesDecoding)?;
         Self::from_json(id, json, key_alias)
     }
@@ -184,7 +195,7 @@ impl JsonVc {
         Ok(Arc::new(Self {
             id,
             raw,
-            credential_string,
+            credential_string: Wipeable::new(credential_string),
             parsed,
             key_alias,
         }))
@@ -285,8 +296,9 @@ impl JsonVc {
     ) -> Result<Json, OID4VPError> {
         let mut pointers = selected_fields
             .iter()
-            .map(|field| self.selective_pointer(field))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|field| self.selective_pointers(field))
+            .collect::<Result<Vec<_>, _>>()?
+            .concat();
         pointers.sort();
         pointers.dedup();
 
@@ -332,37 +344,19 @@ impl JsonVc {
         derived
     }
 
-    /// Resolve one requested-field path against the credential and return it
-    /// as a JSON pointer, per RFC 6901.
-    fn selective_pointer(&self, field: &str) -> Result<JsonPointerBuf, OID4VPError> {
-        let mut node = &self.raw;
-        let mut pointer = String::new();
-
-        for encoded in field.split(',') {
-            let segment = URL_SAFE
-                .decode(encoded)
-                .map_err(|e| OID4VPError::JsonPathParse(e.to_string()))
-                .and_then(|bytes| {
-                    String::from_utf8(bytes).map_err(|e| OID4VPError::JsonPathParse(e.to_string()))
-                })?;
-
-            node = match node {
-                Json::Object(object) => object.get(&segment),
-                Json::Array(items) => segment
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|index| items.get(index)),
-                _ => None,
-            }
-            .ok_or_else(|| {
-                OID4VPError::JsonPathResolve(format!("no credential member at {pointer}/{segment}"))
-            })?;
-
-            pointer.push('/');
-            pointer.push_str(&segment.replace('~', "~0").replace('/', "~1"));
+    /// Resolve one requested-field path against the credential and return
+    /// the JSON pointers (RFC 6901) of the claims it names: one, or one per
+    /// array element for a `null` path component.
+    fn selective_pointers(&self, field: &str) -> Result<Vec<JsonPointerBuf>, OID4VPError> {
+        let path = field_path::decode_field_path(field)
+            .map_err(|e| OID4VPError::JsonPathParse(e.to_string()))?;
+        let pointers = field_path::field_pointers(&self.raw, &path);
+        if pointers.is_empty() {
+            return Err(OID4VPError::JsonPathResolve(format!(
+                "no credential member at {path:?}"
+            )));
         }
-
-        JsonPointerBuf::new(pointer).map_err(|e| OID4VPError::JsonPathToPointer(e.to_string()))
+        Ok(pointers)
     }
 }
 
@@ -615,6 +609,7 @@ fn try_map_subjects<T, U, E: std::fmt::Debug>(
 mod tests {
     use super::*;
     use crate::context::default_ld_json_context;
+    use base64::{engine::general_purpose::URL_SAFE, Engine as _};
 
     fn dual_proof_badge() -> Arc<JsonVc> {
         JsonVc::new_from_json(
@@ -655,14 +650,23 @@ mod tests {
     fn resolves_requested_field_paths_to_pointers() {
         let badge = dual_proof_badge();
 
-        let pointer = badge
-            .selective_pointer(&encode_path(&["credentialSubject", "achievement", "name"]))
+        let pointers = badge
+            .selective_pointers(&encode_path(&["credentialSubject", "achievement", "name"]))
             .unwrap();
-        assert_eq!(pointer.as_str(), "/credentialSubject/achievement/name");
+        assert_eq!(pointers.len(), 1);
+        assert_eq!(pointers[0].as_str(), "/credentialSubject/achievement/name");
 
         badge
-            .selective_pointer(&encode_path(&["credentialSubject", "missing"]))
+            .selective_pointers(&encode_path(&["credentialSubject", "missing"]))
             .expect_err("a path absent from the credential must not resolve");
+
+        // A `null` component names every element of the array.
+        let types = badge.raw["type"].as_array().unwrap().len();
+        let pointers = badge
+            .selective_pointers(&format!("{},*", URL_SAFE.encode("type")))
+            .unwrap();
+        assert_eq!(pointers.len(), types);
+        assert_eq!(pointers[0].as_str(), "/type/0");
     }
 
     #[tokio::test]
@@ -703,5 +707,20 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("u2V0B"));
+    }
+
+    #[test]
+    fn wipe_clears_the_credential_string_and_keeps_the_raw_json() {
+        let vc = JsonVc::new_from_json(
+            include_str!("../../../tests/examples/alumni_vc.json").to_string(),
+        )
+        .expect("parse");
+        let stored = vc.to_json_bytes().expect("encode");
+        let parsed = crate::credential::ParsedCredential::new_ldp_vc(vc.clone());
+        parsed.wipe();
+
+        assert!(vc.credential_as_json_encoded_utf8_string().is_empty());
+        // The raw JSON is not wiped, so the credential can still be stored.
+        assert_eq!(parsed.into_generic_form().expect("encode").payload, stored);
     }
 }

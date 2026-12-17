@@ -7,6 +7,7 @@ use crate::{
     crypto::KeyAlias,
     oid4vp::{
         error::OID4VPError,
+        field_path,
         permission_request::RequestedField,
         presentation::{CredentialPresentation, PresentationOptions},
     },
@@ -16,11 +17,12 @@ use crate::{
 use core::str;
 use std::sync::Arc;
 
-use base64::{engine::general_purpose::URL_SAFE, Engine as _};
 use openid4vp::core::{
-    credential_format::ClaimFormatDesignation, dcql_query::DcqlCredentialQuery,
+    credential_format::ClaimFormatDesignation,
+    dcql_query::{select_json, DcqlCredentialQuery},
     response::parameters::VpTokenItem,
 };
+use openid4vp::utils::NonEmptyVec;
 use ssi::{
     claims::{
         jws::{JwsSigner, JwsSignerInfo},
@@ -200,62 +202,90 @@ impl IetfSdJwtVc {
         &self,
         credential_query: &DcqlCredentialQuery,
     ) -> Vec<Arc<RequestedField>> {
-        use openid4vp::core::dcql_query::DcqlCredentialClaimsQueryPath;
-
-        let claims = credential_query.claims();
-        let Some(claims) = claims else {
+        let Some(claims) = credential_query.claims() else {
             return vec![];
         };
 
         claims
             .iter()
-            .flat_map(|claim_query| {
+            .map(|claim_query| {
                 let path = claim_query.path();
-                let path_strings: Vec<String> = path
-                    .iter()
-                    .filter_map(|p| match p {
-                        DcqlCredentialClaimsQueryPath::String(s) => Some(s.clone()),
-                        DcqlCredentialClaimsQueryPath::Integer(n) => Some(n.to_string()),
-                        DcqlCredentialClaimsQueryPath::Null => None, // Skip null (wildcard) elements
-                    })
-                    .collect();
+                let values = NonEmptyVec::maybe_new(path.to_vec())
+                    .and_then(|path| select_json(&self.claims, &path).ok())
+                    .map(|values| values.into_iter().cloned().collect())
+                    .unwrap_or_default();
 
-                // Try to get the value at this path
-                let value = self.get_value_at_path(path);
-
-                Some(Arc::new(RequestedField::from_dcql_claims_with_name(
+                Arc::new(RequestedField::from_dcql_claim_path(
                     credential_query.id().to_string(),
-                    path_strings.clone(),
-                    value.map(|v| vec![v]).unwrap_or_default(),
-                    Some(path_strings.join(".")),
-                )))
+                    path,
+                    values,
+                ))
             })
             .collect()
     }
 
-    fn get_value_at_path(
+    /// The SD-JWT with only the disclosures the selected fields need. See
+    /// [`retain_disclosures`].
+    fn retain_selected_disclosures(
         &self,
-        path: &[openid4vp::core::dcql_query::DcqlCredentialClaimsQueryPath],
-    ) -> Option<serde_json::Value> {
-        use openid4vp::core::dcql_query::DcqlCredentialClaimsQueryPath;
-
-        let mut current = &self.claims;
-        for segment in path {
-            match segment {
-                DcqlCredentialClaimsQueryPath::String(key) => {
-                    current = current.get(key)?;
-                }
-                DcqlCredentialClaimsQueryPath::Integer(index) => {
-                    current = current.get(*index)?;
-                }
-                DcqlCredentialClaimsQueryPath::Null => {
-                    // Null represents a wildcard; we can't traverse wildcards directly
-                    return None;
-                }
-            }
-        }
-        Some(current.clone())
+        selected_fields: &[String],
+    ) -> Result<SdJwtBuf, OID4VPError> {
+        retain_disclosures(&self.inner, &self.claims, selected_fields, self.id)
     }
+}
+
+/// The SD-JWT with only the disclosures the selected fields need
+/// (OID4VP 1.0 §6.4, §6.4.1). `claims` are its revealed claims.
+///
+/// A selected claim is delivered only if its own disclosure, those of the
+/// selectively disclosable objects and arrays containing it, and those of
+/// the claims nested inside it are all kept. SD-JWT `retain` keeps exact
+/// pointer matches only, so the pointers are expanded here, `null` path
+/// components included. A selected field naming no claim is an error, as
+/// the credential would then miss a requested claim.
+pub(crate) fn retain_disclosures(
+    sd_jwt: &SdJwtBuf,
+    claims: &serde_json::Value,
+    selected_fields: &[String],
+    credential_id: Uuid,
+) -> Result<SdJwtBuf, OID4VPError> {
+    let mut targets = Vec::new();
+    for field in selected_fields {
+        let path = field_path::decode_field_path(field)
+            .map_err(|e| OID4VPError::JsonPathParse(e.to_string()))?;
+        let pointers = field_path::field_pointers(claims, &path);
+        if pointers.is_empty() {
+            return Err(OID4VPError::JsonPathResolve(format!(
+                "selected field {field} names no claim of credential {credential_id}"
+            )));
+        }
+        targets.extend(pointers);
+    }
+
+    let revealed = sd_jwt
+        .decode_reveal::<AnyClaims>()
+        .map_err(|e| OID4VPError::VpTokenParse(e.to_string()))?;
+
+    let retained: Vec<JsonPointerBuf> = revealed
+        .disclosures
+        .keys()
+        .filter(|disclosed| {
+            targets.iter().any(|target| {
+                is_pointer_prefix(disclosed.as_str(), target.as_str())
+                    || is_pointer_prefix(target.as_str(), disclosed.as_str())
+            })
+        })
+        .cloned()
+        .collect();
+
+    Ok(revealed.retaining(&retained).into_encoded())
+}
+
+/// Whether JSON pointer `prefix` is `pointer` or one of its ancestors.
+fn is_pointer_prefix(prefix: &str, pointer: &str) -> bool {
+    pointer
+        .strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// Adapter to use a [`PresentationSigner`] as a [`JwsSigner`] for KB-JWT signing.
@@ -317,35 +347,9 @@ impl CredentialPresentation for IetfSdJwtVc {
         selected_fields: Option<Vec<String>>,
     ) -> Result<VpTokenItem, OID4VPError> {
         // Build the SD-JWT with selective disclosure filtering.
-        let mut sd_jwt = if let Some(selected_fields) = selected_fields {
-            let selected_fields_pointers = selected_fields
-                .into_iter()
-                .map(|sfield| {
-                    let segments: Vec<String> = sfield
-                        .split(',')
-                        .map(|segment| {
-                            let bytes = URL_SAFE
-                                .decode(segment)
-                                .map_err(|e| OID4VPError::JsonPathParse(e.to_string()))?;
-                            str::from_utf8(&bytes)
-                                .map(|s| s.to_string())
-                                .map_err(|e| OID4VPError::JsonPathParse(e.to_string()))
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
-
-                    let pointer = format!("/{}", segments.join("/"));
-                    JsonPointerBuf::new(pointer)
-                        .map_err(|e| OID4VPError::JsonPathToPointer(e.to_string()))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-
-            self.inner
-                .decode_reveal::<AnyClaims>()
-                .map_err(|e| OID4VPError::VpTokenParse(e.to_string()))?
-                .retaining(&selected_fields_pointers)
-                .into_encoded()
-        } else {
-            self.inner.clone()
+        let mut sd_jwt = match selected_fields {
+            Some(selected_fields) => self.retain_selected_disclosures(&selected_fields)?,
+            None => self.inner.clone(),
         };
 
         // Appendix B.3 lets the KB-JWT go when Holder Binding is not
@@ -531,5 +535,150 @@ mod tests {
             json.get("issuing_country").and_then(|v| v.as_str()),
             Some("DE")
         );
+    }
+
+    /// An SD-JWT VC without `cnf` whose `address` object and its
+    /// `street_address`, and each `nationalities` element, are selectively
+    /// disclosable.
+    async fn nested_sd_jwt() -> IetfSdJwtVc {
+        use ssi::{
+            claims::{jwt::JWTClaims, sd_jwt::ConcealJwtClaims},
+            JWK,
+        };
+
+        let claims: JWTClaims = serde_json::from_value(serde_json::json!({
+            "iss": "https://issuer.example",
+            "vct": "https://credentials.example/identity",
+            "given_name": "Arthur",
+            "address": { "street_address": "42 Market Street", "locality": "Milliways" },
+            "nationalities": ["British", "Betelgeusian"]
+        }))
+        .unwrap();
+
+        let pointers: Vec<JsonPointerBuf> = [
+            "/given_name",
+            "/address/street_address",
+            "/address",
+            "/nationalities/0",
+            "/nationalities/1",
+        ]
+        .into_iter()
+        .map(|pointer| JsonPointerBuf::new(pointer.to_owned()).unwrap())
+        .collect();
+
+        let sd_jwt = claims
+            .conceal_and_sign(SdAlg::Sha256, &pointers, &JWK::generate_p256())
+            .await
+            .unwrap();
+        IetfSdJwtVc::try_from(sd_jwt).unwrap()
+    }
+
+    fn credential_query(claims: serde_json::Value) -> DcqlCredentialQuery {
+        serde_json::from_value(serde_json::json!({
+            "id": "identity",
+            "format": "dc+sd-jwt",
+            "require_cryptographic_holder_binding": false,
+            "claims": claims
+        }))
+        .unwrap()
+    }
+
+    /// The presented SD-JWT for `selected_fields`, without Holder Binding.
+    async fn present(
+        vc: &IetfSdJwtVc,
+        selected_fields: Vec<String>,
+    ) -> Result<SdJwtBuf, OID4VPError> {
+        use crate::oid4vp::{holder::tests::KeySigner, ResponseOptions};
+        use openid4vp::core::authorization_request::AuthorizationRequestObject;
+
+        let request: AuthorizationRequestObject = serde_json::from_value(serde_json::json!({
+            "client_id": "redirect_uri:https://verifier.example/response",
+            "response_uri": "https://verifier.example/response",
+            "response_type": "vp_token",
+            "response_mode": "direct_post",
+            "nonce": "nonce",
+            "dcql_query": { "credentials": [{ "id": "identity", "format": "dc+sd-jwt" }] }
+        }))
+        .unwrap();
+        let response_options = ResponseOptions::default();
+        let options = PresentationOptions {
+            request: &request,
+            signer: Arc::new(Box::new(KeySigner {
+                jwk: ssi::JWK::generate_p256(),
+            })),
+            key_id: String::new(),
+            context_map: None,
+            response_options: &response_options,
+            keystore: None,
+            require_holder_binding: false,
+            query_has_claims: true,
+        };
+
+        match vc.as_vp_token_item(&options, Some(selected_fields)).await? {
+            VpTokenItem::String(compact) => Ok(SdJwtBuf::new(compact).unwrap()),
+            other => panic!("unexpected vp_token item {other:?}"),
+        }
+    }
+
+    /// The requested fields of `claims`, and the claims disclosed when all
+    /// of them are selected.
+    async fn present_requested(
+        claims: serde_json::Value,
+    ) -> (Vec<Arc<RequestedField>>, serde_json::Value) {
+        let vc = nested_sd_jwt().await;
+        let requested = vc.requested_fields_dcql(&credential_query(claims));
+        let presented = present(&vc, requested.iter().map(|field| field.path()).collect())
+            .await
+            .unwrap();
+        let revealed = presented.decode_reveal::<AnyClaims>().unwrap();
+        (requested, serde_json::to_value(revealed.claims()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn nested_claims_keep_their_parent_disclosures() {
+        let (requested, claims) =
+            present_requested(serde_json::json!([{ "path": ["address", "street_address"] }])).await;
+
+        assert_eq!(requested[0].raw_fields(), ["\"42 Market Street\""]);
+        assert_eq!(claims["address"]["street_address"], "42 Market Street");
+        // Disclosing `address` reveals its non-selectively-disclosable members.
+        assert_eq!(claims["address"]["locality"], "Milliways");
+        assert!(claims.get("given_name").is_none());
+        // The array is always disclosed; none of its elements is.
+        assert_eq!(claims["nationalities"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn selecting_an_object_keeps_its_nested_disclosures() {
+        let (_, claims) = present_requested(serde_json::json!([{ "path": ["address"] }])).await;
+
+        assert_eq!(claims["address"]["street_address"], "42 Market Street");
+        assert!(claims.get("given_name").is_none());
+    }
+
+    #[tokio::test]
+    async fn null_path_components_disclose_every_element() {
+        let (requested, claims) =
+            present_requested(serde_json::json!([{ "path": ["nationalities", null] }])).await;
+
+        assert_eq!(
+            requested[0].raw_fields(),
+            ["\"British\"", "\"Betelgeusian\""]
+        );
+        assert_eq!(requested[0].name().as_deref(), Some("nationalities"));
+        assert_eq!(
+            claims["nationalities"],
+            serde_json::json!(["British", "Betelgeusian"])
+        );
+        assert!(claims.get("address").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_selected_field_naming_no_claim_is_refused() {
+        let vc = nested_sd_jwt().await;
+        let requested = vc.requested_fields_dcql(&credential_query(
+            serde_json::json!([{ "path": ["birthdate"] }]),
+        ));
+        assert!(present(&vc, vec![requested[0].path()]).await.is_err());
     }
 }

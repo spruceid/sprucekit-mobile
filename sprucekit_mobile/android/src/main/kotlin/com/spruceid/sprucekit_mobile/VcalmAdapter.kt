@@ -3,7 +3,6 @@ package com.spruceid.sprucekit_mobile
 import android.content.Context
 import android.util.Log
 import com.spruceid.mobile.sdk.KeyManager
-import com.spruceid.mobile.sdk.RustLogger
 import com.spruceid.mobile.sdk.rs.CryptosuiteEntry
 import com.spruceid.mobile.sdk.rs.DidMethod
 import com.spruceid.mobile.sdk.rs.DidMethodUtils
@@ -131,8 +130,6 @@ internal class VcalmAdapter(
         contextMap: Map<String, String>?,
         callback: (Result<VcalmResult>) -> Unit
     ) {
-        // Bridge Rust `tracing` into logcat (tag "RustLogger"). Idempotent.
-        RustLogger.enable()
         Log.d(TAG, "createHolder: keyId=$keyId, trustedDids=${trustedDids.size}, " +
             "packIds=${credentialPackIds.size}")
         CoroutineScope(Dispatchers.IO).launch {

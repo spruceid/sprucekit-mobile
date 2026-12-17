@@ -7,6 +7,7 @@ import com.spruceid.mobile.toolkit.StorageManagerInterface
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.unmockkAll
+import io.mockk.verify
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
@@ -253,5 +254,17 @@ class CredentialPackTest {
 
         val saved = CredentialPackContents(storage.entries["user-alice-CredentialPack:$id"]!!)
         assertEquals(listOf("a", "b"), saved.credentials)
+    }
+
+    @Test
+    fun wipeWipesEveryCredential() {
+        val first = mockk<ParsedCredential>(relaxUnitFun = true) { every { id() } returns "a" }
+        val second = mockk<ParsedCredential>(relaxUnitFun = true) { every { id() } returns "b" }
+        val pack = CredentialPack(UUID.randomUUID(), mutableListOf(first, second))
+
+        pack.wipe()
+
+        verify(exactly = 1) { first.wipe() }
+        verify(exactly = 1) { second.wipe() }
     }
 }

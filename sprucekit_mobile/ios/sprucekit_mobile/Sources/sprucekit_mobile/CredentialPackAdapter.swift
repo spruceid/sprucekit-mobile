@@ -155,6 +155,8 @@ class CredentialPackAdapter: CredentialPack {
                         keyAlias: previewAlias
                     )
                 }
+                // The preview is thrown away, so its credential is wiped once the claims are read.
+                defer { parsed.wipe() }
 
                 var doctype: String? = nil
                 var vct: String? = nil
@@ -210,6 +212,25 @@ class CredentialPackAdapter: CredentialPack {
             } catch {
                 completion(.failure(error))
             }
+        }
+    }
+
+    func verifyIssuedCredential(
+        format: CredentialFormat,
+        payload: String,
+        expectedIssuer: String,
+        trustAnchorsPem: [String],
+        completion: @escaping (Result<IssuedCredentialVerificationData, any Error>) -> Void
+    ) {
+        Task {
+            // The method of this class has the same name, so qualify the SDK function.
+            let verification = await SpruceIDMobileSdkRs.verifyIssuedCredential(
+                format: format.toRustFormat(),
+                payload: Data(payload.utf8),
+                expectedIssuer: expectedIssuer,
+                trustAnchorsPem: trustAnchorsPem
+            )
+            completion(.success(verification.toData()))
         }
     }
 
@@ -284,6 +305,11 @@ class CredentialPackAdapter: CredentialPack {
 
                 if let pack = pack {
                     try await pack.remove(storageManager: storageManager, scope: userHash)
+                    // Out of the shared map first, so no other adapter picks up wiped credentials.
+                    lock.lock()
+                    packs.removeValue(forKey: packId)
+                    lock.unlock()
+                    pack.wipe()
                 } else if let uuid = UUID(uuidString: packId),
                           let loaded = try await SpruceIDMobileSdk.CredentialPack.load(
                               storageManager: storageManager,
@@ -292,11 +318,11 @@ class CredentialPackAdapter: CredentialPack {
                           ) {
                     // Pack not in memory — load from storage so we can remove its credentials too
                     try await loaded.remove(storageManager: storageManager, scope: userHash)
+                    loaded.wipe()
+                    lock.lock()
+                    packs.removeValue(forKey: packId)
+                    lock.unlock()
                 }
-
-                lock.lock()
-                packs.removeValue(forKey: packId)
-                lock.unlock()
 
                 completion(.success(CredentialOperationSuccess(unused: nil)))
             } catch {
@@ -311,6 +337,13 @@ class CredentialPackAdapter: CredentialPack {
         lock.lock()
         packs.removeValue(forKey: packId)
         lock.unlock()
+    }
+
+    func wipePack(packId: String) throws {
+        lock.lock()
+        let pack = packs.removeValue(forKey: packId)
+        lock.unlock()
+        pack?.wipe()
     }
 
     func listPacks() throws -> [String] {
@@ -535,6 +568,49 @@ extension CredentialFormat {
         case .cwt: return "cwt"
         case .opticalBarcode: return "optical_barcode_credential"
         }
+    }
+}
+
+extension CredentialFormat {
+    /// Map the Pigeon `CredentialFormat` enum to the native SDK credential format.
+    func toRustFormat() -> SpruceIDMobileSdkRs.CredentialFormat {
+        switch self {
+        case .msoMdoc: return .msoMdoc
+        case .jwtVc: return .jwtVcJson
+        case .jsonVc: return .ldpVc
+        case .sdJwt: return .vcdm2SdJwt
+        case .dcSdJwt: return .dcSdJwt
+        case .cwt: return .cwt
+        case .opticalBarcode: return .opticalBarcodeCredential
+        }
+    }
+}
+
+extension SpruceIDMobileSdkRs.IssuedCredentialVerification {
+    /// Map the native SDK verification report to the Pigeon data class.
+    func toData() -> IssuedCredentialVerificationData {
+        let state: IssuedSignatureState
+        let reason: String?
+        switch signature {
+        case .verified:
+            state = .verified
+            reason = nil
+        case .invalid(let invalidReason):
+            state = .invalid
+            reason = invalidReason
+        case .unsupported(let unsupportedReason):
+            state = .unsupported
+            reason = unsupportedReason
+        }
+        return IssuedCredentialVerificationData(
+            signature: state,
+            signatureReason: reason,
+            signerTrusted: signerTrusted,
+            issuerMatchesOffer: issuerMatchesOffer,
+            signerName: signerName,
+            signerAnchorSubject: signerAnchorSubject,
+            validityError: validityError
+        )
     }
 }
 

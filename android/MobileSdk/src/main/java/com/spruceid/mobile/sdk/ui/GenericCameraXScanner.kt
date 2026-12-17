@@ -1,6 +1,7 @@
 package com.spruceid.mobile.sdk.ui
 
 import android.content.Context
+import android.util.Log
 import android.util.Range
 import android.util.Size
 import android.view.Surface
@@ -124,12 +125,12 @@ fun GenericCameraXScanner(
                     imageAnalysis,
                 ).cameraControl
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e("GenericCameraXScanner", "could not bind the camera: ${e.javaClass.name}")
         }
         try {
             cameraControl?.setZoomRatio(zoomRatio)
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w("GenericCameraXScanner", "could not set the zoom ratio: ${e.javaClass.name}")
         }
         return previewView
     }

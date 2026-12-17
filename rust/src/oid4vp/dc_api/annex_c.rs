@@ -14,6 +14,7 @@ use isomdl::{
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use crate::{
     credential::{ParsedCredential, ParsedCredentialInner},
@@ -162,9 +163,10 @@ pub async fn build_annex_c_response(
         handover,
     )
     .map_err(|e| DcApiError::InternalError(format!("Could not build response document: {e:?}")))?;
-    let device_response_bytes = cbor::to_vec(&device_response).map_err(|e| {
+    // The CBOR holds the disclosed claims, so it is zeroized once encrypted.
+    let device_response_bytes = Zeroizing::new(cbor::to_vec(&device_response).map_err(|e| {
         DcApiError::InternalError(format!("Could not serialize device response: {e:?}"))
-    })?;
+    })?);
 
     let (encapped_key, mut encryption_context) =
         hpke::setup_sender::<AesGcm128, HkdfSha256, DhP256HkdfSha256, _>(

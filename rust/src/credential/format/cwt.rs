@@ -1,7 +1,7 @@
-use crate::credential::Credential;
+use crate::credential::{Credential, Wipeable};
 use crate::crypto::KeyAlias;
 use crate::http_client::HttpClient;
-use crate::verifier::crypto::{CoseP256Verifier, Crypto, DefaultVerifier};
+use crate::verifier::crypto::{CoseEcdsaVerifier, Crypto, DefaultVerifier, EcCurve};
 use crate::verifier::helpers;
 use crate::{trusted_roots, CborKeyMapper};
 use crate::{CborValue, CredentialType};
@@ -21,6 +21,7 @@ use std::sync::Arc;
 use time::{Date, OffsetDateTime};
 use time_macros::format_description;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use cose_rs::sign1::VerificationResult;
 use uniffi::deps::anyhow::anyhow;
@@ -29,7 +30,7 @@ use x509_cert::{certificate::CertificateInner, der::Encode};
 #[derive(uniffi::Object, Debug, Clone)]
 pub struct Cwt {
     id: Uuid,
-    payload: Vec<u8>,
+    payload: Wipeable<Vec<u8>>,
     cwt: CoseSign1,
     claims: ClaimsSet,
     key_alias: Option<KeyAlias>,
@@ -40,13 +41,13 @@ impl Cwt {
     #[uniffi::constructor]
     pub fn new_from_bytes(payload: Vec<u8>) -> Result<Arc<Self>, CwtError> {
         let id = Uuid::new_v4();
-        Ok(Self::from_bytes(id, payload)?.into())
+        Ok(Self::from_bytes(id, Zeroizing::new(payload))?.into())
     }
 
     #[uniffi::constructor]
     pub fn new_from_base10(payload: String) -> Result<Arc<Self>, CwtError> {
         let id = Uuid::new_v4();
-        Ok(Self::from_base10(id, payload.as_bytes().to_vec())?.into())
+        Ok(Self::from_base10(id, payload.into_bytes())?.into())
     }
 
     /// The VdcCollection ID for this credential.
@@ -218,7 +219,9 @@ impl Cwt {
 }
 
 impl Cwt {
-    pub(crate) fn from_bytes(id: Uuid, bytes: Vec<u8>) -> Result<Self, CwtError> {
+    /// Parses a CWT from its COSE bytes. The bytes become the stored payload,
+    /// and they are zeroized if parsing fails.
+    pub(crate) fn from_bytes(id: Uuid, mut bytes: Zeroizing<Vec<u8>>) -> Result<Self, CwtError> {
         let cwt: CoseSign1 =
             serde_cbor::from_slice(&bytes).map_err(|e| CwtError::CborDecoding(e.to_string()))?;
 
@@ -229,24 +232,32 @@ impl Cwt {
 
         Ok(Cwt {
             id,
-            payload: bytes,
+            payload: Wipeable::new(std::mem::take(&mut *bytes)),
             cwt,
             claims,
             key_alias: None,
         })
     }
 
+    /// Parses a CWT from its base10 QR form. The input becomes the stored
+    /// payload, and the decoded byte buffers are zeroized on return. The big
+    /// integer used to decode the base10 digits is not.
     pub(crate) fn from_base10(id: Uuid, payload: Vec<u8>) -> Result<Self, CwtError> {
-        let raw_payload = payload.clone();
-        let payload =
-            String::from_utf8(payload).map_err(|e| CwtError::CwsPayloadDecode(e.to_string()))?;
-        let base10_str = payload.strip_prefix('9').ok_or(CwtError::Base10Decode)?;
-        let compressed_cwt_bytes = BigUint::from_str_radix(base10_str, 10)
-            .map_err(|_| CwtError::Base10Decode)?
-            .to_bytes_be();
+        let mut payload = Zeroizing::new(payload);
+        let base10_str = std::str::from_utf8(&payload)
+            .map_err(|e| CwtError::CwsPayloadDecode(e.to_string()))?
+            .strip_prefix('9')
+            .ok_or(CwtError::Base10Decode)?;
+        let compressed_cwt_bytes = Zeroizing::new(
+            BigUint::from_str_radix(base10_str, 10)
+                .map_err(|_| CwtError::Base10Decode)?
+                .to_bytes_be(),
+        );
 
-        let cwt_bytes = miniz_oxide::inflate::decompress_to_vec(&compressed_cwt_bytes)
-            .map_err(|e| CwtError::Decompression(e.to_string()))?;
+        let cwt_bytes = Zeroizing::new(
+            miniz_oxide::inflate::decompress_to_vec(&compressed_cwt_bytes)
+                .map_err(|e| CwtError::Decompression(e.to_string()))?,
+        );
 
         let cwt: CoseSign1 = serde_cbor::from_slice(&cwt_bytes)
             .map_err(|e| CwtError::CborDecoding(e.to_string()))?;
@@ -258,7 +269,7 @@ impl Cwt {
 
         Ok(Cwt {
             id,
-            payload: raw_payload,
+            payload: Wipeable::new(std::mem::take(&mut *payload)),
             cwt,
             claims,
             key_alias: None,
@@ -359,8 +370,10 @@ impl Cwt {
             .to_der()
             .map_err(|_| CwtError::UnableToEncodeSignerCertificateAsDer)?;
         let signer_signature = signer_certificate.signature.raw_bytes().to_vec();
-        crypto
-            .p256_verify(
+        EcCurve::of(root_certificate)
+            .map_err(CwtError::Trust)?
+            .verify(
+                crypto,
                 root_certificate
                     .to_der()
                     .map_err(|_| CwtError::UnableToEncodeRootCertificateAsDer)?,
@@ -388,8 +401,9 @@ impl Cwt {
         }
 
         // Validate that Signer issued CWT.
-        let verifier = CoseP256Verifier {
+        let verifier = CoseEcdsaVerifier {
             crypto,
+            curve: EcCurve::of(signer_certificate).map_err(CwtError::Trust)?,
             certificate_der: signer_certificate
                 .to_der()
                 .map_err(|_| CwtError::UnableToEncodeSignerCertificateAsDer)?,
@@ -516,7 +530,14 @@ impl Cwt {
     }
 
     pub fn payload(&self) -> Vec<u8> {
-        self.payload.clone()
+        self.payload.with(Vec::clone)
+    }
+
+    /// Zeroizes the raw payload in place. The parsed COSE structure and claims
+    /// are third party types that cannot be zeroized, so they stay in memory
+    /// until the last reference to this credential is dropped.
+    pub(crate) fn wipe(&self) {
+        self.payload.wipe();
     }
 }
 
@@ -595,4 +616,159 @@ pub enum CwtError {
     StatusListDecode(String),
     #[error("Status index out of bounds")]
     StatusIndexOutOfBounds,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::credential::{CredentialEncodingError, ParsedCredential};
+
+    // RFC 8392 appendix A.3: a signed CWT.
+    const RFC8392_COSE_SIGN1: &str = "d28443a10126a104524173796d6d657472696345434453413235365850a70175636f61703a2f2f61732e6578616d706c652e636f6d02656572696b77037818636f61703a2f2f6c696768742e6578616d706c652e636f6d041a5612aeb0051a5610d9f0061a5610d9f007420b7158405427c1ff28d23fbad1f29c4c7c6a555e601d6fa29f9179bc3d7438bacaca5acd08c8d4d4f96131680c429a01f85951ecee743a52b9b63632c57209120e1c9e30";
+
+    #[test]
+    fn wipe_clears_the_payload_and_blocks_storage() {
+        let bytes = hex::decode(RFC8392_COSE_SIGN1).unwrap();
+        let cwt = Cwt::new_from_bytes(bytes.clone()).expect("parse");
+        let parsed = ParsedCredential::new_cwt(cwt.clone());
+        assert_eq!(parsed.into_generic_form().expect("encode").payload, bytes);
+
+        parsed.wipe();
+        assert!(cwt.payload().is_empty());
+        assert!(parsed.as_cwt().unwrap().payload().is_empty());
+        assert!(matches!(
+            parsed.into_generic_form(),
+            Err(CredentialEncodingError::Wiped)
+        ));
+    }
+
+    const P384_CWT_HEX: &str = include_str!("../../../tests/examples/p384_cwt.hex");
+    const P384_SELF_SIGNED_PEM: &str =
+        include_str!("../../../tests/examples/p384_cwt_signer_cert.txt");
+    const P256_ROOT_PEM: &str =
+        include_str!("../../../tests/examples/p256_root_for_p384_signer_cert.txt");
+    const P384_SIGNER_PEM: &str =
+        include_str!("../../../tests/examples/p384_signer_under_p256_root_cert.txt");
+    const P384_SIGNER_KEY_PEM: &str =
+        include_str!("../../../tests/examples/p384_signer_under_p256_root_key.txt");
+
+    fn p384_cwt_bytes() -> Vec<u8> {
+        hex::decode(P384_CWT_HEX.trim()).unwrap()
+    }
+
+    fn sign_with_p384_signer(algorithm: cose_rs::algorithm::Algorithm) -> Arc<Cwt> {
+        use p384::ecdsa::{signature::Signer, Signature, SigningKey};
+        use p384::pkcs8::DecodePrivateKey;
+
+        let source: CoseSign1 = serde_cbor::from_slice(&p384_cwt_bytes()).unwrap();
+        let payload = source.payload().unwrap().to_vec();
+        let signer_der = Certificate::from_pem(P384_SIGNER_PEM)
+            .unwrap()
+            .to_der()
+            .unwrap();
+
+        let mut protected = cose_rs::header_map::HeaderMap::default();
+        protected.insert_i(33, serde_cbor::Value::Bytes(signer_der));
+        let prepared = CoseSign1::builder()
+            .protected(protected)
+            .signature_algorithm(algorithm)
+            .payload(payload)
+            .prepare()
+            .unwrap();
+
+        let key = SigningKey::from_pkcs8_pem(P384_SIGNER_KEY_PEM).unwrap();
+        let signature: Signature = key.sign(prepared.signature_payload());
+        let cose = prepared.finalize(signature.to_vec());
+        Cwt::new_from_bytes(serde_cbor::to_vec(&cose).unwrap()).unwrap()
+    }
+
+    struct HostRejectsP384;
+
+    impl Crypto for HostRejectsP384 {
+        fn p256_verify(
+            &self,
+            certificate_der: Vec<u8>,
+            payload: Vec<u8>,
+            signature: Vec<u8>,
+        ) -> crate::verifier::crypto::VerificationResult {
+            DefaultVerifier.p256_verify(certificate_der, payload, signature)
+        }
+
+        fn p384_verify(
+            &self,
+            _certificate_der: Vec<u8>,
+            _payload: Vec<u8>,
+            _signature: Vec<u8>,
+        ) -> crate::verifier::crypto::VerificationResult {
+            crate::verifier::crypto::VerificationResult::Failure {
+                cause: "host rejected p384".to_string(),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn p384_root_and_p384_signer_verify() {
+        let cwt = Cwt::new_from_bytes(p384_cwt_bytes()).unwrap();
+        cwt.verify_with_certs(vec![P384_SELF_SIGNED_PEM.to_string()])
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn tampered_p384_cwt_is_rejected() {
+        let mut bytes = p384_cwt_bytes();
+        let source: CoseSign1 = serde_cbor::from_slice(&bytes).unwrap();
+        let payload = source.payload().unwrap().to_vec();
+        let start = bytes
+            .windows(payload.len())
+            .position(|w| w == payload.as_slice())
+            .unwrap();
+        bytes[start + payload.len() - 1] ^= 0x01;
+
+        let cwt = Cwt::new_from_bytes(bytes).unwrap();
+        let result = cwt
+            .verify_with_certs(vec![P384_SELF_SIGNED_PEM.to_string()])
+            .await;
+        match result {
+            Err(CwtError::Trust(cause)) => {
+                assert!(cause.contains("signature is not authentic"), "{cause}")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn p256_root_and_p384_signer_verify() {
+        let cwt = sign_with_p384_signer(cose_rs::algorithm::Algorithm::ES384);
+        cwt.verify_with_certs(vec![P256_ROOT_PEM.to_string()])
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn es256_header_with_p384_signer_is_rejected() {
+        let cwt = sign_with_p384_signer(cose_rs::algorithm::Algorithm::ES256);
+        let result = cwt.verify_with_certs(vec![P256_ROOT_PEM.to_string()]).await;
+        match result {
+            Err(CwtError::Trust(cause)) => assert!(
+                cause.contains("did not match verifier's algorithm"),
+                "{cause}"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn p384_signature_check_uses_the_host_crypto() {
+        let cwt = sign_with_p384_signer(cose_rs::algorithm::Algorithm::ES384);
+        let result = cwt
+            .validate_with_certs(&HostRejectsP384, vec![P256_ROOT_PEM.to_string()])
+            .await;
+        match result {
+            Err(CwtError::Trust(cause)) => {
+                assert!(cause.contains("host rejected p384"), "{cause}")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 }

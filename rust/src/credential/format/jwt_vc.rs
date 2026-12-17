@@ -1,7 +1,7 @@
 #![allow(deprecated)]
 
 use crate::{
-    credential::{Credential, CredentialEncodingError, CredentialFormat, VcdmVersion},
+    credential::{Credential, CredentialEncodingError, CredentialFormat, VcdmVersion, Wipeable},
     crypto::KeyAlias,
     oid4vp::{
         error::OID4VPError,
@@ -34,9 +34,9 @@ pub struct JwtVc {
     id: Uuid,
     pub(crate) jws: JwsString,
     credential: JsonCredential,
-    credential_string: String,
-    header_json_string: String,
-    payload_json_string: String,
+    credential_string: Wipeable<String>,
+    header_json_string: Wipeable<String>,
+    payload_json_string: Wipeable<String>,
     payload_json: serde_json::Value,
     key_alias: Option<KeyAlias>,
 }
@@ -87,17 +87,17 @@ impl JwtVc {
 
     /// Access the W3C VCDM credential as a JSON encoded UTF-8 string.
     pub fn credential_as_json_encoded_utf8_string(&self) -> String {
-        self.credential_string.clone()
+        self.credential_string.with(String::clone)
     }
 
     /// Access the JWS header as a JSON encoded UTF-8 string.
     pub fn jws_header_as_json_encoded_utf8_string(&self) -> String {
-        self.header_json_string.clone()
+        self.header_json_string.with(String::clone)
     }
 
     /// Access the JWS payload as a JSON encoded UTF-8 string.
     pub fn jws_payload_as_json_encoded_utf8_string(&self) -> String {
-        self.payload_json_string.clone()
+        self.payload_json_string.with(String::clone)
     }
 
     /// The keypair identified in the credential for use in a verifiable presentation.
@@ -110,6 +110,15 @@ impl JwtVc {
     /// The W3C VCDM credential in the JWT's `vc` claim, as issued.
     pub(crate) fn vc_claim(&self) -> Option<&serde_json::Value> {
         self.payload_json.get("vc")
+    }
+
+    /// Zeroizes the decoded JSON strings in place. The compact JWS and the
+    /// parsed claims are third party types that cannot be zeroized, so they
+    /// stay in memory until the last reference to this credential is dropped.
+    pub(crate) fn wipe(&self) {
+        self.credential_string.wipe();
+        self.header_json_string.wipe();
+        self.payload_json_string.wipe();
     }
 
     pub(crate) fn to_compact_jws_bytes(&self) -> Vec<u8> {
@@ -158,9 +167,9 @@ impl JwtVc {
             id,
             jws,
             credential,
-            credential_string,
-            header_json_string,
-            payload_json_string,
+            credential_string: Wipeable::new(credential_string),
+            header_json_string: Wipeable::new(header_json_string),
+            payload_json_string: Wipeable::new(payload_json_string),
             payload_json,
             key_alias,
         }))
@@ -350,4 +359,27 @@ pub enum JwtVcInitError {
     HeaderDecoding,
     #[error("failed to decode JWT payload as base64-encoded JSON")]
     PayloadDecoding,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::credential::ParsedCredential;
+
+    #[test]
+    fn wipe_clears_the_decoded_strings_and_keeps_the_jws() {
+        let jws = include_str!("../../../tests/examples/mdl.jwt")
+            .trim()
+            .to_string();
+        let vc = JwtVc::new_from_compact_jws(jws.clone()).expect("parse");
+        let parsed = ParsedCredential::new_jwt_vc_json(vc.clone());
+        parsed.wipe();
+
+        assert!(vc.credential_as_json_encoded_utf8_string().is_empty());
+        assert!(vc.jws_header_as_json_encoded_utf8_string().is_empty());
+        assert!(vc.jws_payload_as_json_encoded_utf8_string().is_empty());
+        // The compact JWS is not wiped, so the credential can still be stored.
+        let stored = parsed.into_generic_form().expect("encode");
+        assert_eq!(stored.payload, jws.into_bytes());
+    }
 }

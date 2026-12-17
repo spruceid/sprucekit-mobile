@@ -97,6 +97,60 @@ class ParsedCredentialPreview {
   });
 }
 
+/// The result of the issuer signature examination of an issued credential.
+enum IssuedSignatureState {
+  /// The issuer signature is correct for the issuer key.
+  verified,
+
+  /// The signature is not correct, or the payload is malformed.
+  invalid,
+
+  /// The wallet is unable to validate the signature: the format or the method
+  /// that finds the issuer key is not supported, or the issuer key lookup
+  /// failed (DID resolution or the issuer metadata fetch).
+  unsupported,
+}
+
+/// What `verifyIssuedCredential` found out about an issued credential.
+///
+/// If [signature] is not [IssuedSignatureState.verified], the booleans are
+/// false and [signerName] and [signerAnchorSubject] are null. [validityError]
+/// is then null too, except for an ldp_vc whose validity period check stops
+/// before the proof check.
+class IssuedCredentialVerificationData {
+  /// The result of the issuer signature examination.
+  IssuedSignatureState signature;
+
+  /// Why the signature is invalid or unsupported. Null if it is verified.
+  String? signatureReason;
+
+  /// The certificate chain of the signer ends at one of the trust anchors.
+  bool signerTrusted;
+
+  /// The signer is the `credential_issuer` of the credential offer.
+  bool issuerMatchesOffer;
+
+  /// A display name for the signer.
+  String? signerName;
+
+  /// The subject of the trust anchor that the chain of the signer ends at.
+  String? signerAnchorSubject;
+
+  /// `expired` or `not yet valid` if the credential is outside its validity
+  /// period.
+  String? validityError;
+
+  IssuedCredentialVerificationData({
+    required this.signature,
+    this.signatureReason,
+    required this.signerTrusted,
+    required this.issuerMatchesOffer,
+    this.signerName,
+    this.signerAnchorSubject,
+    this.validityError,
+  });
+}
+
 /// A credential pack with its credentials
 class CredentialPackData {
   /// Unique identifier for this pack
@@ -183,6 +237,29 @@ abstract class CredentialPack {
     CredentialFormat format,
   );
 
+  /// Verify a credential that an issuer sent through OID4VCI, before the
+  /// wallet stores it.
+  ///
+  /// The method examines the issuer signature, the trust chain of the signer
+  /// to [trustAnchorsPem], and whether the signer is [expectedIssuer]. It
+  /// returns a report and does not fail for an invalid credential.
+  ///
+  /// @param format The credential format.
+  /// @param payload The credential payload, in the encoding of
+  ///   [parseRawCredential] (compact JWS for JWT-VC / SD-JWT, JSON for ldp_vc,
+  ///   base64url-encoded CBOR IssuerSigned for mdoc).
+  /// @param expectedIssuer The `credential_issuer` of the credential offer.
+  /// @param trustAnchorsPem The IACA or root certificates, one PEM
+  ///   certificate in each string.
+  /// @return The verification report.
+  @async
+  IssuedCredentialVerificationData verifyIssuedCredential(
+    CredentialFormat format,
+    String payload,
+    String expectedIssuer,
+    List<String> trustAnchorsPem,
+  );
+
   /// Add a raw mDoc credential to a pack
   ///
   /// @param packId The pack identifier
@@ -258,6 +335,11 @@ abstract class CredentialPack {
 
   /// Delete a credential pack
   ///
+  /// The pack's credentials are wiped in native memory after the delete, as
+  /// [wipePack] does. Do not call it while a presentation that uses the pack
+  /// is in progress: the credentials are shared with it and it would see them
+  /// wiped.
+  ///
   /// @param packId The pack identifier
   /// @param appGroupId Optional App Group ID (iOS) for persistent storage
   /// @param userHash Optional user hash for per-user isolation (null = device-global key)
@@ -274,6 +356,22 @@ abstract class CredentialPack {
   ///
   /// @param packId The pack identifier
   void releasePack(String packId);
+
+  /// Wipe a credential pack: zeroizes, in native memory, the raw encodings of
+  /// its credentials, then drops it from memory as [releasePack] does.
+  /// Storage is not changed, so the pack can be loaded again.
+  ///
+  /// Call it when the pack's credentials are no longer needed, for example on
+  /// sign out. Do not call it while a presentation that uses the pack is in
+  /// progress: the credentials are shared with it and it would see them wiped.
+  /// Data already returned to Dart, such as `rawCredential` or claims, is not
+  /// wiped. mdoc and SD-JWT credentials hold their material in types that
+  /// cannot be zeroized, and JWT VC and LDP VC credentials keep the full
+  /// credential until they are dropped, see the native
+  /// `ParsedCredential.wipe()`.
+  ///
+  /// @param packId The pack identifier. An unknown id does nothing.
+  void wipePack(String packId);
 
   /// Get all credential pack IDs
   ///

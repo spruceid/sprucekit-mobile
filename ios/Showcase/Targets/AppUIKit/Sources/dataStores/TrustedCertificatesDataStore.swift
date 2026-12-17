@@ -114,20 +114,66 @@ let DEFAULT_TRUST_ANCHOR_CERTIFICATES = [
 ]
 
 class TrustedCertificatesDataStore {
-    private let trustedCertificates = Table(
-        DatabaseManager.TABLE_TRUSTED_CERTIFICATES
-    )
+    private let tableName: String
+    private let defaultCertificates: [(String, String)]
+    private let trustedCertificates: Table
 
     private let id = SQLite.Expression<Int64>("id")
     private let name = SQLite.Expression<String>("name")
     private let content = SQLite.Expression<String>("content")
 
-    static let shared = TrustedCertificatesDataStore()
+    /// IACA roots used by the verifier side to check mdoc issuers.
+    static let shared = TrustedCertificatesDataStore(
+        tableName: DatabaseManager.TABLE_TRUSTED_CERTIFICATES,
+        defaultCertificates: DEFAULT_TRUST_ANCHOR_CERTIFICATES,
+        oldDatabasePath: "TrustedCertificatesDB/trusted_certificates.sqlite3"
+    )
 
-    private init() {
+    /// Wallet side: CAs of the verifiers the wallet trusts for `x509_san_dns`
+    /// and `x509_hash` requests. Starts empty: while it is, only `x509_san_dns`
+    /// requests whose response goes to the host their certificate names are
+    /// accepted, and the verifier is shown as unverified.
+    static let trustedVerifiers = TrustedCertificatesDataStore(
+        tableName: DatabaseManager.TABLE_TRUSTED_VERIFIER_CERTIFICATES,
+        defaultCertificates: [],
+        oldDatabasePath: nil
+    )
+
+    private init(
+        tableName: String,
+        defaultCertificates: [(String, String)],
+        oldDatabasePath: String?
+    ) {
+        self.tableName = tableName
+        self.defaultCertificates = defaultCertificates
+        self.trustedCertificates = Table(tableName)
         createTableIfNotExists()
-        migrateFromOldDatabase()
+        if let oldDatabasePath {
+            migrateFromOldDatabase(oldDatabasePath)
+        }
         insertDefaultCertificates()
+    }
+
+    /// PEM certificates to pass as `trustedVerifierRoots`. `nil` when the
+    /// store was read and is empty. If the store can't be read, this returns
+    /// `[]` (`getAllCertificates()` returns `[]` on errors). The SDK treats
+    /// both as "no certificate is trusted": an `x509_san_dns` verifier with a
+    /// valid chain is then accepted only when its response goes to the host its
+    /// certificate names, and is reported as unverified. An `x509_hash`
+    /// verifier and an invalid chain are refused.
+    func trustedVerifierRoots() -> [String]? {
+        guard let database = getDatabase() else {
+            print("\(tableName): database unavailable, trusting no X.509 verifier")
+            return []
+        }
+        do {
+            let rows = try database.prepare(trustedCertificates)
+            let roots = rows.map { $0[content] }
+            return roots.isEmpty ? nil : roots
+        } catch {
+            print("\(tableName): error reading trusted verifier roots: \(error)")
+            return []
+        }
     }
 
     private func getDatabase() -> Connection? {
@@ -135,30 +181,28 @@ class TrustedCertificatesDataStore {
     }
 
     private func createTableIfNotExists() {
-        DatabaseManager.shared.createTableIfNotExists(
-            DatabaseManager.TABLE_TRUSTED_CERTIFICATES
-        ) { table in
+        DatabaseManager.shared.createTableIfNotExists(tableName) { table in
             table.column(id, primaryKey: .autoincrement)
             table.column(name)
             table.column(content)
         }
     }
 
-    private func migrateFromOldDatabase() {
+    private func migrateFromOldDatabase(_ oldDatabasePath: String) {
         let oldDbPath = DatabaseManager.shared.getOldDatabasePath(
-            "TrustedCertificatesDB/trusted_certificates.sqlite3"
+            oldDatabasePath
         )
 
         DatabaseManager.shared.migrateFromOldDatabase(
             oldDbPath,
-            tableName: DatabaseManager.TABLE_TRUSTED_CERTIFICATES
+            tableName: tableName
         ) { oldDb, newDb in
             let oldTable = Table("trusted_certificates")
             let oldId = SQLite.Expression<Int64>("id")
             let oldName = SQLite.Expression<String>("name")
             let oldContent = SQLite.Expression<String>("content")
 
-            let newTable = Table(DatabaseManager.TABLE_TRUSTED_CERTIFICATES)
+            let newTable = Table(self.tableName)
             let newId = SQLite.Expression<Int64>("id")
             let newName = SQLite.Expression<String>("name")
             let newContent = SQLite.Expression<String>("content")
@@ -173,7 +217,7 @@ class TrustedCertificatesDataStore {
             }
 
             let count = try oldDb.scalar(oldTable.count)
-            print("Trusted Certificates: Migrated \(count) records")
+            print("\(self.tableName): Migrated \(count) records")
         }
     }
 
@@ -185,7 +229,7 @@ class TrustedCertificatesDataStore {
 
             if count == 0 {
                 // Insert default certificates
-                for certificate in DEFAULT_TRUST_ANCHOR_CERTIFICATES {
+                for certificate in defaultCertificates {
                     let insert = trustedCertificates.insert(
                         name <- certificate.0,
                         content <- certificate.1
@@ -194,12 +238,12 @@ class TrustedCertificatesDataStore {
                 }
 
                 print(
-                    "Trusted Certificates: Default certificates inserted successfully"
+                    "\(tableName): Default certificates inserted successfully"
                 )
             }
         } catch {
             print(
-                "Trusted Certificates: Error inserting default certificates: \(error)"
+                "\(tableName): Error inserting default certificates: \(error)"
             )
         }
     }

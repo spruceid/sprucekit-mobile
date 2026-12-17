@@ -79,6 +79,34 @@ class Oid4vpMdocFlutterError (
 ) : Throwable()
 
 /**
+ * How the holder authenticated the verifier of a request.
+ *
+ * - [x509TrustedChain] The verifier uses an X.509 Client Identifier Prefix
+ *   (`x509_san_dns`, `x509_hash`) and its certificate chain leads to one of
+ *   the `trustedVerifierRoots` given to `initialize`. Only in this case may
+ *   [Oid4vpMdocRequestInfo.requestedBy] be shown as the verifier's
+ *   authenticated name.
+ * - [x509Unverified] The verifier uses an X.509 prefix, but its chain does
+ *   not lead to a trusted root (or no roots were given). The request was
+ *   accepted only because the response goes to the host its certificate
+ *   names (OID4VP 1.0 §5.9.3). Treat the verifier as unauthenticated: name
+ *   it by the host its response goes to.
+ * - [notX509] Any other Client Identifier Prefix, which this value does not
+ *   judge.
+ */
+enum class Oid4vpMdocVerifierAuthentication(val raw: Int) {
+  X509TRUSTED_CHAIN(0),
+  X509UNVERIFIED(1),
+  NOT_X509(2);
+
+  companion object {
+    fun ofRaw(raw: Int): Oid4vpMdocVerifierAuthentication? {
+      return values().firstOrNull { it.raw == raw }
+    }
+  }
+}
+
+/**
  * A field requested by the verifier for mDoc presentation
  *
  * Generated class from Pigeon that represents data sent in messages.
@@ -182,23 +210,40 @@ data class RequestMatch180137Data (
  * Generated class from Pigeon that represents data sent in messages.
  */
 data class Oid4vpMdocRequestInfo (
-  /** Name of the verifier requesting the credential */
+  /**
+   * The verifier's Client Identifier as the request gives it, prefix
+   * included (for example `x509_san_dns:verifier.example`).
+   *
+   * Show it as the verifier's authenticated name only for
+   * [Oid4vpMdocVerifierAuthentication.x509TrustedChain]. For
+   * [Oid4vpMdocVerifierAuthentication.x509Unverified], name the verifier by
+   * the host after the `x509_san_dns:` prefix: the response goes to that
+   * host.
+   */
   val requestedBy: String? = null,
   /** List of matching credentials */
-  val matches: List<RequestMatch180137Data>
+  val matches: List<RequestMatch180137Data>,
+  /**
+   * How the verifier was authenticated. Show [requestedBy] as the verifier's
+   * authenticated name only for
+   * [Oid4vpMdocVerifierAuthentication.x509TrustedChain].
+   */
+  val verifierAuthentication: Oid4vpMdocVerifierAuthentication
 )
  {
   companion object {
     fun fromList(pigeonVar_list: List<Any?>): Oid4vpMdocRequestInfo {
       val requestedBy = pigeonVar_list[0] as String?
       val matches = pigeonVar_list[1] as List<RequestMatch180137Data>
-      return Oid4vpMdocRequestInfo(requestedBy, matches)
+      val verifierAuthentication = pigeonVar_list[2] as Oid4vpMdocVerifierAuthentication
+      return Oid4vpMdocRequestInfo(requestedBy, matches, verifierAuthentication)
     }
   }
   fun toList(): List<Any?> {
     return listOf(
       requestedBy,
       matches,
+      verifierAuthentication,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -362,36 +407,41 @@ private open class Oid4vpMdocPigeonCodec : StandardMessageCodec() {
   override fun readValueOfType(type: Byte, buffer: ByteBuffer): Any? {
     return when (type) {
       129.toByte() -> {
-        return (readValue(buffer) as? List<Any?>)?.let {
-          RequestedField180137Data.fromList(it)
+        return (readValue(buffer) as Long?)?.let {
+          Oid4vpMdocVerifierAuthentication.ofRaw(it.toInt())
         }
       }
       130.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          RequestMatch180137Data.fromList(it)
+          RequestedField180137Data.fromList(it)
         }
       }
       131.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          Oid4vpMdocRequestInfo.fromList(it)
+          RequestMatch180137Data.fromList(it)
         }
       }
       132.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          Oid4vpMdocSuccess.fromList(it)
+          Oid4vpMdocRequestInfo.fromList(it)
         }
       }
       133.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          Oid4vpMdocError.fromList(it)
+          Oid4vpMdocSuccess.fromList(it)
         }
       }
       134.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          ProcessRequestSuccess.fromList(it)
+          Oid4vpMdocError.fromList(it)
         }
       }
       135.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          ProcessRequestSuccess.fromList(it)
+        }
+      }
+      136.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
           ProcessRequestError.fromList(it)
         }
@@ -401,32 +451,36 @@ private open class Oid4vpMdocPigeonCodec : StandardMessageCodec() {
   }
   override fun writeValue(stream: ByteArrayOutputStream, value: Any?)   {
     when (value) {
-      is RequestedField180137Data -> {
+      is Oid4vpMdocVerifierAuthentication -> {
         stream.write(129)
-        writeValue(stream, value.toList())
+        writeValue(stream, value.raw.toLong())
       }
-      is RequestMatch180137Data -> {
+      is RequestedField180137Data -> {
         stream.write(130)
         writeValue(stream, value.toList())
       }
-      is Oid4vpMdocRequestInfo -> {
+      is RequestMatch180137Data -> {
         stream.write(131)
         writeValue(stream, value.toList())
       }
-      is Oid4vpMdocSuccess -> {
+      is Oid4vpMdocRequestInfo -> {
         stream.write(132)
         writeValue(stream, value.toList())
       }
-      is Oid4vpMdocError -> {
+      is Oid4vpMdocSuccess -> {
         stream.write(133)
         writeValue(stream, value.toList())
       }
-      is ProcessRequestSuccess -> {
+      is Oid4vpMdocError -> {
         stream.write(134)
         writeValue(stream, value.toList())
       }
-      is ProcessRequestError -> {
+      is ProcessRequestSuccess -> {
         stream.write(135)
+        writeValue(stream, value.toList())
+      }
+      is ProcessRequestError -> {
+        stream.write(136)
         writeValue(stream, value.toList())
       }
       else -> super.writeValue(stream, value)
@@ -448,14 +502,30 @@ interface Oid4vpMdoc {
    * Initialize the handler with mDoc credentials from credential packs
    *
    * @param credentialPackIds List of credential pack IDs containing mDocs
+   * @param trustedVerifierRoots PEM CA certificates of the verifiers to
+   *   trust for requests signed with X.509 (`x509_san_dns`, `x509_hash`).
+   *   An entry may hold several certificates. Null or empty means that no
+   *   certificate is trusted: an `x509_san_dns` request is then accepted only
+   *   when its response goes to the host its certificate names, and is
+   *   reported as [Oid4vpMdocVerifierAuthentication.x509Unverified]; an
+   *   `x509_hash` request is refused. An entry that is empty or is not a PEM
+   *   certificate fails with an [Oid4vpMdocError], and no handler is left set
+   *   up.
    * @return Result indicating success or error
+   *
+   * Each call replaces the handler and ends the current request, also when
+   * it fails.
    */
-  fun initialize(credentialPackIds: List<String>, callback: (Result<Oid4vpMdocResult>) -> Unit)
+  fun initialize(credentialPackIds: List<String>, trustedVerifierRoots: List<String>?, callback: (Result<Oid4vpMdocResult>) -> Unit)
   /**
    * Process an authorization request URL
    *
    * @param url The authorization request URL (mdoc-openid4vp://...)
-   * @return ProcessRequestResult with matching credentials on success
+   * @return ProcessRequestResult with matching credentials on success. A
+   *   request the handler refuses, for example an X.509 verifier whose
+   *   certificate is not trusted, is a [ProcessRequestError] and nothing is
+   *   sent to the verifier. So is a request that is still being processed
+   *   when a newer one, `initialize` or `cancel` is called.
    */
   fun processRequest(url: String, callback: (Result<ProcessRequestResult>) -> Unit)
   /**
@@ -484,7 +554,8 @@ interface Oid4vpMdoc {
           channel.setMessageHandler { message, reply ->
             val args = message as List<Any?>
             val credentialPackIdsArg = args[0] as List<String>
-            api.initialize(credentialPackIdsArg) { result: Result<Oid4vpMdocResult> ->
+            val trustedVerifierRootsArg = args[1] as List<String>?
+            api.initialize(credentialPackIdsArg, trustedVerifierRootsArg) { result: Result<Oid4vpMdocResult> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(Oid4vpMdocPigeonUtils.wrapError(error))

@@ -18,9 +18,10 @@ import com.spruceid.mobilesdkexample.viewmodels.DEFAULT_TRUST_ANCHOR_IACA_SPRUCE
         RawCredentials::class,
         VerificationMethods::class,
         TrustedCertificates::class,
+        TrustedVerifierCertificates::class,
         HacApplications::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 6, to = 7)
@@ -32,6 +33,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun verificationActivityLogsDao(): VerificationActivityLogsDao
     abstract fun verificationMethodsDao(): VerificationMethodsDao
     abstract fun trustedCertificatesDao(): TrustedCertificatesDao
+    abstract fun trustedVerifierCertificatesDao(): TrustedVerifierCertificatesDao
     abstract fun hacApplicationsDao(): HacApplicationsDao
 
     companion object {
@@ -53,6 +55,7 @@ abstract class AppDatabase : RoomDatabase() {
                         .addMigrations(MIGRATION_7_8)
                         .addMigrations(MIGRATION_8_9)
                         .addMigrations(MIGRATION_9_10)
+                        .addMigrations(MIGRATION_10_11)
                         .allowMainThreadQueries()
                         .build()
                 dbInstance = instance
@@ -158,6 +161,17 @@ val MIGRATION_9_10 = object : Migration(9, 10) {
                     '${DEFAULT_TRUST_ANCHOR_IACA_SPRUCEID_HACI_STAGING.content}'
                 )
             """.trimIndent()
+        )
+    }
+}
+
+val MIGRATION_10_11 = object : Migration(10, 11) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL(
+            "CREATE TABLE IF NOT EXISTS `trusted_verifier_certificates` (" +
+                    "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "`name` TEXT NOT NULL, " +
+                    "`content` TEXT NOT NULL)"
         )
     }
 }

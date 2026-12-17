@@ -9,6 +9,7 @@ use openid4vp::core::{
     response::{parameters::State, AuthorizationResponse, JwtAuthorizationResponse},
 };
 use serde_json::{json, Value as Json};
+use zeroize::Zeroizing;
 
 /// Build an encrypted authorization response for mdoc presentations.
 ///
@@ -19,9 +20,11 @@ pub fn build_response(
     dcql_query: &DcqlQuery,
     device_response: DeviceResponse,
 ) -> Result<AuthorizationResponse> {
-    let device_response = BASE64_URL_SAFE_NO_PAD.encode(
+    // Only the CBOR buffer is zeroized. The base64url string and the
+    // vp_token built from it hold the same claims and are not.
+    let device_response = BASE64_URL_SAFE_NO_PAD.encode(Zeroizing::new(
         cbor::to_vec(&device_response).context("failed to encode device response as CBOR")?,
-    );
+    ));
 
     let credential_query_id = dcql_query
         .credentials()

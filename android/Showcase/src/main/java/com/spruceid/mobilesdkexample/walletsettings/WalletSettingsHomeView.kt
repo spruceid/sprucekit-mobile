@@ -151,6 +151,21 @@ fun WalletSettingsHomeBody(
             }
         )
 
+        SettingsHomeItem(
+            icon = {
+                Image(
+                    painter = painterResource(id = R.drawable.unknown),
+                    contentDescription = stringResource(id = R.string.trusted_verifiers),
+                    modifier = Modifier.padding(end = 5.dp),
+                )
+            },
+            name = "Trusted Verifiers",
+            description = "Add the CA certificates of verifiers that sign requests with X.509.",
+            action = {
+                navController.navigate(Screen.WalletSettingsTrustedVerifiersScreen.route)
+            }
+        )
+
         GenerateMockMdlButton(
             credentialPacksViewModel = credentialPacksViewModel,
             walletActivityLogsViewModel = walletActivityLogsViewModel
@@ -279,6 +294,8 @@ fun WalletSettingsHomeBody(
                                 )
                             )
                         }
+                        // The pack is deleted and logged, so its credentials are wiped from memory.
+                        credentialPack.wipe()
                     })
                     hacApplicationsViewModel.deleteAllApplications()
                     showDeleteDialog = false

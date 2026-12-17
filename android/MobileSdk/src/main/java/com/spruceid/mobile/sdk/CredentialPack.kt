@@ -2,6 +2,7 @@ package com.spruceid.mobile.sdk
 
 import android.util.Log
 import com.spruceid.mobile.sdk.rs.CredentialDecodingException
+import com.spruceid.mobile.sdk.rs.CredentialEncodingException
 import com.spruceid.mobile.sdk.rs.Cwt
 import com.spruceid.mobile.sdk.rs.IetfSdJwtVc
 import com.spruceid.mobile.sdk.rs.IssuanceServiceClient
@@ -465,6 +466,22 @@ class CredentialPack {
     fun list(): List<ParsedCredential> = this.credentials
 
     /**
+     * End of life call: zeroizes the raw encodings of every credential in this pack, see
+     * `ParsedCredential.wipe()` for what each format wipes.
+     *
+     * Call it when the pack is no longer needed, for example after [remove] or on sign out, and do
+     * not use the pack after. The credentials are shared objects, so a presentation or another
+     * pack that holds one of them sees it wiped too. The pack is not changed in storage.
+     *
+     * JWT VC and LDP VC credentials keep the full credential (the compact JWS or the raw JSON, and
+     * the parsed claims) in memory until they are dropped. After the wipe, CWT and optical barcode
+     * credentials that are not already in the VdcCollection cannot be saved: [save] throws.
+     */
+    fun wipe() {
+        list().forEach { it.wipe() }
+    }
+
+    /**
      * Persists the CredentialPack in the StorageManager, and persists all Credentials in the
      * VdcCollection.
      *
@@ -485,19 +502,23 @@ class CredentialPack {
         val vdcCollection = VdcCollection(storage)
         try {
             list().forEach {
-                if (vdcCollection.get(it.id()) == null) {
-                    Log.d(
-                        "sprucekit", "Saving credential '${it.id()}' " +
-                                "to the VdcCollection"
-                    )
-                    vdcCollection.add(it.intoGenericForm())
+                val stored = vdcCollection.get(it.id())
+                if (stored == null) {
+                    Log.d("sprucekit", "saving a credential to the VdcCollection")
+                    // The FFI call copies the payload into Rust, so this copy can be zeroed.
+                    val credential = it.intoGenericForm()
+                    try {
+                        vdcCollection.add(credential)
+                    } finally {
+                        credential.payload.fill(0)
+                    }
                 } else {
-                    Log.d(
-                        "sprucekit", "Skipped saving credential '${it.id()}' " +
-                                "to the VdcCollection as it already exists"
-                    )
+                    stored.payload.fill(0)
+                    Log.d("sprucekit", "skipped a credential that is already in the VdcCollection")
                 }
             }
+        } catch (e: CredentialEncodingException) {
+            throw SavingException("failed to encode a credential for the VdcCollection", e)
         } catch (e: VdcCollectionException) {
             throw SavingException("failed to store credentials in VdcCollection", e)
         }
@@ -566,12 +587,11 @@ class CredentialPack {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        // Log the pack id only: a scoped key embeds the scope, which can
-                        // identify the user.
-                        val packId = key.substringAfter(CredentialPackContents.STORAGE_PREFIX)
+                        // Don't log the key: a scoped key embeds the scope, which can identify
+                        // the user.
                         Log.w(
-                            "sprucekit", "skipping CredentialPack '$packId' that could not be" +
-                                    " loaded: ${e.javaClass.name}"
+                            "sprucekit", "skipping a CredentialPack that could not be read:" +
+                                    " ${e.javaClass.name}"
                         )
                         null
                     }
@@ -595,8 +615,8 @@ class CredentialPack {
                         throw e
                     } catch (e: Exception) {
                         Log.w(
-                            "sprucekit", "skipping CredentialPack '${it.id}' that could not be" +
-                                    " loaded: ${e.javaClass.name}"
+                            "sprucekit", "skipping a CredentialPack that could not be loaded:" +
+                                    " ${e.javaClass.name}"
                         )
                         null
                     }
@@ -722,28 +742,25 @@ class CredentialPackContents {
                         throw e
                     } catch (e: Exception) {
                         Log.w(
-                            "sprucekit", "credential '$it' could not be loaded from" +
-                                    " storage: ${e.javaClass.name}"
+                            "sprucekit", "a credential could not be loaded from storage:" +
+                                    " ${e.javaClass.name}"
                         )
                         unloadedCredentialIds.add(it)
                         return@mapNotNull null
                     }
                     if (credential == null) {
-                        Log.w(
-                            "sprucekit", "credential '$it' in pack '${id}'" +
-                                    " could not be found"
-                        )
+                        Log.w("sprucekit", "a credential of a pack could not be found")
                         return@mapNotNull null
                     }
                     try {
                         return@mapNotNull ParsedCredential.parseFromCredential(credential)
                     } catch (e: CredentialDecodingException) {
-                        Log.w(
-                            "sprucekit", "failed to parse credential '${credential.id}'" +
-                                    " as a known variant"
-                        )
+                        Log.w("sprucekit", "failed to parse a credential as a known variant")
                         unloadedCredentialIds.add(it)
                         return@mapNotNull null
+                    } finally {
+                        // Parsing copies the payload into Rust, so this copy is no longer needed.
+                        credential.payload.fill(0)
                     }
                 }
                 .toMutableList()
@@ -753,6 +770,9 @@ class CredentialPackContents {
 
     @Throws(SavingException::class)
     internal suspend fun save(storage: StorageManagerInterface, scope: String? = null) {
+        // The array is not zeroed after the write. It holds only ids, and a
+        // StorageManagerInterface implementation may keep the array it is given (an in-memory
+        // store does), so zeroing it would erase the stored pack.
         try {
             storage.add(storageKey(scope), toBytes())
         } catch (e: Exception) {
@@ -765,10 +785,9 @@ class CredentialPackContents {
         val vdcCollection = VdcCollection(storage)
         credentials.forEach {
             try {
-                Log.d("sprucekit", "removing Credential '$it'")
                 vdcCollection.delete(it)
             } catch (e: Exception) {
-                Log.w("sprucekit", "failed to remove Credential '$it': $e")
+                Log.w("sprucekit", "failed to remove a credential: ${e.javaClass.name}")
             }
         }
 

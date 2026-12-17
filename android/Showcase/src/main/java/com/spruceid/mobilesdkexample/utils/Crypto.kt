@@ -12,12 +12,25 @@ class CryptoImpl : Crypto {
         certificateDer: ByteArray,
         payload: ByteArray,
         signature: ByteArray,
+    ): VerificationResult = verify(certificateDer, payload, signature, "SHA256withECDSA")
+
+    override fun p384Verify(
+        certificateDer: ByteArray,
+        payload: ByteArray,
+        signature: ByteArray,
+    ): VerificationResult = verify(certificateDer, payload, signature, "SHA384withECDSA")
+
+    private fun verify(
+        certificateDer: ByteArray,
+        payload: ByteArray,
+        signature: ByteArray,
+        algorithm: String,
     ): VerificationResult {
         try {
             var certificate: Certificate =
                 CertificateFactory.getInstance("X.509").generateCertificate(certificateDer.inputStream())
             var publicKey: PublicKey = certificate.publicKey
-            var verifier = Signature.getInstance("SHA256withECDSA")
+            var verifier = Signature.getInstance(algorithm)
             verifier.initVerify(publicKey)
             verifier.update(payload)
             if (verifier.verify(signature)) {

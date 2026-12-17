@@ -41,7 +41,7 @@ private fun Mdoc.jsonEncodedDetailsInternal(elementIdentifiers: List<String>?): 
                         val jsonElement = JSONTokener(jsonString).nextValue()
                         return@map Pair(id, jsonElement)
                     } catch (e: JSONException) {
-                        print("failed to decode '$id' as JSON: $e")
+                        print("failed to decode an mdoc element as JSON: ${e.javaClass.name}")
                     }
                 }
 
@@ -56,7 +56,8 @@ private fun Mdoc.jsonEncodedDetailsInternal(elementIdentifiers: List<String>?): 
 fun JwtVc.credentialClaims(): JSONObject {
     try {
         return JSONObject(this.credentialAsJsonEncodedUtf8String())
-    } catch (e: Error) {
+    } catch (e: JSONException) {
+        // A wiped credential returns an empty string.
         print("failed to decode VCDM data from UTF-8-encoded JSON")
         return JSONObject()
     }
@@ -80,7 +81,8 @@ fun JwtVc.credentialClaimsFiltered(claimNames: List<String>): JSONObject {
 fun JsonVc.credentialClaims(): JSONObject {
     try {
         return JSONObject(this.credentialAsJsonEncodedUtf8String())
-    } catch (e: Error) {
+    } catch (e: JSONException) {
+        // A wiped credential returns an empty string.
         print("failed to decode VCDM data from UTF-8-encoded JSON")
         return JSONObject()
     }

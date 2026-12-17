@@ -5,7 +5,7 @@ pub mod outcome;
 use std::collections::HashMap;
 
 use crate::verifier::{
-    crypto::{CoseP256Verifier, Crypto},
+    crypto::{CoseEcdsaVerifier, Crypto, EcCurve},
     outcome::{ClaimValue, CredentialInfo, Failure, Outcome, Result},
 };
 use cose_rs::{
@@ -173,8 +173,10 @@ pub trait Verifiable: Credential {
             .to_der()
             .context("unable to encode signer certificate as der")?;
         let signer_signature = signer_certificate.signature.raw_bytes().to_vec();
-        crypto
-            .p256_verify(
+        EcCurve::of(&root_certificate)
+            .map_err(Error::msg)?
+            .verify(
+                crypto,
                 root_certificate
                     .to_der()
                     .context("unable to encode root certificate as der")?,
@@ -200,8 +202,9 @@ pub trait Verifiable: Credential {
         }
 
         // Validate that Signer issued CWT.
-        let verifier = CoseP256Verifier {
+        let verifier = CoseEcdsaVerifier {
             crypto,
+            curve: EcCurve::of(&signer_certificate).map_err(Error::msg)?,
             certificate_der: signer_certificate
                 .to_der()
                 .context("unable to encode signer certificate as der")?,
@@ -246,62 +249,23 @@ pub trait Verifiable: Credential {
 #[cfg(test)]
 mod tests {
     use cose_rs::CoseSign1;
-    use signature::Verifier;
     use x509_cert::{
-        der::{referenced::OwnedToRef, Decode, DecodePem, Encode},
+        der::{DecodePem, Encode},
         Certificate,
     };
 
-    use super::Crypto;
     use crate::{
         base10_string_to_bytes_num, bytes_to_base10_string_num,
         credential::cwt::Cwt,
-        verifier::crypto::{CoseP256Verifier, VerificationResult},
+        verifier::crypto::{CoseEcdsaVerifier, DefaultVerifier, EcCurve},
     };
 
     const COSE_SIGN_1_HEX: &str = "84590324a2012618218159031b30820317308202bda00302010202143fd62567134b2f3832589ba13f9e98a142001d60300a06082a8648ce3d040302306d310b30090603550406130255533111300f06035504080c08436f6c6f7261646f310f300d06035504070c0644656e766572310c300a060355040a0c034f495431133011060355040b0c0a6d79436f6c6f7261646f3117301506035504030c0e6d79636f6c6f7261646f2e676f76301e170d3235313231323138353432345a170d3335313231303138353432345a306d310b30090603550406130255533111300f06035504080c08436f6c6f7261646f310f300d06035504070c0644656e766572310c300a060355040a0c034f495431133011060355040b0c0a6d79436f6c6f7261646f3117301506035504030c0e6d79636f6c6f7261646f2e676f763059301306072a8648ce3d020106082a8648ce3d03010703420004a8f0b55a513875e3c52e495cb3236505a687c154f1fe62b3df6de94ae268877dc691ddda35d27185c6e9c6b7429c6ca9dca42b9f6dd234df59da9293b790c81fa382013930820135301d0603551d0e04160414a17000cba93b0c5a3c96e6c75ea6d37ca4546ee63081aa0603551d230481a230819f8014a17000cba93b0c5a3c96e6c75ea6d37ca4546ee6a171a46f306d310b30090603550406130255533111300f06035504080c08436f6c6f7261646f310f300d06035504070c0644656e766572310c300a060355040a0c034f495431133011060355040b0c0a6d79436f6c6f7261646f3117301506035504030c0e6d79636f6c6f7261646f2e676f7682143fd62567134b2f3832589ba13f9e98a142001d6030090603551d1304023000300e0603551d0f0101ff0404030202f4304c0603551d1f044530433041a03fa03d863b68747470733a2f2f61706976322e6465762e6d79636f6c6f7261646f2e676f762f2e77656c6c5f6b6e6f776e2f6d79636f6c6f7261646f2e63726c300a06082a8648ce3d040302034800304502201af9931e53639594c58557eb657aca29b33c58a3cbe87c59c50131b94f7ea570022100bcc741208b7123b536aed601c6a4ddcea0b596c0527dbc09b8d08422d60f2956a058cba601781f68747470733a2f2f6d79636f6c6f7261646f2e73746174652e636f2e75732f02693137303637313832300381686d79636f2d617070041a69405a5d0a782466326133653338382d336563662d343737342d383862392d3832316330646234343864383a00010000a5686c6173744e616d6564544553546966697273744e616d656554414d4d596363696e693137303637313832306b646174654f6642697274686a31322d30312d3139373874646f63756d656e7444697363696d696e61746f7266313139343939584036ca06f782e1b0162099d7698e47c172a6e9a0a33065b96a61d050b20fdd1fcadf377cf949cfca5858540e57be903a91c67ca79e26ddb2e06abe97f255874ec2";
 
     const CERT_PEM: &str = include_str!("../../tests/examples/pem_cert.txt");
 
-    struct TestCrypto;
-
-    impl Crypto for TestCrypto {
-        fn p256_verify(
-            &self,
-            certificate_der: Vec<u8>,
-            payload: Vec<u8>,
-            signature: Vec<u8>,
-        ) -> VerificationResult {
-            let certificate = x509_cert::Certificate::from_der(&certificate_der).unwrap();
-            let spki = certificate
-                .tbs_certificate
-                .subject_public_key_info
-                .owned_to_ref();
-            let pk: p256::PublicKey = spki.try_into().unwrap();
-            let verifier: p256::ecdsa::VerifyingKey = pk.into();
-            let signature = p256::ecdsa::DerSignature::from_bytes(&signature).unwrap();
-            match verifier.verify(&payload, &signature) {
-                Ok(()) => VerificationResult::Success,
-                Err(e) => VerificationResult::Failure {
-                    cause: e.to_string(),
-                },
-            }
-        }
-    }
-
-    fn load_verifier<'a>(crypto: &'a TestCrypto, certificate_der: Vec<u8>) -> CoseP256Verifier<'a> {
-        let verifier = CoseP256Verifier {
-            crypto,
-            certificate_der,
-        };
-
-        return verifier;
-    }
-
     #[test]
     fn test_cose_sign1_parse() {
-        let test_crypto = TestCrypto;
-
         let bytes = hex::decode(COSE_SIGN_1_HEX).expect("Failed to decode hex string");
 
         let cose_sign1: CoseSign1 =
@@ -314,10 +278,14 @@ mod tests {
         println!("CWT Claims: {claims:?}");
 
         let cert = Certificate::from_pem(CERT_PEM.as_bytes()).expect("failed to parse cert");
-        let verifier = load_verifier(&test_crypto, cert.to_der().expect("failed to parse as DER"));
+        let verifier = CoseEcdsaVerifier {
+            crypto: &DefaultVerifier,
+            curve: EcCurve::P256,
+            certificate_der: cert.to_der().expect("failed to parse as DER"),
+        };
         let result = cose_sign1.verify(&verifier, None, None);
 
-        println!("Result: {result:?}");
+        assert!(result.success(), "{result:?}");
     }
 
     #[tokio::test]

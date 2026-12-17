@@ -6,7 +6,6 @@ import android.annotation.SuppressLint
 import android.bluetooth.*
 import android.content.Context
 import android.os.Build
-import com.spruceid.mobile.sdk.byteArrayToHex
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.*
@@ -161,13 +160,7 @@ class GattServer(
                             characteristic.uuid.equals(characteristicIdentUuid))
                 ) {
 
-                    logger.d(
-                        "Sending value: ${
-                            byteArrayToHex(
-                                identValue!!
-                            )
-                        }"
-                    )
+                    logger.d("Sending the ident value: ${identValue?.size} bytes")
                     try {
                         gattServer!!.sendResponse(
                             device,

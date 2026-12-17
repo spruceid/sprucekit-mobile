@@ -3523,11 +3523,12 @@ dependencies = [
  "mobile-toolkit",
  "num-bigint",
  "num-traits",
+ "oid4vci 0.1.0 (git+https://github.com/spruceid/oid4vci-rs?rev=309dd3e)",
  "oid4vci 0.1.0 (git+https://github.com/spruceid/oid4vci-rs?rev=490c135)",
- "oid4vci 0.1.0 (git+https://github.com/spruceid/oid4vci-rs?rev=e64ae8d)",
  "openid4vp 0.1.0 (git+https://github.com/spruceid/openid4vp?branch=skit-draft18-backport)",
- "openid4vp 0.1.0 (git+https://github.com/spruceid/openid4vp?rev=995dc0e)",
+ "openid4vp 0.1.0 (git+https://github.com/spruceid/openid4vp?rev=a3a1f7b)",
  "p256",
+ "p384",
  "printpdf",
  "qrcode",
  "rand 0.9.5",
@@ -3558,6 +3559,7 @@ dependencies = [
  "w3c-vc-barcodes",
  "wiremock",
  "x509-cert",
+ "zeroize",
 ]
 
 [[package]]
@@ -3849,33 +3851,7 @@ dependencies = [
 [[package]]
 name = "oid4vci"
 version = "0.1.0"
-source = "git+https://github.com/spruceid/oid4vci-rs?rev=490c135#490c1353b77956d1fb3652b6409c0dbb30ec5d4d"
-dependencies = [
- "anyhow",
- "async-signature",
- "base64 0.21.7",
- "form_urlencoded",
- "isomdl 0.1.0",
- "oauth2",
- "percent-encoding",
- "rand 0.8.8",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "serde_urlencoded",
- "serde_with 3.22.0",
- "sha2 0.10.9",
- "ssi",
- "thiserror 1.0.69",
- "time",
- "tracing",
- "url",
-]
-
-[[package]]
-name = "oid4vci"
-version = "0.1.0"
-source = "git+https://github.com/spruceid/oid4vci-rs?rev=e64ae8d#e64ae8d45039dba15a3e2edc053249457b6e2eee"
+source = "git+https://github.com/spruceid/oid4vci-rs?rev=309dd3e#309dd3e8aaaa7039064c66e973dd25cffe8e68be"
 dependencies = [
  "anyhow",
  "base64 0.21.7",
@@ -3897,6 +3873,32 @@ dependencies = [
  "ssi-jws",
  "thiserror 1.0.69",
  "time",
+]
+
+[[package]]
+name = "oid4vci"
+version = "0.1.0"
+source = "git+https://github.com/spruceid/oid4vci-rs?rev=490c135#490c1353b77956d1fb3652b6409c0dbb30ec5d4d"
+dependencies = [
+ "anyhow",
+ "async-signature",
+ "base64 0.21.7",
+ "form_urlencoded",
+ "isomdl 0.1.0",
+ "oauth2",
+ "percent-encoding",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "serde_urlencoded",
+ "serde_with 3.22.0",
+ "sha2 0.10.9",
+ "ssi",
+ "thiserror 1.0.69",
+ "time",
+ "tracing",
+ "url",
 ]
 
 [[package]]
@@ -3948,20 +3950,23 @@ dependencies = [
 [[package]]
 name = "openid4vp"
 version = "0.1.0"
-source = "git+https://github.com/spruceid/openid4vp?rev=995dc0e#995dc0e5ac01746013b7df66b447be88a32fa862"
+source = "git+https://github.com/spruceid/openid4vp?rev=a3a1f7b#a3a1f7b4c577e964beb74b9690bc823ca4ac1525"
 dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.21.7",
  "ciborium",
+ "const-oid 0.9.6",
  "http",
  "josekit",
  "json-syntax",
  "jsonschema",
- "openid4vp-frontend 0.1.0 (git+https://github.com/spruceid/openid4vp?rev=995dc0e)",
+ "openid4vp-frontend 0.1.0 (git+https://github.com/spruceid/openid4vp?rev=a3a1f7b)",
  "p256",
+ "p384",
  "rand 0.8.8",
  "reqwest",
+ "rsa 0.9.10",
  "serde",
  "serde_bytes",
  "serde_json",
@@ -3970,6 +3975,7 @@ dependencies = [
  "sha2 0.10.9",
  "ssi",
  "thiserror 1.0.69",
+ "time",
  "tokio",
  "tracing",
  "url",
@@ -3989,7 +3995,7 @@ dependencies = [
 [[package]]
 name = "openid4vp-frontend"
 version = "0.1.0"
-source = "git+https://github.com/spruceid/openid4vp?rev=995dc0e#995dc0e5ac01746013b7df66b447be88a32fa862"
+source = "git+https://github.com/spruceid/openid4vp?rev=a3a1f7b#a3a1f7b4c577e964beb74b9690bc823ca4ac1525"
 dependencies = [
  "serde",
  "serde_json",
@@ -4178,6 +4184,17 @@ dependencies = [
  "der 0.5.1",
  "pkcs8 0.8.0",
  "zeroize",
+]
+
+[[package]]
+name = "pkcs1"
+version = "0.7.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c8ffb9f10fa047879315e6625af03c164b16962a5368d724ed16323b68ace47f"
+dependencies = [
+ "der 0.7.10",
+ "pkcs8 0.10.2",
+ "spki 0.7.3",
 ]
 
 [[package]]
@@ -4761,10 +4778,30 @@ dependencies = [
  "num-integer",
  "num-iter",
  "num-traits",
- "pkcs1",
+ "pkcs1 0.3.3",
  "pkcs8 0.8.0",
  "rand_core 0.6.4",
  "smallvec",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "rsa"
+version = "0.9.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8573f03f5883dcaebdfcf4725caa1ecb9c15b2ef50c43a07b816e06799bb12d"
+dependencies = [
+ "const-oid 0.9.6",
+ "digest 0.10.7",
+ "num-bigint-dig",
+ "num-integer",
+ "num-traits",
+ "pkcs1 0.7.5",
+ "pkcs8 0.10.2",
+ "rand_core 0.6.4",
+ "signature",
+ "spki 0.7.3",
  "subtle",
  "zeroize",
 ]
@@ -6027,7 +6064,7 @@ dependencies = [
  "num-traits",
  "p256",
  "rand 0.8.8",
- "rsa",
+ "rsa 0.6.1",
  "serde",
  "serde_jcs",
  "serde_json",
@@ -6060,7 +6097,7 @@ dependencies = [
  "p256",
  "p384",
  "rand 0.8.8",
- "rsa",
+ "rsa 0.6.1",
  "serde",
  "serde_jcs",
  "serde_json",
@@ -6088,7 +6125,7 @@ dependencies = [
  "p256",
  "p384",
  "rand 0.8.8",
- "rsa",
+ "rsa 0.6.1",
  "serde",
  "serde_json",
  "sha2 0.10.9",

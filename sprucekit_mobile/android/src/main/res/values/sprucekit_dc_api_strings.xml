@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Consent screen note for a verifier whose X.509 certificate does not chain to a trusted root. -->
+    <string name="sprucekit_dc_api_unverified_verifier">Unverified verifier: its certificate does not chain to a trusted root.</string>
+    <!-- Shown when the SDK refused the verifier of an X.509 request. -->
+    <string name="sprucekit_dc_api_untrusted_verifier">Nothing was shared: the verifier\'s certificate is not trusted.</string>
+</resources>

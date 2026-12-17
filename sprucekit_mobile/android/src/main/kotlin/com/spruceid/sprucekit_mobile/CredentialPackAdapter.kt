@@ -7,8 +7,12 @@ import com.spruceid.mobile.sdk.CredentialStatusList
 import com.spruceid.mobile.sdk.StorageManager
 import com.spruceid.mobile.sdk.credentialClaims
 import com.spruceid.mobile.sdk.jsonEncodedDetailsAll
+import com.spruceid.mobile.sdk.rs.CredentialFormat as RsCredentialFormat
+import com.spruceid.mobile.sdk.rs.IssuedCredentialVerification
 import com.spruceid.mobile.sdk.rs.Mdoc
 import com.spruceid.mobile.sdk.rs.ParsedCredential
+import com.spruceid.mobile.sdk.rs.SignatureState
+import com.spruceid.mobile.sdk.rs.verifyIssuedCredential as rsVerifyIssuedCredential
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -145,24 +149,29 @@ internal class CredentialPackAdapter(private val context: Context) : CredentialP
 
                 var doctype: String? = null
                 var vct: String? = null
-                val claimsJson: String = when {
-                    parsed.asMsoMdoc() != null -> {
-                        val mdoc = parsed.asMsoMdoc()!!
-                        doctype = mdoc.doctype()
-                        mdoc.jsonEncodedDetailsAll().toString()
+                // The preview is thrown away, so its credential is wiped once the claims are read.
+                val claimsJson: String = try {
+                    when {
+                        parsed.asMsoMdoc() != null -> {
+                            val mdoc = parsed.asMsoMdoc()!!
+                            doctype = mdoc.doctype()
+                            mdoc.jsonEncodedDetailsAll().toString()
+                        }
+                        parsed.asJwtVc() != null -> parsed.asJwtVc()!!.credentialClaims().toString()
+                        parsed.asJsonVc() != null -> parsed.asJsonVc()!!.credentialClaims().toString()
+                        parsed.asSdJwt() != null -> parsed.asSdJwt()!!.credentialClaims().toString()
+                        parsed.asDcSdJwt() != null -> {
+                            val dcSdJwt = parsed.asDcSdJwt()!!
+                            vct = dcSdJwt.vct()
+                            dcSdJwt.credentialClaims().toString()
+                        }
+                        parsed.asCwt() != null -> parsed.asCwt()!!.credentialClaims().toString()
+                        else -> throw IllegalStateException(
+                            "Parsed credential did not match any known format accessor"
+                        )
                     }
-                    parsed.asJwtVc() != null -> parsed.asJwtVc()!!.credentialClaims().toString()
-                    parsed.asJsonVc() != null -> parsed.asJsonVc()!!.credentialClaims().toString()
-                    parsed.asSdJwt() != null -> parsed.asSdJwt()!!.credentialClaims().toString()
-                    parsed.asDcSdJwt() != null -> {
-                        val dcSdJwt = parsed.asDcSdJwt()!!
-                        vct = dcSdJwt.vct()
-                        dcSdJwt.credentialClaims().toString()
-                    }
-                    parsed.asCwt() != null -> parsed.asCwt()!!.credentialClaims().toString()
-                    else -> throw IllegalStateException(
-                        "Parsed credential did not match any known format accessor"
-                    )
+                } finally {
+                    parsed.wipe()
                 }
 
                 callback(Result.success(ParsedCredentialPreview(
@@ -171,6 +180,28 @@ internal class CredentialPackAdapter(private val context: Context) : CredentialP
                     vct = vct,
                     claimsJson = claimsJson,
                 )))
+            } catch (e: Exception) {
+                callback(Result.failure(e))
+            }
+        }
+    }
+
+    override fun verifyIssuedCredential(
+        format: CredentialFormat,
+        payload: String,
+        expectedIssuer: String,
+        trustAnchorsPem: List<String>,
+        callback: (Result<IssuedCredentialVerificationData>) -> Unit
+    ) {
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val verification = rsVerifyIssuedCredential(
+                    format = format.toRustFormat(),
+                    payload = payload.toByteArray(Charsets.UTF_8),
+                    expectedIssuer = expectedIssuer,
+                    trustAnchorsPem = trustAnchorsPem,
+                )
+                callback(Result.success(verification.toData()))
             } catch (e: Exception) {
                 callback(Result.failure(e))
             }
@@ -229,15 +260,20 @@ internal class CredentialPackAdapter(private val context: Context) : CredentialP
                 val pack = packs[packId]
                 if (pack != null) {
                     pack.remove(storageManager, userHash)
+                    // Out of the shared map first, so no other adapter picks up wiped credentials.
+                    packs.remove(packId)
+                    pack.wipe()
                 } else {
                     // Pack not in memory — load from storage so we can remove its credentials too
                     val uuid = runCatching { UUID.fromString(packId) }.getOrNull()
                     if (uuid != null) {
-                        SdkCredentialPack.load(storageManager, uuid, userHash)
-                            ?.remove(storageManager, userHash)
+                        SdkCredentialPack.load(storageManager, uuid, userHash)?.let {
+                            it.remove(storageManager, userHash)
+                            it.wipe()
+                        }
                     }
+                    packs.remove(packId)
                 }
-                packs.remove(packId)
                 callback(Result.success(CredentialOperationSuccess(unused = null)))
             } catch (e: Exception) {
                 callback(Result.success(CredentialOperationError(
@@ -249,6 +285,10 @@ internal class CredentialPackAdapter(private val context: Context) : CredentialP
 
     override fun releasePack(packId: String) {
         packs.remove(packId)
+    }
+
+    override fun wipePack(packId: String) {
+        packs.remove(packId)?.wipe()
     }
 
     override fun listPacks(): List<String> {
@@ -420,6 +460,35 @@ internal class CredentialPackAdapter(private val context: Context) : CredentialP
 /// Map the Pigeon [CredentialFormat] enum to the format string accepted by
 /// `ParsedCredential.newFromStringWithFormat`. Mirrors the canonical strings
 /// defined in `rust/src/credential/mod.rs::CredentialFormat::Display`.
+/// Map the Pigeon [CredentialFormat] enum to the native SDK credential format.
+private fun CredentialFormat.toRustFormat(): RsCredentialFormat = when (this) {
+    CredentialFormat.MSO_MDOC -> RsCredentialFormat.MsoMdoc
+    CredentialFormat.JWT_VC -> RsCredentialFormat.JwtVcJson
+    CredentialFormat.JSON_VC -> RsCredentialFormat.LdpVc
+    CredentialFormat.SD_JWT -> RsCredentialFormat.Vcdm2SdJwt
+    CredentialFormat.DC_SD_JWT -> RsCredentialFormat.DcSdJwt
+    CredentialFormat.CWT -> RsCredentialFormat.Cwt
+    CredentialFormat.OPTICAL_BARCODE -> RsCredentialFormat.OpticalBarcodeCredential
+}
+
+/// Map the native SDK verification report to the Pigeon data class.
+private fun IssuedCredentialVerification.toData(): IssuedCredentialVerificationData {
+    val (state, reason) = when (val s = signature) {
+        is SignatureState.Verified -> IssuedSignatureState.VERIFIED to null
+        is SignatureState.Invalid -> IssuedSignatureState.INVALID to s.reason
+        is SignatureState.Unsupported -> IssuedSignatureState.UNSUPPORTED to s.reason
+    }
+    return IssuedCredentialVerificationData(
+        signature = state,
+        signatureReason = reason,
+        signerTrusted = signerTrusted,
+        issuerMatchesOffer = issuerMatchesOffer,
+        signerName = signerName,
+        signerAnchorSubject = signerAnchorSubject,
+        validityError = validityError,
+    )
+}
+
 private fun CredentialFormat.toRustFormatString(): String = when (this) {
     CredentialFormat.MSO_MDOC -> "mso_mdoc"
     CredentialFormat.JWT_VC -> "jwt_vc_json"

@@ -109,6 +109,7 @@ internal class Oid4vciAdapter(private val context: Context) : Oid4vci {
         didMethod: DidMethod,
         redirectUrl: String?,
         supportedVersions: List<Oid4vciVersion>,
+        allowMissingIssFor: List<String>?,
         callback: (Result<OfferSession>) -> Unit
     ) {
         CoroutineScope(Dispatchers.IO).launch {
@@ -116,7 +117,11 @@ internal class Oid4vciAdapter(private val context: Context) : Oid4vci {
                 val httpClient = Oid4vciAsyncHttpClient()
                 val signer = buildJwsSigner(keyId)
                 val derivedClientId = derivedClientId(keyId)
-                val client = facadeClient(derivedClientId, supportedVersions)
+                val client = facadeClient(
+                    derivedClientId,
+                    supportedVersions,
+                    allowMissingIssFor.orEmpty(),
+                )
                 val offerUrl = normalizeOfferUrl(credentialOffer)
                 val resolved = client.resolveOfferUrl(httpClient, offerUrl)
                 val tokenState = client.acceptOffer(httpClient, resolved)
@@ -204,9 +209,9 @@ internal class Oid4vciAdapter(private val context: Context) : Oid4vci {
         }
     }
 
-    override fun continueWithAuthorizationCode(
+    override fun continueWithAuthorizationResponse(
         sessionId: String,
-        code: String,
+        callbackUrl: String,
         callback: (Result<Oid4vciResult>) -> Unit
     ) {
         CoroutineScope(Dispatchers.IO).launch {
@@ -222,7 +227,7 @@ internal class Oid4vciAdapter(private val context: Context) : Oid4vci {
                 return@launch
             }
             try {
-                val credentialToken = waiting.proceed(ctx.httpClient, code)
+                val credentialToken = waiting.proceedWithCallbackUrl(ctx.httpClient, callbackUrl)
                 val credentials = exchangeCredentialWithToken(ctx, credentialToken)
                 sessions.remove(sessionId)
                 callback(Result.success(Oid4vciSuccess(credentials)))
@@ -270,7 +275,12 @@ internal class Oid4vciAdapter(private val context: Context) : Oid4vci {
     private fun facadeClient(
         clientId: String,
         supportedVersions: List<Oid4vciVersion>,
-    ): Oid4vciFacadeClient = Oid4vciFacadeClient(clientId, rustVersions(supportedVersions))
+        allowMissingIssFor: List<String> = emptyList(),
+    ): Oid4vciFacadeClient = Oid4vciFacadeClient.newAllowingMissingIss(
+        clientId,
+        rustVersions(supportedVersions),
+        allowMissingIssFor,
+    )
 
     private fun rustVersions(versions: List<Oid4vciVersion>): List<RsOid4vciVersion> =
         versions.map { version ->
