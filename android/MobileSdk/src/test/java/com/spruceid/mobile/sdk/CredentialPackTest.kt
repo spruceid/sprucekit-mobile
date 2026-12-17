@@ -267,4 +267,55 @@ class CredentialPackTest {
         verify(exactly = 1) { first.wipe() }
         verify(exactly = 1) { second.wipe() }
     }
+
+    @Test
+    fun removeUnscopedKeepsCredentialsThatAScopedPackUses() {
+        val copy = UUID.randomUUID()
+        val stale = UUID.randomUUID()
+        val scoped = UUID.randomUUID()
+        val storage = FakeStorage(
+            mutableMapOf(
+                "CredentialPack:$copy" to packBytes(copy, listOf("shared", "orphan")),
+                "CredentialPack:$stale" to packBytes(stale, listOf("stale")),
+                "user-a-CredentialPack:$scoped" to packBytes(scoped, listOf("shared")),
+            )
+        )
+        val deleted = mutableListOf<String>()
+
+        val removed = runBlocking { CredentialPack.removeUnscoped(storage) { deleted += it } }
+
+        assertEquals(2, removed)
+        assertEquals(listOf("orphan", "stale"), deleted.sorted())
+        assertEquals(setOf("user-a-CredentialPack:$scoped"), storage.entries.keys)
+    }
+
+    @Test
+    fun removeUnscopedKeepsEveryCredentialWhenAScopedPackCannotBeRead() {
+        val copy = UUID.randomUUID()
+        val scoped = UUID.randomUUID()
+        val storage = FakeStorage(
+            mutableMapOf("CredentialPack:$copy" to packBytes(copy, listOf("orphan"))),
+            undecryptable = setOf("user-a-CredentialPack:$scoped"),
+        )
+        val deleted = mutableListOf<String>()
+
+        val removed = runBlocking { CredentialPack.removeUnscoped(storage) { deleted += it } }
+
+        assertEquals(1, removed)
+        assertEquals(emptyList<String>(), deleted)
+        assertTrue(storage.entries.isEmpty())
+    }
+
+    @Test
+    fun removeUnscopedRemovesAnUnreadablePack() {
+        val copy = UUID.randomUUID()
+        val storage = FakeStorage(
+            mutableMapOf("CredentialPack:$copy" to "not json".toByteArray())
+        )
+
+        val removed = runBlocking { CredentialPack.removeUnscoped(storage) { } }
+
+        assertEquals(1, removed)
+        assertTrue(storage.entries.isEmpty())
+    }
 }

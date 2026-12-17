@@ -5,11 +5,16 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import com.spruceid.mobile.sdk.KeyManager
+import com.spruceid.mobile.sdk.CredentialPack
 import com.spruceid.mobile.sdk.StorageManager
+import com.spruceid.mobile.sdk.dcapi.ActiveScope
 import com.spruceid.mobile.sdk.dcapi.Registry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -29,6 +34,12 @@ internal class DcApiAdapter(
     private val registeredCredentials = ConcurrentHashMap<String, RegisteredCredentialInfo>()
     private var registry: Registry? = null
     private val storageManager by lazy { StorageManager(context) }
+
+    /**
+     * Registry, copies and scope change together: a register that reads the scope must not
+     * interleave with a scope change, or it could put a departed user's credentials back.
+     */
+    private val mutex = Mutex()
 
     companion object {
         private const val TAG = "DcApiAdapter"
@@ -54,101 +65,141 @@ internal class DcApiAdapter(
         packIds: List<String>,
         walletName: String?,
         callback: (Result<DcApiResult>) -> Unit
-    ) {
-        CoroutineScope(Dispatchers.IO).launch {
+    ) = serial(callback, "Failed to register credentials") {
+        val registry = Registry(application, DEFAULT_ICON, walletName = walletName ?: "Wallet")
+        this@DcApiAdapter.registry = registry
+
+        // The DC API activity loads the packs from StorageManager, under the active scope, so it
+        // only ever sees the signed in user's packs. Once the app uses a scope, a missing one
+        // means no user: clear the picker and copy nothing.
+        val scope = ActiveScope.get(context)
+        if (scope == null && ActiveScope.isRequired(context)) {
+            registry.register(emptyList())
+            registeredCredentials.clear()
+            return@serial DcApiError(
+                message = "No active scope, the registered credentials were cleared"
+            )
+        }
+
+        val nativePacks = packIds.mapNotNull { packId ->
+            credentialPackAdapter.getNativePack(packId)
+        }
+        if (nativePacks.size < packIds.size) {
+            Log.w(TAG, "${packIds.size - nativePacks.size} packs were not found")
+        }
+
+        // Copies under the scope that are not in the new set go first, since a removal also
+        // removes the credentials that a new copy then saves again.
+        if (scope != null) removeCopies(scope, keep = nativePacks.map { it.id() }.toSet())
+        for (pack in nativePacks) {
             try {
-                // Initialize registry
-                registry = Registry(application, DEFAULT_ICON, walletName = walletName ?: "Wallet")
-
-                // Collect all credential packs
-                val nativePacks = packIds.mapNotNull { packId ->
-                    credentialPackAdapter.getNativePack(packId)
-                }
-
-                if (nativePacks.isEmpty()) {
-                    callback(Result.success(DcApiError(
-                        message = "No valid credential packs found"
-                    )))
-                    return@launch
-                }
-
-                // Save packs to StorageManager so the DC API Activity can load them
-                // This is required because the Activity runs in a separate process
-                // and needs to access credentials via StorageManager
-                for (pack in nativePacks) {
-                    try {
-                        pack.save(storageManager)
-                        Log.d(TAG, "Saved pack ${pack.id()} to StorageManager")
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Failed to save pack ${pack.id()} to StorageManager", e)
-                    }
-                }
-
-                // Register with CredentialManager
-                registry?.register(nativePacks)
-
-                // Track registered credentials
-                var registeredCount = 0
-                for (packId in packIds) {
-                    val credentials = credentialPackAdapter.getNativeCredentials(packId)
-                    for (credential in credentials) {
-                        val mdoc = credential.asMsoMdoc() ?: continue
-                        val credentialId = credential.id()
-                        val docType = mdoc.doctype()
-
-                        registeredCredentials[credentialId] = RegisteredCredentialInfo(
-                            credentialId = credentialId,
-                            docType = docType,
-                            isRegistered = true
-                        )
-                        registeredCount++
-                    }
-                }
-
-                callback(Result.success(DcApiSuccess(
-                    message = "Registered $registeredCount credentials with CredentialManager"
-                )))
-
+                pack.save(storageManager, scope)
             } catch (e: Exception) {
-                callback(Result.success(DcApiError(
-                    message = "Failed to register credentials: ${e.localizedMessage}"
-                )))
+                Log.e(TAG, "Failed to save pack ${pack.id()} to StorageManager", e)
             }
         }
+
+        // register() replaces everything registered before, so an empty list clears the system
+        // picker.
+        registry.register(nativePacks)
+
+        registeredCredentials.clear()
+        for (pack in nativePacks) {
+            for (credential in pack.list()) {
+                val mdoc = credential.asMsoMdoc() ?: continue
+                val credentialId = credential.id()
+                registeredCredentials[credentialId] = RegisteredCredentialInfo(
+                    credentialId = credentialId,
+                    docType = mdoc.doctype(),
+                    isRegistered = true
+                )
+            }
+        }
+
+        DcApiSuccess(
+            message = "Registered ${registeredCredentials.size} credentials with CredentialManager"
+        )
     }
 
     override fun unregisterCredentials(
         credentialIds: List<String>,
         callback: (Result<DcApiResult>) -> Unit
+    ) = serial(callback, "Failed to unregister credentials") {
+        for (credentialId in credentialIds) {
+            registeredCredentials.remove(credentialId)
+        }
+
+        // Android CredentialManager doesn't have a direct unregister API. registry.register()
+        // replaces all previously registered credentials, so we re-register only the remaining
+        // packs. After a restart no registry exists yet, and the remaining set is empty, which
+        // clears the picker.
+        val registry = registry
+            ?: Registry(application, DEFAULT_ICON, walletName = "Wallet").also {
+                this@DcApiAdapter.registry = it
+            }
+        val remainingPacks = credentialPackAdapter.listPacks()
+            .mapNotNull { credentialPackAdapter.getNativePack(it) }
+            .filter { pack ->
+                pack.list().any { cred -> registeredCredentials.containsKey(cred.id()) }
+            }
+        registry.register(remainingPacks)
+
+        DcApiSuccess(message = "Unregistered ${credentialIds.size} credentials")
+    }
+
+    override fun setActiveScope(
+        scope: String?,
+        appGroupId: String?,
+        callback: (Result<DcApiResult>) -> Unit
+    ) = serial(callback, "Failed to set the active scope") {
+        // A scope change takes the previous user's credentials out of the picker and removes
+        // their copies, in the same step, so no register can run in between.
+        val previous = ActiveScope.get(context)
+        if (previous != null && previous != scope) {
+            val registry = registry
+                ?: Registry(application, DEFAULT_ICON, walletName = "Wallet").also {
+                    this@DcApiAdapter.registry = it
+                }
+            registry.register(emptyList())
+            registeredCredentials.clear()
+            removeCopies(previous, keep = emptySet())
+        }
+        ActiveScope.set(context, scope)
+        DcApiSuccess(message = null)
+    }
+
+    override fun removeUnscopedCopies(callback: (Result<DcApiResult>) -> Unit) =
+        serial(callback, "Failed to remove unscoped packs") {
+            val removed = CredentialPack.removeUnscoped(storageManager)
+            DcApiSuccess(message = "Removed $removed unscoped packs")
+        }
+
+    /** Runs [block] on IO, one call at a time, and reports an exception as a DcApiError. */
+    private fun serial(
+        callback: (Result<DcApiResult>) -> Unit,
+        failure: String,
+        block: suspend () -> DcApiResult
     ) {
         CoroutineScope(Dispatchers.IO).launch {
-            try {
-                var unregisteredCount = 0
-
-                for (credentialId in credentialIds) {
-                    // Remove from tracking
-                    registeredCredentials.remove(credentialId)
-                    unregisteredCount++
-                }
-
-                // Android CredentialManager doesn't have a direct unregister API.
-                // registry.register() replaces all previously registered credentials,
-                // so we re-register only the remaining packs.
-                val remainingPacks = credentialPackAdapter.listPacks()
-                    .mapNotNull { credentialPackAdapter.getNativePack(it) }
-                    .filter { pack ->
-                        pack.list().any { cred -> registeredCredentials.containsKey(cred.id()) }
-                    }
-                registry?.register(remainingPacks)
-
-                callback(Result.success(DcApiSuccess(
-                    message = "Unregistered $unregisteredCount credentials"
-                )))
-
+            val result = try {
+                mutex.withLock { block() }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                callback(Result.success(DcApiError(
-                    message = "Failed to unregister credentials: ${e.localizedMessage}"
-                )))
+                DcApiError(message = "$failure: ${e.localizedMessage}")
+            }
+            callback(Result.success(result))
+        }
+    }
+
+    /** Removes the copies under [scope] whose pack is not in [keep]. */
+    private suspend fun removeCopies(scope: String, keep: Set<java.util.UUID>) {
+        for (stale in CredentialPack.loadPacks(storageManager, scope)) {
+            if (stale.id() in keep) continue
+            try {
+                stale.remove(storageManager, scope)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to remove the copy of pack ${stale.id()}", e)
             }
         }
     }

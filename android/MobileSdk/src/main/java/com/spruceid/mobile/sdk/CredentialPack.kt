@@ -631,6 +631,71 @@ class CredentialPack {
         }
 
         /**
+         * Removes every CredentialPack saved without a scope.
+         *
+         * Credentials are shared between packs by id, so a credential that a scoped pack still
+         * lists stays in storage. Only the unscoped packs and the credentials no scoped pack
+         * uses are removed. If a scoped pack cannot be read, every credential stays, since that
+         * pack could list any of them.
+         *
+         * @return The number of packs removed.
+         */
+        suspend fun removeUnscoped(storage: StorageManagerInterface): Int {
+            val vdcCollection = VdcCollection(storage)
+            return removeUnscoped(storage) { vdcCollection.delete(it) }
+        }
+
+        internal suspend fun removeUnscoped(
+            storage: StorageManagerInterface,
+            deleteCredential: suspend (Uuid) -> Unit,
+        ): Int {
+            val keys = storage.list()
+            val unscopedKeys = keys.filter {
+                CredentialPackContents.matches(it, CredentialPackContents.STORAGE_PREFIX, null)
+            }
+            if (unscopedKeys.isEmpty()) return 0
+
+            var keepEveryCredential = false
+            val scopedCredentials = mutableSetOf<Uuid>()
+            for (key in keys) {
+                if (!key.startsWith("user-") ||
+                    !key.contains("-${CredentialPackContents.STORAGE_PREFIX}")
+                ) continue
+                try {
+                    storage.get(key)?.let { scopedCredentials += CredentialPackContents(it).credentials }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    keepEveryCredential = true
+                }
+            }
+
+            for (key in unscopedKeys) {
+                val credentials = try {
+                    storage.get(key)?.let { CredentialPackContents(it).credentials } ?: emptyList()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emptyList()
+                }
+                if (!keepEveryCredential) {
+                    for (credential in credentials) {
+                        if (credential in scopedCredentials) continue
+                        try {
+                            deleteCredential(credential)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w("sprucekit", "failed to remove Credential '$credential': $e")
+                        }
+                    }
+                }
+                storage.remove(key)
+            }
+            return unscopedKeys.size
+        }
+
+        /**
          * Loads a single CredentialPack by id under the given scope.
          *
          * @param scope Must match the scope used at save time.
