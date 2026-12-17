@@ -54,6 +54,14 @@ pub enum OID4VPError {
     RequestSignerNotFound,
     #[error("Failed to initialize metadata: {0}")]
     MetadataInitialization(String),
+    #[error("Invalid trusted verifier roots: {0}")]
+    InvalidTrustedVerifierRoots(String),
+    /// The request uses an X.509 Client Identifier Prefix and its verifier is
+    /// not trusted: the request is not signed, its `x5c` chain is not valid,
+    /// or the chain does not lead to a trusted verifier root and the response
+    /// goes to a host the certificate does not name.
+    #[error("The verifier is not trusted: {0}")]
+    UntrustedVerifier(String),
     #[error(transparent)]
     PermissionRequest(#[from] PermissionRequestError),
     #[error(transparent)]
@@ -74,6 +82,19 @@ pub enum OID4VPError {
     SelectiveDisclosureEmptySelection,
     #[error("Failed to initialize metadata: {0}")]
     Debug(String),
+}
+
+impl OID4VPError {
+    /// A request that failed validation: [`OID4VPError::UntrustedVerifier`]
+    /// when the verifier is refused as untrusted, otherwise
+    /// [`OID4VPError::RequestValidation`].
+    pub(crate) fn request_validation(error: anyhow::Error) -> Self {
+        if super::verifier_trust::is_untrusted_verifier(&error) {
+            Self::UntrustedVerifier(format!("{error:#}"))
+        } else {
+            Self::RequestValidation(format!("{error:?}"))
+        }
+    }
 }
 
 // Handle unexpected errors when calling a foreign callback

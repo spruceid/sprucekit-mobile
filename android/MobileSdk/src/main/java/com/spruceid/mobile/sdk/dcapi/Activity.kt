@@ -33,6 +33,7 @@ import com.spruceid.mobile.sdk.KeyManager
 import com.spruceid.mobile.sdk.authenticateUser
 import com.spruceid.mobile.sdk.rs.FieldId180137
 import com.spruceid.mobile.sdk.rs.RequestMatch180137
+import com.spruceid.mobile.sdk.rs.VerifierAuthentication
 import com.spruceid.mobile.sdk.rs.handleDcApiRequest
 import com.spruceid.mobile.sdk.StorageManager
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,7 +45,8 @@ import kotlin.coroutines.cancellation.CancellationException
 
 /** To be triggered by a GetCredential intent to handle a Digital Credentials "get" request.
  *
- * To alter the user experience you may override [LoadingView] and [ConsentView].
+ * To alter the user experience you may override [LoadingView] and [ConsentView]. To check
+ * verifiers that sign requests with X.509, override [trustedVerifierRoots].
  *
  * Currently only supports the [CredentialPack] format through the [StorageManager].
  *
@@ -152,6 +154,53 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
         false
     }
 
+    /**
+     * The consent view, with how the verifier was authenticated.
+     *
+     * [VerifierAuthentication.X509_UNVERIFIED] means the verifier signed the request with an
+     * X.509 certificate (`x509_san_dns`) that does not chain to [trustedVerifierRoots] (or there
+     * are none), and was accepted only because its expected origins are on the host the
+     * certificate names. Show such a verifier as unverified.
+     *
+     * By default, this calls the [ConsentView] without [verifierAuthentication]. Override this one
+     * instead to show the verifier's authentication.
+     */
+    @Composable
+    open fun ConsentView(
+        match: RequestMatch180137,
+        origin: String,
+        verifierAuthentication: VerifierAuthentication,
+        onContinue: (List<FieldId180137>) -> Unit,
+        onCancel: () -> Unit
+    ) {
+        ConsentView(match, origin, onContinue, onCancel)
+    }
+
+    /**
+     * PEM CA certificates of the verifiers this wallet trusts for requests signed with X.509
+     * (`x509_san_dns`, `x509_hash`). A request whose `x5c` chain leads to one of them is
+     * authenticated. Otherwise, and when this returns `null` (the default) or an empty list, an
+     * `x509_san_dns` request is accepted only when every expected origin is on the host its
+     * certificate names, and is reported as [VerifierAuthentication.X509_UNVERIFIED] to
+     * [ConsentView]; any other X.509 request is rejected (OpenID4VP 1.0 §5.9.3). Unsigned
+     * requests are unaffected.
+     *
+     * To trust verifiers, override [trustedVerifierRoots]. It is called once per request, on the
+     * main thread: move any storage access to a background dispatcher.
+     */
+    open suspend fun trustedVerifierRoots(): List<String>? = null
+
+    /**
+     * Called on the main thread when responding to a request fails, before the activity tries
+     * the next request or finishes. The calling website only receives an unknown error, so
+     * override this to tell the user what went wrong (for example, that the verifier is not
+     * trusted).
+     *
+     * By default, nothing is shown.
+     */
+    open fun onRequestFailed(error: Exception) {
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -180,6 +229,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
                 is ActivityState.RequestingConsent -> BottomSheet {
                     ConsentView(
                         state.match,
+                        verifierAuthentication = state.verifierAuthentication,
                         onContinue = {
                             state.consent.value = ConsentOutcome.Approved(it)
                         },
@@ -221,6 +271,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
                     return@launch
                 } catch (e: Exception) {
                     Log.w(TAG, "an error occurred while responding to a request", e)
+                    onRequestFailed(e)
                     Log.i(TAG, "attempting to respond to the next request")
                 }
             }
@@ -334,11 +385,22 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
         val mdoc = credential?.asMsoMdoc() ?: throw Exception("selected credential not found")
 
         val responder =
-            handleDcApiRequest(request.dcqlCredId, mdoc, request.origin, request.oid4vpRequestJson)
+            handleDcApiRequest(
+                request.dcqlCredId,
+                mdoc,
+                request.origin,
+                request.oid4vpRequestJson,
+                trustedVerifierRoots()
+            )
         val origin = responder.getOrigin()
 
         val consent: MutableStateFlow<ConsentOutcome?> = MutableStateFlow(null)
-        activityState.value = ActivityState.RequestingConsent(responder.getMatch(), consent, origin)
+        activityState.value = ActivityState.RequestingConsent(
+            responder.getMatch(),
+            consent,
+            origin,
+            responder.verifierAuthentication()
+        )
 
         val consentOutcome = consent.filterNotNull().first()
         val approvedFields = when (consentOutcome) {
@@ -417,7 +479,8 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
         class RequestingConsent(
             val match: RequestMatch180137,
             val consent: MutableStateFlow<ConsentOutcome?>,
-            val origin: String
+            val origin: String,
+            val verifierAuthentication: VerifierAuthentication
         ) : ActivityState()
 
         class Authenticating : ActivityState()

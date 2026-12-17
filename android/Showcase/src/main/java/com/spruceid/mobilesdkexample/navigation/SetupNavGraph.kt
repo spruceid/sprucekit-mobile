@@ -31,6 +31,7 @@ import com.spruceid.mobilesdkexample.wallet.HandleInteractionView
 import com.spruceid.mobilesdkexample.wallet.HandleVCALMView
 import com.spruceid.mobilesdkexample.walletsettings.WalletSettingsActivityLogScreen
 import com.spruceid.mobilesdkexample.walletsettings.WalletSettingsHomeView
+import com.spruceid.mobilesdkexample.walletsettings.WalletSettingsTrustedVerifiersView
 
 @Composable
 fun SetupNavGraph(
@@ -140,6 +141,11 @@ fun SetupNavGraph(
             route = Screen.WalletSettingsActivityLogScreen.route,
         ) {
             WalletSettingsActivityLogScreen(navController)
+        }
+        composable(
+            route = Screen.WalletSettingsTrustedVerifiersScreen.route,
+        ) {
+            WalletSettingsTrustedVerifiersView(navController)
         }
         composable(
             route = Screen.AddToWalletScreen.route,

@@ -100,3 +100,15 @@ interface HacApplicationsDao {
     @Query("DELETE FROM hac_applications WHERE id = :id")
     fun deleteApplication(id: String): Int
 }
+
+@Dao
+interface TrustedVerifierCertificatesDao {
+    @Insert
+    suspend fun insertCertificate(certificate: TrustedVerifierCertificates)
+
+    @Query("SELECT * FROM trusted_verifier_certificates")
+    fun getAllCertificates(): List<TrustedVerifierCertificates>
+
+    @Query("DELETE FROM trusted_verifier_certificates WHERE id = :id")
+    fun deleteCertificate(id: Long): Int
+}

@@ -76,6 +76,20 @@ struct WalletSettingsHomeBody: View {
     }
 
     @ViewBuilder
+    var trustedVerifiersButton: some View {
+        Button {
+            path.append(WalletSettingsTrustedVerifiers())
+        } label: {
+            SettingsHomeItem(
+                image: "Unknown",
+                title: "Trusted Verifiers",
+                description:
+                    "Add the CA certificates of verifiers that sign requests with X.509."
+            )
+        }
+    }
+
+    @ViewBuilder
     var deleteAllCredentials: some View {
         Button {
             Task {
@@ -271,6 +285,7 @@ struct WalletSettingsHomeBody: View {
         VStack {
             VStack {
                 activityLogButton
+                trustedVerifiersButton
                 generateMockMdlButton
                 generateMockPhotoIdButton
                 applyForSpruceMdlButton
