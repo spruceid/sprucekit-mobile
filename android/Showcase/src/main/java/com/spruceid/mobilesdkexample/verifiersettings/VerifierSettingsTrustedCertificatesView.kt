@@ -18,13 +18,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
@@ -39,6 +44,8 @@ import androidx.navigation.NavController
 import com.spruceid.mobilesdkexample.R
 import com.spruceid.mobilesdkexample.db.TrustedCertificates
 import com.spruceid.mobilesdkexample.ui.theme.ColorBlue600
+import com.spruceid.mobilesdkexample.ui.theme.ColorStone400
+import com.spruceid.mobilesdkexample.ui.theme.ColorStone600
 import com.spruceid.mobilesdkexample.ui.theme.ColorStone950
 import com.spruceid.mobilesdkexample.ui.theme.Inter
 import com.spruceid.mobilesdkexample.utils.SimpleAlertDialog
@@ -46,8 +53,6 @@ import com.spruceid.mobilesdkexample.utils.activityHiltViewModel
 import com.spruceid.mobilesdkexample.viewmodels.FileData
 import com.spruceid.mobilesdkexample.viewmodels.TrustedCertificatesViewModel
 import kotlinx.coroutines.launch
-import java.io.BufferedReader
-import java.io.InputStreamReader
 
 @Composable
 fun VerifierSettingsTrustedCertificatesView(
@@ -68,7 +73,10 @@ fun VerifierSettingsTrustedCertificatesView(
 }
 
 @Composable
-fun VerifierSettingsTrustedCertificatesHeader(onBack: () -> Unit) {
+fun VerifierSettingsTrustedCertificatesHeader(
+    title: String = "Trusted Certificates",
+    onBack: () -> Unit
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -85,7 +93,7 @@ fun VerifierSettingsTrustedCertificatesHeader(onBack: () -> Unit) {
                 .scale(0.4f)
         )
         Text(
-            text = "Trusted Certificates",
+            text = title,
             fontFamily = Inter,
             fontWeight = FontWeight.SemiBold,
             fontSize = 20.sp,
@@ -99,34 +107,75 @@ fun VerifierSettingsTrustedCertificatesHeader(onBack: () -> Unit) {
 fun VerifierSettingsTrustedCertificatesBody() {
     val trustedCertificatesViewModel: TrustedCertificatesViewModel = activityHiltViewModel()
     val trustedCertificates by trustedCertificatesViewModel.trustedCertificates.collectAsState()
+
+    TrustedCertificatesListBody(
+        certificates = trustedCertificates.map {
+            CertificateListItem(id = it.id, name = it.name, content = it.content)
+        },
+        onAdd = { file ->
+            trustedCertificatesViewModel.saveCertificate(
+                TrustedCertificates(
+                    name = file.name,
+                    content = file.content
+                )
+            )
+        },
+        onDelete = { id -> trustedCertificatesViewModel.deleteCertificate(id) }
+    )
+}
+
+data class CertificateListItem(val id: Long, val name: String, val content: String)
+
+/**
+ * A list of PEM certificates with "+ New Certificate" (file picker) and delete. A picked PEM or DER
+ * certificate is stored as PEM; any other file is refused with a dialog.
+ */
+@Composable
+fun TrustedCertificatesListBody(
+    certificates: List<CertificateListItem>,
+    onAdd: suspend (FileData) -> Unit,
+    onDelete: suspend (Long) -> Unit,
+    explanation: String? = null,
+    emptyMessage: String? = null
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var importError by remember { mutableStateOf<String?>(null) }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri>? ->
         uris?.let {
+            val refused = mutableListOf<String>()
             val selectedFiles = it.mapNotNull { uri ->
-                val name = getFileName(context, uri)
-                val content = readFileContent(context, uri)
-                if (name != null && content != null) {
-                    FileData(name, content)
-                } else {
+                val name = getFileName(context, uri) ?: "Unknown Name"
+                try {
+                    FileData(name, readCertificateFile(context, uri))
+                } catch (e: CertificateFileException) {
+                    refused.add("$name: ${e.message}")
                     null
                 }
+            }
+            if (refused.isNotEmpty()) {
+                importError = refused.joinToString("\n")
             }
 
             selectedFiles.forEach { file ->
                 scope.launch {
-                    trustedCertificatesViewModel.saveCertificate(
-                        TrustedCertificates(
-                            name = file.name,
-                            content = file.content
-                        )
-                    )
+                    onAdd(file)
                 }
             }
         }
+    }
+    importError?.let { message ->
+        AlertDialog(
+            onDismissRequest = { importError = null },
+            confirmButton = {
+                TextButton(onClick = { importError = null }) { Text("OK") }
+            },
+            title = { Text("Certificate not added") },
+            text = { Text(message) }
+        )
     }
     Row(
         modifier = Modifier
@@ -140,15 +189,46 @@ fun VerifierSettingsTrustedCertificatesBody() {
             fontSize = 14.sp,
             color = ColorBlue600,
             modifier = Modifier.clickable {
-                filePickerLauncher.launch(arrayOf("application/x-x509-ca-cert"))
+                // Certificates are published as .pem (x-pem-file), .crt / .cer
+                // (x-x509-ca-cert, pkix-cert) or with no specific type.
+                filePickerLauncher.launch(
+                    arrayOf(
+                        "application/x-x509-ca-cert",
+                        "application/x-pem-file",
+                        "application/pkix-cert",
+                        "application/octet-stream"
+                    )
+                )
             }
+        )
+    }
+
+    explanation?.let {
+        Text(
+            text = it,
+            fontFamily = Inter,
+            fontWeight = FontWeight.Normal,
+            fontSize = 14.sp,
+            color = ColorStone600,
+            modifier = Modifier.padding(top = 10.dp)
         )
     }
 
     Spacer(modifier = Modifier.height(16.dp))
 
+    if (certificates.isEmpty() && emptyMessage != null) {
+        Text(
+            text = emptyMessage,
+            fontFamily = Inter,
+            fontWeight = FontWeight.Normal,
+            fontSize = 16.sp,
+            color = ColorStone400,
+            modifier = Modifier.padding(top = 20.dp)
+        )
+    }
+
     LazyColumn {
-        items(trustedCertificates) { certificate ->
+        items(certificates) { certificate ->
             Column(
                 modifier = Modifier.padding(vertical = 12.dp)
             ) {
@@ -173,7 +253,7 @@ fun VerifierSettingsTrustedCertificatesBody() {
                                 tint = ColorStone950,
                                 modifier = Modifier.clickable {
                                     scope.launch {
-                                        trustedCertificatesViewModel.deleteCertificate(certificate.id)
+                                        onDelete(certificate.id)
                                     }
                                 }
                             )
@@ -187,14 +267,18 @@ fun VerifierSettingsTrustedCertificatesBody() {
     }
 }
 
-fun readFileContent(context: Context, uri: Uri): String? {
-    return try {
-        context.contentResolver.openInputStream(uri)?.use { inputStream ->
-            BufferedReader(InputStreamReader(inputStream)).readText()
-        }
+/**
+ * The certificates in the file at [uri], as PEM (see [certificateFileToPem]).
+ *
+ * @throws CertificateFileException when the file can't be read or holds no certificate.
+ */
+fun readCertificateFile(context: Context, uri: Uri): String {
+    val bytes = try {
+        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
     } catch (e: Exception) {
-        "Error reading file: ${e.message}"
-    }
+        throw CertificateFileException("The file could not be read: ${e.message}")
+    } ?: throw CertificateFileException("The file could not be read.")
+    return certificateFileToPem(bytes)
 }
 
 fun getFileName(context: Context, uri: Uri): String? {

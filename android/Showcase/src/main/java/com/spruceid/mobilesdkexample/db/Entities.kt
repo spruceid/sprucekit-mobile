@@ -49,6 +49,14 @@ data class TrustedCertificates(
     val content: String
 )
 
+/** Wallet side: certificates of the verifiers trusted for X.509 client authentication. */
+@Entity(tableName = "trusted_verifier_certificates")
+data class TrustedVerifierCertificates(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val content: String
+)
+
 @Entity(tableName = "hac_applications")
 data class HacApplications(
     @PrimaryKey val id: String = java.util.UUID.randomUUID().toString(),

@@ -197,6 +197,18 @@ enum CredentialFormat: Int {
   case opticalBarcode = 6
 }
 
+/// The result of the issuer signature examination of an issued credential.
+enum IssuedSignatureState: Int {
+  /// The issuer signature is correct for the issuer key.
+  case verified = 0
+  /// The signature is not correct, or the payload is malformed.
+  case invalid = 1
+  /// The wallet is unable to validate the signature: the format or the method
+  /// that finds the issuer key is not supported, or the issuer key lookup
+  /// failed (DID resolution or the issuer metadata fetch).
+  case unsupported = 2
+}
+
 /// A parsed credential with its metadata
 ///
 /// Generated class from Pigeon that represents data sent in messages.
@@ -314,6 +326,82 @@ struct ParsedCredentialPreview: Hashable {
     deepHashCredentialPack(value: doctype, hasher: &hasher)
     deepHashCredentialPack(value: vct, hasher: &hasher)
     deepHashCredentialPack(value: claimsJson, hasher: &hasher)
+  }
+}
+
+/// What `verifyIssuedCredential` found out about an issued credential.
+///
+/// If [signature] is not [IssuedSignatureState.verified], the booleans are
+/// false and [signerName] and [signerAnchorSubject] are null. [validityError]
+/// is then null too, except for an ldp_vc whose validity period check stops
+/// before the proof check.
+///
+/// Generated class from Pigeon that represents data sent in messages.
+struct IssuedCredentialVerificationData: Hashable {
+  /// The result of the issuer signature examination.
+  var signature: IssuedSignatureState
+  /// Why the signature is invalid or unsupported. Null if it is verified.
+  var signatureReason: String? = nil
+  /// The certificate chain of the signer ends at one of the trust anchors.
+  var signerTrusted: Bool
+  /// The signer is the `credential_issuer` of the credential offer.
+  var issuerMatchesOffer: Bool
+  /// A display name for the signer.
+  var signerName: String? = nil
+  /// The subject of the trust anchor that the chain of the signer ends at.
+  var signerAnchorSubject: String? = nil
+  /// `expired` or `not yet valid` if the credential is outside its validity
+  /// period.
+  var validityError: String? = nil
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> IssuedCredentialVerificationData? {
+    let signature = pigeonVar_list[0] as! IssuedSignatureState
+    let signatureReason: String? = nilOrValue(pigeonVar_list[1])
+    let signerTrusted = pigeonVar_list[2] as! Bool
+    let issuerMatchesOffer = pigeonVar_list[3] as! Bool
+    let signerName: String? = nilOrValue(pigeonVar_list[4])
+    let signerAnchorSubject: String? = nilOrValue(pigeonVar_list[5])
+    let validityError: String? = nilOrValue(pigeonVar_list[6])
+
+    return IssuedCredentialVerificationData(
+      signature: signature,
+      signatureReason: signatureReason,
+      signerTrusted: signerTrusted,
+      issuerMatchesOffer: issuerMatchesOffer,
+      signerName: signerName,
+      signerAnchorSubject: signerAnchorSubject,
+      validityError: validityError
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      signature,
+      signatureReason,
+      signerTrusted,
+      issuerMatchesOffer,
+      signerName,
+      signerAnchorSubject,
+      validityError,
+    ]
+  }
+  static func == (lhs: IssuedCredentialVerificationData, rhs: IssuedCredentialVerificationData) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return deepEqualsCredentialPack(lhs.signature, rhs.signature) && deepEqualsCredentialPack(lhs.signatureReason, rhs.signatureReason) && deepEqualsCredentialPack(lhs.signerTrusted, rhs.signerTrusted) && deepEqualsCredentialPack(lhs.issuerMatchesOffer, rhs.issuerMatchesOffer) && deepEqualsCredentialPack(lhs.signerName, rhs.signerName) && deepEqualsCredentialPack(lhs.signerAnchorSubject, rhs.signerAnchorSubject) && deepEqualsCredentialPack(lhs.validityError, rhs.validityError)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("IssuedCredentialVerificationData")
+    deepHashCredentialPack(value: signature, hasher: &hasher)
+    deepHashCredentialPack(value: signatureReason, hasher: &hasher)
+    deepHashCredentialPack(value: signerTrusted, hasher: &hasher)
+    deepHashCredentialPack(value: issuerMatchesOffer, hasher: &hasher)
+    deepHashCredentialPack(value: signerName, hasher: &hasher)
+    deepHashCredentialPack(value: signerAnchorSubject, hasher: &hasher)
+    deepHashCredentialPack(value: validityError, hasher: &hasher)
   }
 }
 
@@ -522,18 +610,26 @@ private class CredentialPackPigeonCodecReader: FlutterStandardReader {
       }
       return nil
     case 131:
-      return ParsedCredentialData.fromList(self.readValue() as! [Any?])
+      let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)
+      if let enumResultAsInt = enumResultAsInt {
+        return IssuedSignatureState(rawValue: enumResultAsInt)
+      }
+      return nil
     case 132:
-      return ParsedCredentialPreview.fromList(self.readValue() as! [Any?])
+      return ParsedCredentialData.fromList(self.readValue() as! [Any?])
     case 133:
-      return CredentialPackData.fromList(self.readValue() as! [Any?])
+      return ParsedCredentialPreview.fromList(self.readValue() as! [Any?])
     case 134:
-      return CredentialOperationSuccess.fromList(self.readValue() as! [Any?])
+      return IssuedCredentialVerificationData.fromList(self.readValue() as! [Any?])
     case 135:
-      return CredentialOperationError.fromList(self.readValue() as! [Any?])
+      return CredentialPackData.fromList(self.readValue() as! [Any?])
     case 136:
-      return AddCredentialSuccess.fromList(self.readValue() as! [Any?])
+      return CredentialOperationSuccess.fromList(self.readValue() as! [Any?])
     case 137:
+      return CredentialOperationError.fromList(self.readValue() as! [Any?])
+    case 138:
+      return AddCredentialSuccess.fromList(self.readValue() as! [Any?])
+    case 139:
       return AddCredentialError.fromList(self.readValue() as! [Any?])
     default:
       return super.readValue(ofType: type)
@@ -549,26 +645,32 @@ private class CredentialPackPigeonCodecWriter: FlutterStandardWriter {
     } else if let value = value as? CredentialFormat {
       super.writeByte(130)
       super.writeValue(value.rawValue)
-    } else if let value = value as? ParsedCredentialData {
+    } else if let value = value as? IssuedSignatureState {
       super.writeByte(131)
-      super.writeValue(value.toList())
-    } else if let value = value as? ParsedCredentialPreview {
+      super.writeValue(value.rawValue)
+    } else if let value = value as? ParsedCredentialData {
       super.writeByte(132)
       super.writeValue(value.toList())
-    } else if let value = value as? CredentialPackData {
+    } else if let value = value as? ParsedCredentialPreview {
       super.writeByte(133)
       super.writeValue(value.toList())
-    } else if let value = value as? CredentialOperationSuccess {
+    } else if let value = value as? IssuedCredentialVerificationData {
       super.writeByte(134)
       super.writeValue(value.toList())
-    } else if let value = value as? CredentialOperationError {
+    } else if let value = value as? CredentialPackData {
       super.writeByte(135)
       super.writeValue(value.toList())
-    } else if let value = value as? AddCredentialSuccess {
+    } else if let value = value as? CredentialOperationSuccess {
       super.writeByte(136)
       super.writeValue(value.toList())
-    } else if let value = value as? AddCredentialError {
+    } else if let value = value as? CredentialOperationError {
       super.writeByte(137)
+      super.writeValue(value.toList())
+    } else if let value = value as? AddCredentialSuccess {
+      super.writeByte(138)
+      super.writeValue(value.toList())
+    } else if let value = value as? AddCredentialError {
+      super.writeByte(139)
       super.writeValue(value.toList())
     } else {
       super.writeValue(value)
@@ -625,6 +727,22 @@ protocol CredentialPack {
   ///   a throwaway key alias internally; the credential is never bound to
   ///   any device key during parsing.
   func parseRawCredential(rawCredential: String, format: CredentialFormat, completion: @escaping (Result<ParsedCredentialPreview, Error>) -> Void)
+  /// Verify a credential that an issuer sent through OID4VCI, before the
+  /// wallet stores it.
+  ///
+  /// The method examines the issuer signature, the trust chain of the signer
+  /// to [trustAnchorsPem], and whether the signer is [expectedIssuer]. It
+  /// returns a report and does not fail for an invalid credential.
+  ///
+  /// @param format The credential format.
+  /// @param payload The credential payload, in the encoding of
+  ///   [parseRawCredential] (compact JWS for JWT-VC / SD-JWT, JSON for ldp_vc,
+  ///   base64url-encoded CBOR IssuerSigned for mdoc).
+  /// @param expectedIssuer The `credential_issuer` of the credential offer.
+  /// @param trustAnchorsPem The IACA or root certificates, one PEM
+  ///   certificate in each string.
+  /// @return The verification report.
+  func verifyIssuedCredential(format: CredentialFormat, payload: String, expectedIssuer: String, trustAnchorsPem: [String], completion: @escaping (Result<IssuedCredentialVerificationData, Error>) -> Void)
   /// Add a raw mDoc credential to a pack
   ///
   /// @param packId The pack identifier
@@ -833,6 +951,41 @@ class CredentialPackSetup {
       }
     } else {
       parseRawCredentialChannel.setMessageHandler(nil)
+    }
+    /// Verify a credential that an issuer sent through OID4VCI, before the
+    /// wallet stores it.
+    ///
+    /// The method examines the issuer signature, the trust chain of the signer
+    /// to [trustAnchorsPem], and whether the signer is [expectedIssuer]. It
+    /// returns a report and does not fail for an invalid credential.
+    ///
+    /// @param format The credential format.
+    /// @param payload The credential payload, in the encoding of
+    ///   [parseRawCredential] (compact JWS for JWT-VC / SD-JWT, JSON for ldp_vc,
+    ///   base64url-encoded CBOR IssuerSigned for mdoc).
+    /// @param expectedIssuer The `credential_issuer` of the credential offer.
+    /// @param trustAnchorsPem The IACA or root certificates, one PEM
+    ///   certificate in each string.
+    /// @return The verification report.
+    let verifyIssuedCredentialChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.sprucekit_mobile.CredentialPack.verifyIssuedCredential\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      verifyIssuedCredentialChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let formatArg = args[0] as! CredentialFormat
+        let payloadArg = args[1] as! String
+        let expectedIssuerArg = args[2] as! String
+        let trustAnchorsPemArg = args[3] as! [String]
+        api.verifyIssuedCredential(format: formatArg, payload: payloadArg, expectedIssuer: expectedIssuerArg, trustAnchorsPem: trustAnchorsPemArg) { result in
+          switch result {
+          case .success(let res):
+            reply(wrapResult(res))
+          case .failure(let error):
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      verifyIssuedCredentialChannel.setMessageHandler(nil)
     }
     /// Add a raw mDoc credential to a pack
     ///

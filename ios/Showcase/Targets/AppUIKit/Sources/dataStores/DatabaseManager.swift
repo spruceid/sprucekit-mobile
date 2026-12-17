@@ -12,6 +12,8 @@ class DatabaseManager {
     // Table names
     static let TABLE_HAC_APPLICATIONS = "hac_applications"
     static let TABLE_TRUSTED_CERTIFICATES = "trusted_certificates"
+    static let TABLE_TRUSTED_VERIFIER_CERTIFICATES =
+        "trusted_verifier_certificates"
     static let TABLE_VERIFICATION_METHODS = "verification_methods"
     static let TABLE_VERIFICATION_ACTIVITY_LOGS = "verification_activity_logs"
     static let TABLE_WALLET_ACTIVITY_LOGS = "wallet_activity_logs"
