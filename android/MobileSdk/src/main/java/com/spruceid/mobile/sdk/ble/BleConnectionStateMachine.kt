@@ -86,18 +86,42 @@ class BleConnectionStateMachine private constructor() {
     // Termination callback for sending 0x02 signal per ISO 18013-5
     private var terminationCallback: (() -> Unit)? = null
 
+    // Incremented by every start(), guarded by stateLock. See [startGeneration].
+    private var generation = 0L
+
     /**
      * Initialize or update the BluetoothManager and Context
      * Uses WeakReference for ApplicationContext to prevent memory leaks
      */
     @androidx.annotation.RequiresPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
     fun start(manager: BluetoothManager, context: Context) {
+        startGeneration(manager, context)
+    }
+
+    /**
+     * [start], and return the generation it began. A transport passes it to [transitionToIf] and
+     * [forceTransitionToIf] when it ends, so that it never changes the state of a transport that
+     * started after it.
+     */
+    @androidx.annotation.RequiresPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
+    internal fun startGeneration(manager: BluetoothManager, context: Context): Long {
         synchronized(stateLock) {
             _bluetoothManager = manager
             _contextRef = WeakReference(context.applicationContext)
             _originalAdapterName = manager.adapter.name
+            generation += 1
             forceTransitionTo(State.IDLE)
+            return generation
         }
+    }
+
+    /** [transitionTo], if no [start] happened since the one that returned [generation]. */
+    internal fun transitionToIf(generation: Long, newState: State): Boolean =
+        synchronized(stateLock) { generation == this.generation && transitionTo(newState) }
+
+    /** [forceTransitionTo], if no [start] happened since the one that returned [generation]. */
+    internal fun forceTransitionToIf(generation: Long, newState: State) {
+        synchronized(stateLock) { if (generation == this.generation) forceTransitionTo(newState) }
     }
 
     /**

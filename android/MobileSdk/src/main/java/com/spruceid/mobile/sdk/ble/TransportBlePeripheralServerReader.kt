@@ -193,18 +193,15 @@ class TransportBlePeripheralServerReader(
         }
     }
 
+    /**
+     * Stop advertising and close the GATT server, whatever the state, also if [start] did not
+     * complete. The caller ([Transport.terminate]) updates the state machine.
+     */
     fun stop() {
-        // Transition to disconnecting state
-        if (stateMachine.transitionTo(BleConnectionStateMachine.State.DISCONNECTING)) {
-            blePeripheral.stopAdvertise()
-            gattServer.stop()
-
-            // Transition to disconnected state
-            stateMachine.transitionTo(BleConnectionStateMachine.State.DISCONNECTED)
-        } else {
-            logger.w(
-                "Failed to transition to DISCONNECTING state"
-            )
+        try {
+            if (this::blePeripheral.isInitialized) blePeripheral.stopAdvertise()
+        } finally {
+            if (this::gattServer.isInitialized) gattServer.stop()
         }
     }
 

@@ -1,16 +1,10 @@
 package com.spruceid.sprucekit_mobile
 
-import android.nfc.NfcAdapter
 import com.spruceid.mobile.sdk.rs.ItemsRequest
 import com.spruceid.mobile.sdk.rs.ReaderAuthentication
 import com.spruceid.mobile.sdk.rs.ReaderAuthenticationStatus
-import com.spruceid.mobile.sdk.rs.SessionException
-import com.spruceid.mobile.sdk.rs.validateReaderTrustAnchors
 import io.mockk.every
-import io.mockk.verify
 import io.mockk.mockk
-import io.mockk.mockkStatic
-import io.mockk.spyk
 import io.mockk.unmockkAll
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -150,52 +144,5 @@ class MdlPresentationAdapterTest {
         assertNull(update.readerName)
         assertEquals(MdlReaderAuthenticationStatus.INVALID, update.readerAuthentication)
         assertEquals("org.iso.18013.5.1.mDL: untrusted chain", update.readerAuthenticationErrors)
-    }
-
-    /** A valid outcome has no name when two requests for the doc type carry different names. */
-    @Test
-    fun `a verified reader without a name is reported without one`() {
-        adapter.handleStateUpdate(
-            mapOf(
-                "selectNamespaces" to request,
-                "readerName" to "Unknown Reader",
-                "readerAuthentication" to ReaderAuthentication(
-                    status = ReaderAuthenticationStatus.VALID,
-                    commonName = null,
-                    errors = null
-                ),
-            )
-        )
-
-        val update = updates.single()
-        assertEquals(MdlReaderAuthenticationStatus.VALID, update.readerAuthentication)
-        assertNull(update.readerName)
-    }
-
-    /**
-     * The session parses the anchors only once it starts, after the initialize call returned.
-     * A certificate that does not parse must fail the initialize call itself.
-     */
-    @Test
-    fun `a malformed reader trust anchor fails the start, for QR and NFC`() {
-        val parseError = "Could not build the reader trust anchor registry: not a PEM certificate"
-        // The start tears down any previous session, which asks Android for the NFC adapter.
-        mockkStatic(NfcAdapter::class)
-        every { NfcAdapter.getDefaultAdapter(any()) } returns null
-        mockkStatic(::validateReaderTrustAnchors)
-        every { validateReaderTrustAnchors(any()) } throws SessionException.Generic(parseError)
-        val nfcAvailable = spyk(adapter)
-        every { nfcAvailable.getNfcAvailability() } returns MdlNfcAvailability.AVAILABLE
-
-        for (start in listOf(adapter::initializeQrPresentation, nfcAvailable::initializeNfcPresentation)) {
-            updates.clear()
-            var result: Result<MdlPresentationResult>? = null
-            start("pack", "credential", listOf("not a certificate")) { result = it }
-
-            val error = assertIs<MdlPresentationError>(result?.getOrNull())
-            assertEquals("Invalid reader trust anchors: $parseError", error.message)
-            assertEquals(emptyList(), states)
-        }
-        verify(exactly = 2) { validateReaderTrustAnchors(listOf("not a certificate")) }
     }
 }

@@ -27,8 +27,6 @@ import com.spruceid.mobile.sdk.rs.Mdoc
 import com.spruceid.mobile.sdk.rs.NegotiatedCarrierInfo
 import com.spruceid.mobile.sdk.rs.ReaderAuthentication
 import com.spruceid.mobile.sdk.rs.ReaderAuthenticationStatus
-import com.spruceid.mobile.sdk.rs.SessionException
-import com.spruceid.mobile.sdk.rs.validateReaderTrustAnchors
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -280,17 +278,6 @@ internal class MdlPresentationAdapter(
         readerTrustAnchors: List<String>?
     ): MdlPresentationError? {
         tearDown()
-
-        // The session parses the anchors only when it starts, after this call has returned.
-        // Checking them here lets a bad certificate fail the start, with the parse message.
-        if (!readerTrustAnchors.isNullOrEmpty()) {
-            try {
-                validateReaderTrustAnchors(readerTrustAnchors)
-            } catch (e: Exception) {
-                val reason = (e as? SessionException.Generic)?.value ?: e.message
-                return MdlPresentationError("Invalid reader trust anchors: $reason")
-            }
-        }
 
         try {
             val pack = credentialPackAdapter.getNativePack(packId)

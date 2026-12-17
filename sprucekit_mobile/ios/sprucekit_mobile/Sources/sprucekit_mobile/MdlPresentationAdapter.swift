@@ -47,11 +47,6 @@ class MdlPresentationAdapter: NSObject, MdlPresentation {
             return
         }
 
-        if let error = Self.invalidReaderTrustAnchors(readerTrustAnchors) {
-            completion(.success(error))
-            return
-        }
-
         // Create the delegate
         let delegate = PresentationDelegate(adapter: self)
         presentationDelegate = delegate
@@ -160,25 +155,8 @@ class MdlPresentationAdapter: NSObject, MdlPresentation {
             return MdlItemsRequest(docType: itemsRequest.docType, namespaces: namespaceRequests)
         }
 
-        let reader = Self.readerFields(request.readerAuthentication)
-        updateState(MdlPresentationStateUpdate(
-            state: .selectingNamespaces,
-            itemsRequests: mdlItemsRequests,
-            readerName: reader.name,
-            readerAuthentication: reader.status,
-            readerAuthenticationErrors: reader.errors
-        ))
-    }
-
-    /// The reader fields of the `selectingNamespaces` update.
-    ///
-    /// The name comes from the verified outcome, and only when the reader authenticated. Not from
-    /// `Request.readerName`, which falls back to "Unknown Reader".
-    static func readerFields(
-        _ readerAuthentication: ReaderAuthentication?
-    ) -> (status: MdlReaderAuthenticationStatus, name: String?, errors: String?) {
         let status: MdlReaderAuthenticationStatus
-        switch readerAuthentication?.status {
+        switch request.readerAuthentication?.status {
         case .valid:
             status = .valid
         case .invalid:
@@ -186,27 +164,15 @@ class MdlPresentationAdapter: NSObject, MdlPresentation {
         case .unchecked, nil:
             status = .unchecked
         }
-        return (
-            status,
-            status == .valid ? readerAuthentication?.commonName : nil,
-            readerAuthentication?.errors
-        )
-    }
 
-    /// The error to return when a reader trust anchor does not parse, or nil when all do.
-    ///
-    /// The SDK parses the anchors only when the session starts, after Bluetooth is ready, so a
-    /// bad certificate is refused here, before the start is reported as successful.
-    static func invalidReaderTrustAnchors(_ readerTrustAnchors: [String]?) -> MdlPresentationError? {
-        guard let readerTrustAnchors, !readerTrustAnchors.isEmpty else { return nil }
-        do {
-            try validateReaderTrustAnchors(readerTrustAnchors: readerTrustAnchors)
-            return nil
-        } catch SessionError.Generic(let value) {
-            return MdlPresentationError(message: "Invalid reader trust anchors: \(value)")
-        } catch {
-            return MdlPresentationError(message: "Invalid reader trust anchors: \(error)")
-        }
+        updateState(MdlPresentationStateUpdate(
+            state: .selectingNamespaces,
+            itemsRequests: mdlItemsRequests,
+            // `readerName` falls back to "Unknown Reader", which is not a name to pass on.
+            readerName: status == .valid ? request.readerName : nil,
+            readerAuthentication: status,
+            readerAuthenticationErrors: request.readerAuthentication?.errors
+        ))
     }
 }
 

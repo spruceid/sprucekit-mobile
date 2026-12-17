@@ -20328,23 +20328,17 @@ public func FfiConverterTypeReaderApduHandoverDriverInit_lower(_ value: ReaderAp
 
 /**
  * Reader authentication for the request being handled.
- *
- * A request can hold several document requests, each with its own reader signature. The holder
- * answers only the ones whose doc type is the doc type of the presented mdoc, so only those count
- * here.
  */
 public struct ReaderAuthentication: Equatable, Hashable {
     /**
-     * The outcome over the document requests for the presented doc type: `Invalid` if any is
-     * invalid, `Valid` only if all are valid, `Unchecked` otherwise, and also when the request
-     * has none for that doc type.
+     * The outcome, aggregated over every document request: `Invalid` if any is invalid, `Valid`
+     * only if all are valid, `Unchecked` otherwise.
      */
     public var status: ReaderAuthenticationStatus
     /**
      * The common name of the reader certificate. Only set when `status` is `Valid`: the name is
      * read before the certificate is verified, so otherwise it is only who the request claims
-     * to be from. Also `None` when the document requests for the presented doc type are signed
-     * by certificates with different common names.
+     * to be from.
      */
     public var commonName: String?
     /**
@@ -20356,15 +20350,13 @@ public struct ReaderAuthentication: Equatable, Hashable {
     // declare one manually.
     public init(
         /**
-         * The outcome over the document requests for the presented doc type: `Invalid` if any is
-         * invalid, `Valid` only if all are valid, `Unchecked` otherwise, and also when the request
-         * has none for that doc type.
+         * The outcome, aggregated over every document request: `Invalid` if any is invalid, `Valid`
+         * only if all are valid, `Unchecked` otherwise.
          */status: ReaderAuthenticationStatus, 
         /**
          * The common name of the reader certificate. Only set when `status` is `Valid`: the name is
          * read before the certificate is verified, so otherwise it is only who the request claims
-         * to be from. Also `None` when the document requests for the presented doc type are signed
-         * by certificates with different common names.
+         * to be from.
          */commonName: String?, 
         /**
          * Why the status is not `Valid`, for logs and support. Never an identity to show the user.
@@ -31096,9 +31088,8 @@ public enum ReaderAuthenticationStatus: Equatable, Hashable {
      */
     case invalid
     /**
-     * Reader authentication was not checked: the reader did not sign the request, signed only
-     * the request as a whole (readerAuthAll, which the SDK cannot verify yet), did not ask for
-     * the presented doc type, or no reader trust anchors were configured.
+     * Reader authentication was not checked: the reader did not sign the request, or no reader
+     * trust anchors were configured.
      */
     case unchecked
 
@@ -38392,20 +38383,6 @@ public func initializeMdlPresentationFromBytes(mdoc: Mdoc, centralClientMode: Ce
     )
 })
 }
-/**
- * Check that every reader trust anchor parses, with the same code that
- * [`initialize_mdl_presentation_from_bytes`] and [`initialize_mdl_presentation`] use.
- *
- * Lets a caller that starts the session later (after Bluetooth is ready, or after an NFC tap)
- * refuse a bad list before it reports that the presentation started. An empty list is valid.
- * The error carries the parse message.
- */
-public func validateReaderTrustAnchors(readerTrustAnchors: [String])throws   {try rustCallWithError(FfiConverterTypeSessionError_lift) {
-    uniffi_mobile_sdk_rs_fn_func_validate_reader_trust_anchors(
-        FfiConverterSequenceString.lower(readerTrustAnchors),$0
-    )
-}
-}
 public func deviceResponseVerificationAsJsonString(response: MdlDeviceResponseVerification)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeMDLReaderResponseSerializeError_lift) {
     uniffi_mobile_sdk_rs_fn_func_device_response_verification_as_json_string(
@@ -38813,9 +38790,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_func_initialize_mdl_presentation_from_bytes() != 48044) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mobile_sdk_rs_checksum_func_validate_reader_trust_anchors() != 38615) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_func_device_response_verification_as_json_string() != 22202) {
