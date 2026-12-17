@@ -28,6 +28,7 @@ use vcdm2_sd_jwt::{SdJwtError, VCDM2SdJwt};
 
 pub mod activity_log;
 pub(crate) mod format;
+mod issued_verification;
 mod raw;
 pub mod status;
 pub mod status_20240406;
@@ -35,6 +36,7 @@ mod verification;
 mod wipe;
 
 pub use format::*;
+pub use issued_verification::*;
 pub use raw::*;
 pub use verification::*;
 pub(crate) use wipe::Wipeable;

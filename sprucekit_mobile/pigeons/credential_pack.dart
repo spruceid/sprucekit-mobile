@@ -97,6 +97,60 @@ class ParsedCredentialPreview {
   });
 }
 
+/// The result of the issuer signature examination of an issued credential.
+enum IssuedSignatureState {
+  /// The issuer signature is correct for the issuer key.
+  verified,
+
+  /// The signature is not correct, or the payload is malformed.
+  invalid,
+
+  /// The wallet is unable to validate the signature: the format or the method
+  /// that finds the issuer key is not supported, or the issuer key lookup
+  /// failed (DID resolution or the issuer metadata fetch).
+  unsupported,
+}
+
+/// What `verifyIssuedCredential` found out about an issued credential.
+///
+/// If [signature] is not [IssuedSignatureState.verified], the booleans are
+/// false and [signerName] and [signerAnchorSubject] are null. [validityError]
+/// is then null too, except for an ldp_vc whose validity period check stops
+/// before the proof check.
+class IssuedCredentialVerificationData {
+  /// The result of the issuer signature examination.
+  IssuedSignatureState signature;
+
+  /// Why the signature is invalid or unsupported. Null if it is verified.
+  String? signatureReason;
+
+  /// The certificate chain of the signer ends at one of the trust anchors.
+  bool signerTrusted;
+
+  /// The signer is the `credential_issuer` of the credential offer.
+  bool issuerMatchesOffer;
+
+  /// A display name for the signer.
+  String? signerName;
+
+  /// The subject of the trust anchor that the chain of the signer ends at.
+  String? signerAnchorSubject;
+
+  /// `expired` or `not yet valid` if the credential is outside its validity
+  /// period.
+  String? validityError;
+
+  IssuedCredentialVerificationData({
+    required this.signature,
+    this.signatureReason,
+    required this.signerTrusted,
+    required this.issuerMatchesOffer,
+    this.signerName,
+    this.signerAnchorSubject,
+    this.validityError,
+  });
+}
+
 /// A credential pack with its credentials
 class CredentialPackData {
   /// Unique identifier for this pack
@@ -181,6 +235,29 @@ abstract class CredentialPack {
   ParsedCredentialPreview parseRawCredential(
     String rawCredential,
     CredentialFormat format,
+  );
+
+  /// Verify a credential that an issuer sent through OID4VCI, before the
+  /// wallet stores it.
+  ///
+  /// The method examines the issuer signature, the trust chain of the signer
+  /// to [trustAnchorsPem], and whether the signer is [expectedIssuer]. It
+  /// returns a report and does not fail for an invalid credential.
+  ///
+  /// @param format The credential format.
+  /// @param payload The credential payload, in the encoding of
+  ///   [parseRawCredential] (compact JWS for JWT-VC / SD-JWT, JSON for ldp_vc,
+  ///   base64url-encoded CBOR IssuerSigned for mdoc).
+  /// @param expectedIssuer The `credential_issuer` of the credential offer.
+  /// @param trustAnchorsPem The IACA or root certificates, one PEM
+  ///   certificate in each string.
+  /// @return The verification report.
+  @async
+  IssuedCredentialVerificationData verifyIssuedCredential(
+    CredentialFormat format,
+    String payload,
+    String expectedIssuer,
+    List<String> trustAnchorsPem,
   );
 
   /// Add a raw mDoc credential to a pack

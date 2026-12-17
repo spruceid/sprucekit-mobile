@@ -6,6 +6,7 @@ use super::dynamic_credential::{
 use super::error::OID4VPError;
 use super::field_path;
 use super::presentation::{PresentationError, PresentationOptions, PresentationSigner};
+use super::verifier_trust::VerifierAuthentication;
 use crate::credential::{Credential, ParsedCredential, PresentableCredential};
 
 use std::collections::{HashMap, HashSet};
@@ -265,6 +266,9 @@ pub struct PermissionRequest {
     /// Map from a [`DynamicCredentialOffer::offer_id`] to the provider that
     /// produced it, used to mint the offer when building the response.
     pub(crate) offer_providers: HashMap<String, Arc<dyn DynamicCredentialProvider>>,
+    /// How the verifier behind `request` was authenticated. See
+    /// [`PermissionRequest::verifier_authentication`].
+    pub(crate) verifier_authentication: VerifierAuthentication,
 }
 
 impl std::fmt::Debug for PermissionRequest {
@@ -275,11 +279,15 @@ impl std::fmt::Debug for PermissionRequest {
             .field("request", &self.request)
             .field("context_map", &self.context_map)
             .field("keystore", &self.keystore.as_ref().map(|_| "KeyStore"))
+            .field("verifier_authentication", &self.verifier_authentication)
             .finish()
     }
 }
 
 impl PermissionRequest {
+    /// The verifier is reported as not authenticated
+    /// ([`VerifierAuthentication::X509Unverified`] for an X.509 prefix), as
+    /// this constructor does not know whether `request` was verified.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         dcql_query: DcqlQuery,
@@ -290,6 +298,9 @@ impl PermissionRequest {
         context_map: Option<HashMap<String, String>>,
         keystore: Option<Arc<dyn crate::crypto::KeyStore>>,
     ) -> Arc<Self> {
+        let verifier_authentication = VerifierAuthentication::unauthenticated(
+            request.client_id_scheme().map(|scheme| scheme.0.as_str()),
+        );
         Arc::new(Self {
             dcql_query,
             credentials,
@@ -300,12 +311,14 @@ impl PermissionRequest {
             keystore,
             dynamic_offers: vec![],
             offer_providers: HashMap::new(),
+            verifier_authentication,
         })
     }
 
     /// Like [`PermissionRequest::new`], but additionally carries the dynamic
     /// credential offers surfaced for this request and the map from each
-    /// offer's id to the provider that can mint it.
+    /// offer's id to the provider that can mint it, and how the verifier was
+    /// authenticated.
     ///
     /// Crate-internal; the public surface is unchanged.
     #[allow(clippy::too_many_arguments)]
@@ -319,6 +332,7 @@ impl PermissionRequest {
         keystore: Option<Arc<dyn crate::crypto::KeyStore>>,
         dynamic_offers: Vec<DynamicCredentialOffer>,
         offer_providers: HashMap<String, Arc<dyn DynamicCredentialProvider>>,
+        verifier_authentication: VerifierAuthentication,
     ) -> Arc<Self> {
         Arc::new(Self {
             dcql_query,
@@ -330,6 +344,7 @@ impl PermissionRequest {
             keystore,
             dynamic_offers,
             offer_providers,
+            verifier_authentication,
         })
     }
 }
@@ -372,6 +387,16 @@ impl PermissionRequest {
     /// is requesting the presentation from the wallet holder.
     pub fn client_id(&self) -> Option<String> {
         self.request.client_id().map(|id| id.0.clone())
+    }
+
+    /// How the verifier named by [`Self::client_id`] was authenticated.
+    ///
+    /// Only [`VerifierAuthentication::X509TrustedChain`] means an X.509
+    /// `client_id` was checked against the holder's trusted verifier roots.
+    /// Show [`VerifierAuthentication::X509Unverified`] as an unauthenticated
+    /// verifier.
+    pub fn verifier_authentication(&self) -> VerifierAuthentication {
+        self.verifier_authentication
     }
 
     /// Return the domain name of the redirect URI.

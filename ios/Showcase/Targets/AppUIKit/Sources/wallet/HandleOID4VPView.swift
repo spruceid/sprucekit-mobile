@@ -205,7 +205,9 @@ struct HandleOID4VPView: View {
                     signer: signer,
                     keyId: DEFAULT_SIGNING_KEY_ID,
                     contextMap: defaultLdJsonContext(),
-                    keystore: KeyManager()
+                    keystore: KeyManager(),
+                    trustedVerifierRoots: TrustedCertificatesDataStore
+                        .trustedVerifiers.trustedVerifierRoots()
                 )
                 let tmpPermissionRequest = try await holder!.authorizationRequest(req: Url(newurl))
                 let permissionRequestCredentials = tmpPermissionRequest.credentials()
@@ -284,8 +286,8 @@ struct HandleOID4VPView: View {
             }
         } catch {
             err = OID4VPError(
-                title: "No matching credential(s)",
-                details: error.localizedDescription)
+                title: oid4vpErrorTitle(error),
+                details: oid4vpErrorDetails(error))
             state = .err
         }
     }
@@ -297,6 +299,7 @@ struct HandleOID4VPView: View {
     }
 
     func submitResponse() async {
+        var redirectUri: Url?
         do {
             switch requestVersion {
             case .v1:
@@ -308,7 +311,7 @@ struct HandleOID4VPView: View {
                             forceArraySerialization: false
                         )
                     )
-                _ = try await holder?.submitPermissionResponse(
+                redirectUri = try await holder?.submitPermissionResponse(
                     response: permissionResponse!)
 
                 for credential in lSelectedCredentials! {
@@ -367,6 +370,11 @@ struct HandleOID4VPView: View {
 
             ToastManager.shared.showSuccess(message: "Shared successfully")
             back()
+            // OID4VP 1.0 §8.2: when the verifier answers the response with a
+            // redirect_uri, the wallet MUST send the user agent there.
+            if let redirectUri, let url = URL(string: redirectUri) {
+                await UIApplication.shared.open(url)
+            }
         } catch {
             err = OID4VPError(
                 title: "Failed to submit presentation",
@@ -485,7 +493,9 @@ struct HandleOID4VPView: View {
                         }
                     },
                     onCancel: back,
-                    allClaims: allClaimsForCredential
+                    allClaims: allClaimsForCredential,
+                    unverifiedVerifier: isUnverifiedVerifier(
+                        permissionRequest!.verifierAuthentication())
                 )
             }
         case .loading:
@@ -507,6 +517,7 @@ struct DataFieldSelector: View {
     let onContinue: ([String]) -> Void
     let onCancel: () -> Void
     let allClaims: [String: GenericJSON]
+    let unverifiedVerifier: Bool
 
     @State private var selectedFields: [String]
     let requiredFields: [String]
@@ -518,7 +529,8 @@ struct DataFieldSelector: View {
         totalCount: Int = 1,
         onContinue: @escaping ([String]) -> Void,
         onCancel: @escaping () -> Void,
-        allClaims: [String: GenericJSON] = [:]
+        allClaims: [String: GenericJSON] = [:],
+        unverifiedVerifier: Bool = false
     ) {
         self.requestedFields = requestedFields
         self.selectedCredential = selectedCredential
@@ -527,6 +539,7 @@ struct DataFieldSelector: View {
         self.onContinue = onContinue
         self.onCancel = onCancel
         self.allClaims = allClaims
+        self.unverifiedVerifier = unverifiedVerifier
         self.requiredFields =
             requestedFields
             .filter { $0.required() }
@@ -574,6 +587,10 @@ struct DataFieldSelector: View {
                     .foregroundColor(Color("ColorStone950"))
             }
             .multilineTextAlignment(.center)
+
+            if unverifiedVerifier {
+                UnverifiedVerifierNote()
+            }
 
             ScrollView {
                 if requestedFields.isEmpty && !selectedCredential.selectiveDisclosable() {

@@ -60,6 +60,7 @@ async fn present(
         String::new(),
         Some(default_ld_json_context()),
         keystore,
+        None,
     )
     .await
     .expect("failed to construct holder");

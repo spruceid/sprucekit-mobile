@@ -48,9 +48,9 @@ cose-rs = { git = "https://github.com/spruceid/cose-rs", rev = "0018c9b", featur
 # `reqwest` for `CachingRevocationFetcher` (it also brings `moka`). The SDK sends CRL requests
 # through its own HTTP client, not isomdl's `ReqwestClient`.
 isomdl = { git = "https://github.com/spruceid/isomdl", rev = "fd2612d", features = ["reqwest"] }
-oid4vci = { git = "https://github.com/spruceid/oid4vci-rs", rev = "e64ae8d", features = ["ssi", "integer-ts"] }
+oid4vci = { git = "https://github.com/spruceid/oid4vci-rs", rev = "309dd3e", features = ["ssi", "integer-ts"] }
 oid4vci_legacy = { package = "oid4vci", git = "https://github.com/spruceid/oid4vci-rs", rev = "490c135" }
-openid4vp = { git = "https://github.com/spruceid/openid4vp", rev = "995dc0e" }
+openid4vp = { git = "https://github.com/spruceid/openid4vp", rev = "a3a1f7b" }
 openidvp_draft18 = { package = "openid4vp", git = "https://github.com/spruceid/openid4vp", branch = "skit-draft18-backport" }
 ssi = { version = "0.14", features = ["secp256r1", "secp384r1"] }
 vcalm-rs = { git = "https://github.com/spruceid/vcalm-rs", rev = "4715ba5" }
@@ -75,6 +75,7 @@ miniz_oxide = "0.7.2"
 num-bigint = "0.4.4"
 num-traits = "0.2.19"
 p256 = { version = "0.13.2", features = ["pkcs8"] }
+p384 = { version = "0.13.1", features = ["pkcs8"] }
 rand = "0.9.1"
 # default-features = false: the default `native-tls` feature links OpenSSL on
 # Android, even with `rustls-tls` enabled.

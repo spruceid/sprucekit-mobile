@@ -194,7 +194,15 @@ impl Draft18Holder {
                     .await
                     .map_err(|e| Draft18OID4VPError::RequestValidation(format!("{e:?}")))?
             }
-            Draft18AuthRequest::Request(req) => *req,
+            // The signature of a request object passed already parsed (the
+            // draft 13 path included) is not checked, so an X.509 one is refused.
+            Draft18AuthRequest::Request(req) => {
+                crate::oid4vp::verifier_trust::check_unverified_x509_request(
+                    req.client_id_scheme().map(|scheme| scheme.0.as_str()),
+                )
+                .map_err(|e| Draft18OID4VPError::UntrustedVerifier(format!("{e:#}")))?;
+                *req
+            }
         };
 
         match request.response_mode() {
@@ -679,6 +687,36 @@ mod tests {
             .redirect_uri(&request(&bound), Some(signed))
             .await
             .is_err());
+    }
+
+    /// A request object passed by value carries no signature, so an X.509
+    /// one is refused as untrusted; other schemes are not judged there.
+    #[tokio::test]
+    async fn request_objects_with_an_x509_scheme_are_refused() {
+        let holder = holder().await;
+        for scheme in ["x509_san_dns", "x509_san_uri", "x509_hash"] {
+            let mut claims = redirect_uri_claims("https://verifier.example/post");
+            claims["client_id"] = json!("verifier.example");
+            claims["client_id_scheme"] = json!(scheme);
+            let err = holder
+                .authorization_request(Draft18AuthRequest::Request(Box::new(request(&claims))))
+                .await
+                .err()
+                .expect("an unsigned X.509 request object was accepted");
+            assert!(
+                matches!(err, Draft18OID4VPError::UntrustedVerifier(_)),
+                "{scheme}: {err}"
+            );
+        }
+        let claims = redirect_uri_claims("https://verifier.example/post");
+        let err = holder
+            .authorization_request(Draft18AuthRequest::Request(Box::new(request(&claims))))
+            .await
+            .err();
+        assert!(
+            !matches!(err, Some(Draft18OID4VPError::UntrustedVerifier(_))),
+            "{err:?}"
+        );
     }
 
     // ---- Client authentication through `authorization_request` ----
