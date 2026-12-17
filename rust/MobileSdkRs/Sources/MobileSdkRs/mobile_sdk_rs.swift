@@ -8748,7 +8748,19 @@ public protocol MdlPresentationSessionProtocol: AnyObject, Sendable {
     func handleRequest(request: Data) throws  -> [ItemsRequest]
     
     /**
-     * Return the Reader common name, if available from the session
+     * Return the reader authentication outcome for the request passed to
+     * [`Self::handle_request`].
+     *
+     * Will return an error if no request has been handled yet, or if the session mutex lock
+     * cannot be acquired.
+     */
+    func readerAuthentication() throws  -> ReaderAuthentication
+    
+    /**
+     * Return the reader's common name if reader authentication was
+     * [`ReaderAuthenticationStatus::Valid`], otherwise `"Unknown Reader"`.
+     *
+     * An unverified name is never returned: it is only who the request claims to be from.
      *
      * Will return an error if the session mutex lock cannot be acquired.
      */
@@ -8875,7 +8887,25 @@ open func handleRequest(request: Data)throws  -> [ItemsRequest]  {
 }
     
     /**
-     * Return the Reader common name, if available from the session
+     * Return the reader authentication outcome for the request passed to
+     * [`Self::handle_request`].
+     *
+     * Will return an error if no request has been handled yet, or if the session mutex lock
+     * cannot be acquired.
+     */
+open func readerAuthentication()throws  -> ReaderAuthentication  {
+    return try  FfiConverterTypeReaderAuthentication_lift(try rustCallWithError(FfiConverterTypeSessionError_lift) {
+    uniffi_mobile_sdk_rs_fn_method_mdlpresentationsession_reader_authentication(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+    /**
+     * Return the reader's common name if reader authentication was
+     * [`ReaderAuthenticationStatus::Valid`], otherwise `"Unknown Reader"`.
+     *
+     * An unverified name is never returned: it is only who the request claims to be from.
      *
      * Will return an error if the session mutex lock cannot be acquired.
      */
@@ -20297,6 +20327,99 @@ public func FfiConverterTypeReaderApduHandoverDriverInit_lower(_ value: ReaderAp
 
 
 /**
+ * Reader authentication for the request being handled.
+ *
+ * A request can hold several document requests, each with its own reader signature. The holder
+ * answers only the ones whose doc type is the doc type of the presented mdoc, so only those count
+ * here.
+ */
+public struct ReaderAuthentication: Equatable, Hashable {
+    /**
+     * The outcome over the document requests for the presented doc type: `Invalid` if any is
+     * invalid, `Valid` only if all are valid, `Unchecked` otherwise, and also when the request
+     * has none for that doc type.
+     */
+    public var status: ReaderAuthenticationStatus
+    /**
+     * The common name of the reader certificate. Only set when `status` is `Valid`: the name is
+     * read before the certificate is verified, so otherwise it is only who the request claims
+     * to be from. Also `None` when the document requests for the presented doc type are signed
+     * by certificates with different common names.
+     */
+    public var commonName: String?
+    /**
+     * Why the status is not `Valid`, for logs and support. Never an identity to show the user.
+     */
+    public var errors: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The outcome over the document requests for the presented doc type: `Invalid` if any is
+         * invalid, `Valid` only if all are valid, `Unchecked` otherwise, and also when the request
+         * has none for that doc type.
+         */status: ReaderAuthenticationStatus, 
+        /**
+         * The common name of the reader certificate. Only set when `status` is `Valid`: the name is
+         * read before the certificate is verified, so otherwise it is only who the request claims
+         * to be from. Also `None` when the document requests for the presented doc type are signed
+         * by certificates with different common names.
+         */commonName: String?, 
+        /**
+         * Why the status is not `Valid`, for logs and support. Never an identity to show the user.
+         */errors: String?) {
+        self.status = status
+        self.commonName = commonName
+        self.errors = errors
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ReaderAuthentication: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeReaderAuthentication: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ReaderAuthentication {
+        return
+            try ReaderAuthentication(
+                status: FfiConverterTypeReaderAuthenticationStatus.read(from: &buf), 
+                commonName: FfiConverterOptionString.read(from: &buf), 
+                errors: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ReaderAuthentication, into buf: inout [UInt8]) {
+        FfiConverterTypeReaderAuthenticationStatus.write(value.status, into: &buf)
+        FfiConverterOptionString.write(value.commonName, into: &buf)
+        FfiConverterOptionString.write(value.errors, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReaderAuthentication_lift(_ buf: RustBuffer) throws -> ReaderAuthentication {
+    return try FfiConverterTypeReaderAuthentication.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReaderAuthentication_lower(_ value: ReaderAuthentication) -> RustBuffer {
+    return FfiConverterTypeReaderAuthentication.lower(value)
+}
+
+
+/**
  * The ISO/IEC 18013-5 Annex B reader-certificate checks, parameterised.
  */
 public struct ReaderProfileConfig: Equatable, Hashable {
@@ -30954,6 +31077,99 @@ public func FfiConverterTypeReaderApduProgress_lower(_ value: ReaderApduProgress
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * The outcome of ISO/IEC 18013-5 reader authentication (9.1.4) for a request.
+ *
+ * Informational: the SDK does not filter the requested items on it. Per 7.2.1 an mDL shall not
+ * require reader authentication for mandatory data elements, so what to do with an
+ * unauthenticated reader is the app's decision.
+ */
+
+public enum ReaderAuthenticationStatus: Equatable, Hashable {
+    
+    /**
+     * The reader signed the request with a certificate that chains to a configured reader trust
+     * anchor, and the signature verified.
+     */
+    case valid
+    /**
+     * The reader signed the request, but the signature or its certificate chain did not verify.
+     */
+    case invalid
+    /**
+     * Reader authentication was not checked: the reader did not sign the request, signed only
+     * the request as a whole (readerAuthAll, which the SDK cannot verify yet), did not ask for
+     * the presented doc type, or no reader trust anchors were configured.
+     */
+    case unchecked
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ReaderAuthenticationStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeReaderAuthenticationStatus: FfiConverterRustBuffer {
+    typealias SwiftType = ReaderAuthenticationStatus
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ReaderAuthenticationStatus {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .valid
+        
+        case 2: return .invalid
+        
+        case 3: return .unchecked
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ReaderAuthenticationStatus, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .valid:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .invalid:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .unchecked:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReaderAuthenticationStatus_lift(_ buf: RustBuffer) throws -> ReaderAuthenticationStatus {
+    return try FfiConverterTypeReaderAuthenticationStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReaderAuthenticationStatus_lower(_ value: ReaderAuthenticationStatus) -> RustBuffer {
+    return FfiConverterTypeReaderAuthenticationStatus.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * Rules for reader certificates of one doctype.
  */
 
@@ -38117,6 +38333,8 @@ public func verifyJwtVp(jwtVp: String)async throws   {
  * mdoc_id: unique identifier for the credential to present, to be looked up
  * in the VDC collection
  * uuid:    the Bluetooth Low Energy Client Central Mode UUID to be used
+ * reader_trust_anchors: PEM-encoded reader CA certificates to authenticate the reader's
+ * request against. See [`initialize_mdl_presentation_from_bytes`].
  *
  * Returns:
  * A Result, with the `Ok` containing a tuple consisting of an enum representing
@@ -38124,11 +38342,11 @@ public func verifyJwtVp(jwtVp: String)async throws   {
  * String containing the BLE ident.
 
  */
-public func initializeMdlPresentation(mdocId: Uuid, uuid: Uuid, engagement: DeviceEngagementData, storageManager: StorageManagerInterface)async throws  -> MdlPresentationSession  {
+public func initializeMdlPresentation(mdocId: Uuid, uuid: Uuid, engagement: DeviceEngagementData, storageManager: StorageManagerInterface, readerTrustAnchors: [String]? = nil)async throws  -> MdlPresentationSession  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_mobile_sdk_rs_fn_func_initialize_mdl_presentation(FfiConverterTypeUuid_lower(mdocId),FfiConverterTypeUuid_lower(uuid),FfiConverterTypeDeviceEngagementData_lower(engagement),FfiConverterTypeStorageManagerInterface_lower(storageManager)
+                uniffi_mobile_sdk_rs_fn_func_initialize_mdl_presentation(FfiConverterTypeUuid_lower(mdocId),FfiConverterTypeUuid_lower(uuid),FfiConverterTypeDeviceEngagementData_lower(engagement),FfiConverterTypeStorageManagerInterface_lower(storageManager),FfiConverterOptionSequenceString.lower(readerTrustAnchors)
                 )
             },
             pollFunc: ffi_mobile_sdk_rs_rust_future_poll_u64,
@@ -38149,6 +38367,11 @@ public func initializeMdlPresentation(mdocId: Uuid, uuid: Uuid, engagement: Devi
  * mdoc: the Mdoc to be presented, as an [Mdoc] object
  * central_client_mode: optional BLE Central Client Mode engagement details
  * peripheral_server_mode: optional BLE Peripheral Server Mode engagement details
+ * reader_trust_anchors: PEM-encoded reader CA certificates to authenticate the reader's
+ * request against (ISO/IEC 18013-5 9.1.4). The SDK ships none: per 9.3.3 they are
+ * the issuing authority's to provide. With `None` or an empty list every request is
+ * reported as [`ReaderAuthenticationStatus::Unchecked`]. A certificate that does not
+ * parse is an error.
  *
  * Note: At least one engagement mode must be provided.
  *
@@ -38158,15 +38381,30 @@ public func initializeMdlPresentation(mdocId: Uuid, uuid: Uuid, engagement: Devi
  * String containing the BLE ident.
 
  */
-public func initializeMdlPresentationFromBytes(mdoc: Mdoc, centralClientMode: CentralClientDetails?, peripheralServerMode: PeripheralServerDetails?, engagement: DeviceEngagementData)throws  -> MdlPresentationSession  {
+public func initializeMdlPresentationFromBytes(mdoc: Mdoc, centralClientMode: CentralClientDetails?, peripheralServerMode: PeripheralServerDetails?, engagement: DeviceEngagementData, readerTrustAnchors: [String]? = nil)throws  -> MdlPresentationSession  {
     return try  FfiConverterTypeMdlPresentationSession_lift(try rustCallWithError(FfiConverterTypeSessionError_lift) {
     uniffi_mobile_sdk_rs_fn_func_initialize_mdl_presentation_from_bytes(
         FfiConverterTypeMdoc_lower(mdoc),
         FfiConverterOptionTypeCentralClientDetails.lower(centralClientMode),
         FfiConverterOptionTypePeripheralServerDetails.lower(peripheralServerMode),
-        FfiConverterTypeDeviceEngagementData_lower(engagement),$0
+        FfiConverterTypeDeviceEngagementData_lower(engagement),
+        FfiConverterOptionSequenceString.lower(readerTrustAnchors),$0
     )
 })
+}
+/**
+ * Check that every reader trust anchor parses, with the same code that
+ * [`initialize_mdl_presentation_from_bytes`] and [`initialize_mdl_presentation`] use.
+ *
+ * Lets a caller that starts the session later (after Bluetooth is ready, or after an NFC tap)
+ * refuse a bad list before it reports that the presentation started. An empty list is valid.
+ * The error carries the parse message.
+ */
+public func validateReaderTrustAnchors(readerTrustAnchors: [String])throws   {try rustCallWithError(FfiConverterTypeSessionError_lift) {
+    uniffi_mobile_sdk_rs_fn_func_validate_reader_trust_anchors(
+        FfiConverterSequenceString.lower(readerTrustAnchors),$0
+    )
+}
 }
 public func deviceResponseVerificationAsJsonString(response: MdlDeviceResponseVerification)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeMDLReaderResponseSerializeError_lift) {
@@ -38571,10 +38809,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_func_verify_jwt_vp() != 24055) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_func_initialize_mdl_presentation() != 7751) {
+    if (uniffi_mobile_sdk_rs_checksum_func_initialize_mdl_presentation() != 2837) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_func_initialize_mdl_presentation_from_bytes() != 43986) {
+    if (uniffi_mobile_sdk_rs_checksum_func_initialize_mdl_presentation_from_bytes() != 48044) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_func_validate_reader_trust_anchors() != 38615) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_func_device_response_verification_as_json_string() != 22202) {
@@ -39027,7 +39268,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_mdlpresentationsession_handle_request() != 38324) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_mdlpresentationsession_reader_name() != 52886) {
+    if (uniffi_mobile_sdk_rs_checksum_method_mdlpresentationsession_reader_authentication() != 33687) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_method_mdlpresentationsession_reader_name() != 58540) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_mdlpresentationsession_submit_response() != 23133) {

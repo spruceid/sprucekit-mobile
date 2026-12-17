@@ -25,6 +25,10 @@ import com.spruceid.mobile.sdk.nfc.NfcPresentationError
 import com.spruceid.mobile.sdk.rs.ItemsRequest
 import com.spruceid.mobile.sdk.rs.Mdoc
 import com.spruceid.mobile.sdk.rs.NegotiatedCarrierInfo
+import com.spruceid.mobile.sdk.rs.ReaderAuthentication
+import com.spruceid.mobile.sdk.rs.ReaderAuthenticationStatus
+import com.spruceid.mobile.sdk.rs.SessionException
+import com.spruceid.mobile.sdk.rs.validateReaderTrustAnchors
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -98,9 +102,15 @@ internal class MdlPresentationAdapter(
     override fun initializeQrPresentation(
         packId: String,
         credentialId: String,
+        readerTrustAnchors: List<String>?,
         callback: (Result<MdlPresentationResult>) -> Unit
     ) {
-        val error = createPresentation(packId, credentialId, mode = null)
+        val error = createPresentation(
+            packId,
+            credentialId,
+            mode = null,
+            readerTrustAnchors = readerTrustAnchors
+        )
         if (error != null) {
             callback(Result.success(error))
             return
@@ -160,6 +170,7 @@ internal class MdlPresentationAdapter(
     override fun initializeNfcPresentation(
         packId: String,
         credentialId: String,
+        readerTrustAnchors: List<String>?,
         callback: (Result<MdlPresentationResult>) -> Unit
     ) {
         val unavailable = nfcUnavailableReason()
@@ -168,7 +179,12 @@ internal class MdlPresentationAdapter(
             return
         }
 
-        val error = createPresentation(packId, credentialId, mode = PresentationMode.CENTRAL_ONLY)
+        val error = createPresentation(
+            packId,
+            credentialId,
+            mode = PresentationMode.CENTRAL_ONLY,
+            readerTrustAnchors = readerTrustAnchors
+        )
         if (error != null) {
             callback(Result.success(error))
             return
@@ -260,9 +276,21 @@ internal class MdlPresentationAdapter(
     private fun createPresentation(
         packId: String,
         credentialId: String,
-        mode: PresentationMode?
+        mode: PresentationMode?,
+        readerTrustAnchors: List<String>?
     ): MdlPresentationError? {
         tearDown()
+
+        // The session parses the anchors only when it starts, after this call has returned.
+        // Checking them here lets a bad certificate fail the start, with the parse message.
+        if (!readerTrustAnchors.isNullOrEmpty()) {
+            try {
+                validateReaderTrustAnchors(readerTrustAnchors)
+            } catch (e: Exception) {
+                val reason = (e as? SessionException.Generic)?.value ?: e.message
+                return MdlPresentationError("Invalid reader trust anchors: $reason")
+            }
+        }
 
         try {
             val pack = credentialPackAdapter.getNativePack(packId)
@@ -300,6 +328,7 @@ internal class MdlPresentationAdapter(
                 bluetoothManager = bluetoothManager,
                 context = context,
                 mode = mode,
+                readerTrustAnchors = readerTrustAnchors,
             )
             return null
         } catch (e: Exception) {
@@ -547,9 +576,23 @@ internal class MdlPresentationAdapter(
                     MdlItemsRequest(docType = itemsRequest.docType, namespaces = namespaceRequests)
                 }
 
+                // Sent by the SDK in the same update as the request. The name
+                // is taken from the verified outcome, not from `readerName`,
+                // which falls back to "Unknown Reader".
+                val readerAuthentication = state["readerAuthentication"] as? ReaderAuthentication
+                val status = when (readerAuthentication?.status) {
+                    ReaderAuthenticationStatus.VALID -> MdlReaderAuthenticationStatus.VALID
+                    ReaderAuthenticationStatus.INVALID -> MdlReaderAuthenticationStatus.INVALID
+                    ReaderAuthenticationStatus.UNCHECKED, null -> MdlReaderAuthenticationStatus.UNCHECKED
+                }
+
                 updateState(MdlPresentationStateUpdate(
                     state = MdlPresentationState.SELECTING_NAMESPACES,
-                    itemsRequests = mdlItemsRequests
+                    itemsRequests = mdlItemsRequests,
+                    readerName = readerAuthentication?.commonName
+                        ?.takeIf { status == MdlReaderAuthenticationStatus.VALID },
+                    readerAuthentication = status,
+                    readerAuthenticationErrors = readerAuthentication?.errors
                 ))
             }
 

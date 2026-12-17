@@ -52,6 +52,11 @@ class IsoMdlPresentation(
     val context: Context,
     /// If null, defaults to Dual for QR and Central for NFC
     val mode: PresentationMode? = null,
+    /// PEM-encoded reader CA certificates to authenticate the reader's request against
+    /// (ISO/IEC 18013-5 9.1.4). If null or empty, reader authentication is reported as unchecked.
+    /// They are parsed in `initialize`, which throws `SessionException` for one that does not
+    /// parse. To refuse a bad list before that, call `validateReaderTrustAnchors` first.
+    val readerTrustAnchors: List<String>? = null,
 ) {
     private var uuidCentral: UUID = UUID.randomUUID()
     private var uuidPeripheral: UUID = UUID.randomUUID()
@@ -120,6 +125,7 @@ class IsoMdlPresentation(
                 ccd,
                 psd,
                 deviceEngagementData,
+                readerTrustAnchors,
             )
 
             // Only trigger the `engagingQRCode` state for QR - NFC stays at default state, waiting for BT connection
@@ -290,9 +296,16 @@ class IsoMdlPresentation(
 
         try {
             this.itemsRequests = session!!.handleRequest(data)
-            this.callback.update(mapOf(Pair("selectNamespaces", this.itemsRequests)))
-            // Return a callback providing the verifier / reader's common name requesting the data
-            this.callback.update(mapOf(Pair("readerName", session!!.readerName())))
+            // One update, so a consumer never sees the request without the reader's identity.
+            // `readerName` is the verified common name, or "Unknown Reader" unless
+            // `readerAuthentication.status` is VALID.
+            this.callback.update(
+                mapOf(
+                    Pair("selectNamespaces", this.itemsRequests),
+                    Pair("readerName", session!!.readerName()),
+                    Pair("readerAuthentication", session!!.readerAuthentication()),
+                )
+            )
         } catch (e: RequestException) {
             Log.e("IsoMdlPresentation", "Error handling request: ${e.javaClass.name}")
             // Close connection on error
