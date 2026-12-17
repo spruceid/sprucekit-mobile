@@ -227,6 +227,26 @@ enum class CredentialFormat(val raw: Int) {
   }
 }
 
+/** The result of the issuer signature examination of an issued credential. */
+enum class IssuedSignatureState(val raw: Int) {
+  /** The issuer signature is correct for the issuer key. */
+  VERIFIED(0),
+  /** The signature is not correct, or the payload is malformed. */
+  INVALID(1),
+  /**
+   * The wallet is unable to validate the signature: the format or the method
+   * that finds the issuer key is not supported, or the issuer key lookup
+   * failed (DID resolution or the issuer metadata fetch).
+   */
+  UNSUPPORTED(2);
+
+  companion object {
+    fun ofRaw(raw: Int): IssuedSignatureState? {
+      return values().firstOrNull { it.raw == raw }
+    }
+  }
+}
+
 /**
  * A parsed credential with its metadata
  *
@@ -352,6 +372,83 @@ data class ParsedCredentialPreview (
     result = 31 * result + CredentialPackPigeonUtils.deepHash(this.doctype)
     result = 31 * result + CredentialPackPigeonUtils.deepHash(this.vct)
     result = 31 * result + CredentialPackPigeonUtils.deepHash(this.claimsJson)
+    return result
+  }
+}
+
+/**
+ * What `verifyIssuedCredential` found out about an issued credential.
+ *
+ * If [signature] is not [IssuedSignatureState.verified], the booleans are
+ * false and [signerName] and [signerAnchorSubject] are null. [validityError]
+ * is then null too, except for an ldp_vc whose validity period check stops
+ * before the proof check.
+ *
+ * Generated class from Pigeon that represents data sent in messages.
+ */
+data class IssuedCredentialVerificationData (
+  /** The result of the issuer signature examination. */
+  val signature: IssuedSignatureState,
+  /** Why the signature is invalid or unsupported. Null if it is verified. */
+  val signatureReason: String? = null,
+  /** The certificate chain of the signer ends at one of the trust anchors. */
+  val signerTrusted: Boolean,
+  /** The signer is the `credential_issuer` of the credential offer. */
+  val issuerMatchesOffer: Boolean,
+  /** A display name for the signer. */
+  val signerName: String? = null,
+  /** The subject of the trust anchor that the chain of the signer ends at. */
+  val signerAnchorSubject: String? = null,
+  /**
+   * `expired` or `not yet valid` if the credential is outside its validity
+   * period.
+   */
+  val validityError: String? = null
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): IssuedCredentialVerificationData {
+      val signature = pigeonVar_list[0] as IssuedSignatureState
+      val signatureReason = pigeonVar_list[1] as String?
+      val signerTrusted = pigeonVar_list[2] as Boolean
+      val issuerMatchesOffer = pigeonVar_list[3] as Boolean
+      val signerName = pigeonVar_list[4] as String?
+      val signerAnchorSubject = pigeonVar_list[5] as String?
+      val validityError = pigeonVar_list[6] as String?
+      return IssuedCredentialVerificationData(signature, signatureReason, signerTrusted, issuerMatchesOffer, signerName, signerAnchorSubject, validityError)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      signature,
+      signatureReason,
+      signerTrusted,
+      issuerMatchesOffer,
+      signerName,
+      signerAnchorSubject,
+      validityError,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as IssuedCredentialVerificationData
+    return CredentialPackPigeonUtils.deepEquals(this.signature, other.signature) && CredentialPackPigeonUtils.deepEquals(this.signatureReason, other.signatureReason) && CredentialPackPigeonUtils.deepEquals(this.signerTrusted, other.signerTrusted) && CredentialPackPigeonUtils.deepEquals(this.issuerMatchesOffer, other.issuerMatchesOffer) && CredentialPackPigeonUtils.deepEquals(this.signerName, other.signerName) && CredentialPackPigeonUtils.deepEquals(this.signerAnchorSubject, other.signerAnchorSubject) && CredentialPackPigeonUtils.deepEquals(this.validityError, other.validityError)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + CredentialPackPigeonUtils.deepHash(this.signature)
+    result = 31 * result + CredentialPackPigeonUtils.deepHash(this.signatureReason)
+    result = 31 * result + CredentialPackPigeonUtils.deepHash(this.signerTrusted)
+    result = 31 * result + CredentialPackPigeonUtils.deepHash(this.issuerMatchesOffer)
+    result = 31 * result + CredentialPackPigeonUtils.deepHash(this.signerName)
+    result = 31 * result + CredentialPackPigeonUtils.deepHash(this.signerAnchorSubject)
+    result = 31 * result + CredentialPackPigeonUtils.deepHash(this.validityError)
     return result
   }
 }
@@ -580,36 +677,46 @@ private open class CredentialPackPigeonCodec : StandardMessageCodec() {
         }
       }
       131.toByte() -> {
-        return (readValue(buffer) as? List<Any?>)?.let {
-          ParsedCredentialData.fromList(it)
+        return (readValue(buffer) as Long?)?.let {
+          IssuedSignatureState.ofRaw(it.toInt())
         }
       }
       132.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          ParsedCredentialPreview.fromList(it)
+          ParsedCredentialData.fromList(it)
         }
       }
       133.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          CredentialPackData.fromList(it)
+          ParsedCredentialPreview.fromList(it)
         }
       }
       134.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          CredentialOperationSuccess.fromList(it)
+          IssuedCredentialVerificationData.fromList(it)
         }
       }
       135.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          CredentialOperationError.fromList(it)
+          CredentialPackData.fromList(it)
         }
       }
       136.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          AddCredentialSuccess.fromList(it)
+          CredentialOperationSuccess.fromList(it)
         }
       }
       137.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          CredentialOperationError.fromList(it)
+        }
+      }
+      138.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          AddCredentialSuccess.fromList(it)
+        }
+      }
+      139.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
           AddCredentialError.fromList(it)
         }
@@ -627,32 +734,40 @@ private open class CredentialPackPigeonCodec : StandardMessageCodec() {
         stream.write(130)
         writeValue(stream, value.raw.toLong())
       }
-      is ParsedCredentialData -> {
+      is IssuedSignatureState -> {
         stream.write(131)
-        writeValue(stream, value.toList())
+        writeValue(stream, value.raw.toLong())
       }
-      is ParsedCredentialPreview -> {
+      is ParsedCredentialData -> {
         stream.write(132)
         writeValue(stream, value.toList())
       }
-      is CredentialPackData -> {
+      is ParsedCredentialPreview -> {
         stream.write(133)
         writeValue(stream, value.toList())
       }
-      is CredentialOperationSuccess -> {
+      is IssuedCredentialVerificationData -> {
         stream.write(134)
         writeValue(stream, value.toList())
       }
-      is CredentialOperationError -> {
+      is CredentialPackData -> {
         stream.write(135)
         writeValue(stream, value.toList())
       }
-      is AddCredentialSuccess -> {
+      is CredentialOperationSuccess -> {
         stream.write(136)
         writeValue(stream, value.toList())
       }
-      is AddCredentialError -> {
+      is CredentialOperationError -> {
         stream.write(137)
+        writeValue(stream, value.toList())
+      }
+      is AddCredentialSuccess -> {
+        stream.write(138)
+        writeValue(stream, value.toList())
+      }
+      is AddCredentialError -> {
+        stream.write(139)
         writeValue(stream, value.toList())
       }
       else -> super.writeValue(stream, value)
@@ -705,6 +820,24 @@ interface CredentialPack {
    *   any device key during parsing.
    */
   fun parseRawCredential(rawCredential: String, format: CredentialFormat, callback: (Result<ParsedCredentialPreview>) -> Unit)
+  /**
+   * Verify a credential that an issuer sent through OID4VCI, before the
+   * wallet stores it.
+   *
+   * The method examines the issuer signature, the trust chain of the signer
+   * to [trustAnchorsPem], and whether the signer is [expectedIssuer]. It
+   * returns a report and does not fail for an invalid credential.
+   *
+   * @param format The credential format.
+   * @param payload The credential payload, in the encoding of
+   *   [parseRawCredential] (compact JWS for JWT-VC / SD-JWT, JSON for ldp_vc,
+   *   base64url-encoded CBOR IssuerSigned for mdoc).
+   * @param expectedIssuer The `credential_issuer` of the credential offer.
+   * @param trustAnchorsPem The IACA or root certificates, one PEM
+   *   certificate in each string.
+   * @return The verification report.
+   */
+  fun verifyIssuedCredential(format: CredentialFormat, payload: String, expectedIssuer: String, trustAnchorsPem: List<String>, callback: (Result<IssuedCredentialVerificationData>) -> Unit)
   /**
    * Add a raw mDoc credential to a pack
    *
@@ -913,6 +1046,29 @@ interface CredentialPack {
             val rawCredentialArg = args[0] as String
             val formatArg = args[1] as CredentialFormat
             api.parseRawCredential(rawCredentialArg, formatArg) { result: Result<ParsedCredentialPreview> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(CredentialPackPigeonUtils.wrapError(error))
+              } else {
+                val data = result.getOrNull()
+                reply.reply(CredentialPackPigeonUtils.wrapResult(data))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.sprucekit_mobile.CredentialPack.verifyIssuedCredential$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val formatArg = args[0] as CredentialFormat
+            val payloadArg = args[1] as String
+            val expectedIssuerArg = args[2] as String
+            val trustAnchorsPemArg = args[3] as List<String>
+            api.verifyIssuedCredential(formatArg, payloadArg, expectedIssuerArg, trustAnchorsPemArg) { result: Result<IssuedCredentialVerificationData> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(CredentialPackPigeonUtils.wrapError(error))
