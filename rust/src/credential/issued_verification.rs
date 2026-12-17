@@ -55,8 +55,9 @@ use x509_cert::{
 
 use super::{
     verify_raw_credential, CredentialFormat, InvalidClaims, InvalidCredential, RawCredential,
+    VerificationError,
 };
-use crate::{http_client::HttpClient, mdl::revocation::CRL_FETCHER};
+use crate::{http_client::HttpClient, https::require_https_str, mdl::revocation::CRL_FETCHER};
 
 /// The longest time that one fetch of SD-JWT VC issuer metadata can take.
 const METADATA_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -181,9 +182,7 @@ async fn verify<R: RevocationFetcher>(
         validation_time: Some(now),
     };
     match format {
-        CredentialFormat::MsoMdoc => {
-            verify_mdoc(payload, expected_issuer, anchors, fetcher, &options, now).await
-        }
+        CredentialFormat::MsoMdoc => verify_mdoc(payload, anchors, fetcher, &options, now).await,
         CredentialFormat::DcSdJwt | CredentialFormat::VCDM2SdJwt => {
             let Ok(sd_jwt) = std::str::from_utf8(payload) else {
                 return IssuedCredentialVerification::invalid("the payload is not UTF-8");
@@ -276,7 +275,6 @@ async fn matching_anchor<'a, P: CertificateProfile, R: RevocationFetcher>(
 
 async fn verify_mdoc<R: RevocationFetcher>(
     payload: &[u8],
-    expected_issuer: &str,
     anchors: &[TrustAnchor],
     fetcher: &R,
     options: &ValidationOptions,
@@ -320,7 +318,9 @@ async fn verify_mdoc<R: RevocationFetcher>(
     IssuedCredentialVerification {
         signature: SignatureState::Verified,
         signer_trusted: anchor.is_some(),
-        issuer_matches_offer: certificate_names_host(leaf, expected_issuer),
+        // ISO 18013-5 ties a document signer to an IACA, not to an OID4VCI
+        // credential issuer. Only `signer_trusted` vouches for an mdoc.
+        issuer_matches_offer: false,
         signer_name: anchor
             .and_then(|a| display_name(&a.certificate.tbs_certificate.subject))
             .or_else(|| display_name(&leaf.tbs_certificate.subject)),
@@ -466,7 +466,9 @@ async fn verify_jws<R: RevocationFetcher>(
             };
             (
                 anchor.is_some(),
-                iss_matches || certificate_names_host(leaf, expected_issuer),
+                // The x5c header does not authenticate `iss`, so only the
+                // certificate can name the offer host.
+                certificate_names_host(leaf, expected_issuer),
                 display_name(&leaf.tbs_certificate.subject),
                 anchor,
             )
@@ -548,6 +550,7 @@ async fn issuer_key(header: &Header, iss: Option<&str>) -> Result<IssuerKey, Sig
 
     match iss {
         Some(iss) if iss.starts_with("https://") || iss.starts_with("http://") => {
+            require_https_str(iss, "issuer").map_err(|e| unable(e.to_string()))?;
             let jwk = metadata_jwk(iss, kid).await.map_err(unable)?;
             Ok(IssuerKey::Metadata { jwk })
         }
@@ -703,7 +706,8 @@ async fn metadata_jwk(iss: &str, kid: Option<&str>) -> Result<JWK, String> {
     );
 
     let metadata: IssuerMetadata = fetch_json(&metadata_url).await?;
-    if !same_issuer(&metadata.issuer, iss) {
+    // SD-JWT VC issuer metadata must name the issuer exactly.
+    if metadata.issuer != iss {
         return Err(format!(
             "the issuer metadata names {} and not {iss}",
             metadata.issuer
@@ -711,7 +715,10 @@ async fn metadata_jwk(iss: &str, kid: Option<&str>) -> Result<JWK, String> {
     }
     let keys = match (metadata.jwks, metadata.jwks_uri) {
         (Some(jwks), _) => jwks,
-        (None, Some(jwks_uri)) => fetch_json(&jwks_uri).await?,
+        (None, Some(jwks_uri)) => {
+            require_https_str(&jwks_uri, "jwks_uri").map_err(|e| e.to_string())?;
+            fetch_json(&jwks_uri).await?
+        }
         (None, None) => return Err("the issuer metadata has no jwks and no jwks_uri".to_string()),
     };
     let keys: Vec<JWK> = keys
@@ -771,7 +778,8 @@ async fn verify_ldp_vc(payload: &[u8], expected_issuer: &str) -> IssuedCredentia
     };
     let verification = match verify_raw_credential(&credential, None).await {
         Ok(verification) => verification,
-        Err(e) => return IssuedCredentialVerification::invalid(e.to_string()),
+        Err(e) if is_bad_proof(&e) => return IssuedCredentialVerification::invalid(e.to_string()),
+        Err(e) => return IssuedCredentialVerification::unsupported(e.to_string()),
     };
 
     match verification.expect_verified() {
@@ -802,6 +810,30 @@ async fn verify_ldp_vc(payload: &[u8], expected_issuer: &str) -> IssuedCredentia
                 ))
             }
         }
+    }
+}
+
+/// Whether a verification error shows that the credential or its proof is
+/// bad. The other errors show that the verifier cannot get or use what it
+/// needs, for example a key that it cannot resolve, so the signature stays
+/// unexamined.
+fn is_bad_proof(error: &VerificationError) -> bool {
+    use ssi::claims::ProofValidationError as E;
+    match error {
+        VerificationError::InvalidCredentialPayload => true,
+        VerificationError::ProofValidation(e) => matches!(
+            e,
+            E::InvalidInputData(_)
+                | E::InvalidProof
+                | E::InvalidProofOptions
+                | E::InvalidKey
+                | E::InvalidKeyUse
+                | E::InvalidKeyController
+                | E::MissingAlgorithm
+                | E::MissingSignature
+                | E::InvalidSignature
+        ),
+        VerificationError::UnsupportedFormat | VerificationError::InvalidContextMap(_) => false,
     }
 }
 
@@ -1250,6 +1282,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn x5c_does_not_match_the_offer_through_iss() {
+        // The leaf names another host, and `iss` names the offer issuer.
+        let root = root_ca("CN=Test Root CA");
+        let (leaf_certificate, leaf_key) = leaf(&root, "other.example");
+        let x5c = vec![
+            BASE64_STANDARD.encode(x509_cert::der::Encode::to_der(&leaf_certificate).unwrap())
+        ];
+        let credential = sd_jwt(
+            json!({ "alg": "ES256", "x5c": x5c }),
+            Some(OFFER_ISSUER),
+            &leaf_key,
+        );
+
+        let result = verify_sd_jwt(&credential, OFFER_ISSUER, &anchors(&[pem(&root.0)])).await;
+        assert_eq!(result.signature, SignatureState::Verified, "{result:?}");
+        assert!(result.signer_trusted);
+        assert!(!result.issuer_matches_offer);
+    }
+
+    #[tokio::test]
     async fn x5c_through_a_non_ca_certificate_is_not_trusted() {
         let root = root_ca("CN=Test Root CA");
         let intermediate = leaf(&root, "intermediate.example");
@@ -1342,6 +1394,112 @@ mod tests {
             "{result:?}"
         );
         assert!(!result.issuer_matches_offer);
+    }
+
+    #[tokio::test]
+    async fn http_issuer_is_not_fetched() {
+        let _dev = DevHttp::set(false).await;
+        let key = random_key();
+        let credential = sd_jwt(
+            json!({ "alg": "ES256", "kid": "key-1" }),
+            Some("http://issuer.example"),
+            &key,
+        );
+        let result = verify_sd_jwt(&credential, "http://issuer.example", &[]).await;
+        match result.signature {
+            SignatureState::Unsupported { reason } => {
+                assert!(reason.contains("https is required"), "{reason}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!result.issuer_matches_offer);
+    }
+
+    #[tokio::test]
+    async fn issuer_metadata_must_name_the_issuer_exactly() {
+        let _dev = DevHttp::set(true).await;
+        let server = MockServer::start().await;
+        let iss = format!("{}/tenant", server.uri());
+        let key = random_key();
+        let mut jwk = public_jwk(&key);
+        jwk.key_id = Some("key-1".to_string());
+        Mock::given(method("GET"))
+            .and(path("/.well-known/jwt-vc-issuer/tenant"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "issuer": format!("{iss}/"),
+                "jwks": { "keys": [jwk] },
+            })))
+            .mount(&server)
+            .await;
+
+        let credential = sd_jwt(json!({ "alg": "ES256", "kid": "key-1" }), Some(&iss), &key);
+        let result = verify_sd_jwt(&credential, &iss, &[]).await;
+        assert!(
+            matches!(result.signature, SignatureState::Unsupported { .. }),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn http_jwks_uri_is_not_fetched() {
+        let _dev = DevHttp::set(true).await;
+        let server = MockServer::start().await;
+        let iss = format!("{}/tenant", server.uri());
+        Mock::given(method("GET"))
+            .and(path("/.well-known/jwt-vc-issuer/tenant"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "issuer": iss,
+                "jwks_uri": "http://keys.example/jwks",
+            })))
+            .mount(&server)
+            .await;
+
+        let key = random_key();
+        let credential = sd_jwt(json!({ "alg": "ES256", "kid": "key-1" }), Some(&iss), &key);
+        let result = verify_sd_jwt(&credential, &iss, &[]).await;
+        match result.signature {
+            SignatureState::Unsupported { reason } => {
+                assert!(reason.contains("jwks_uri"), "{reason}")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn ldp_vc_key_lookup_failures_are_unsupported() {
+        use ssi::claims::ProofValidationError as E;
+        for error in [
+            E::UnknownKey,
+            E::MissingPublicKey,
+            E::KeyControllerNotFound("did:example:a".to_string()),
+            E::UnsupportedKeyController("did:example:a".to_string()),
+            E::InvalidVerificationMethod("did:example:a#0".to_string()),
+            E::Other("network".to_string()),
+        ] {
+            assert!(
+                !is_bad_proof(&VerificationError::ProofValidation(error)),
+                "lookup failure"
+            );
+        }
+        assert!(!is_bad_proof(&VerificationError::UnsupportedFormat));
+    }
+
+    #[test]
+    fn ldp_vc_bad_proofs_are_invalid() {
+        use ssi::claims::ProofValidationError as E;
+        for error in [
+            E::InvalidProof,
+            E::InvalidKey,
+            E::InvalidSignature,
+            E::MissingSignature,
+            E::InvalidInputData("x".to_string()),
+        ] {
+            assert!(
+                is_bad_proof(&VerificationError::ProofValidation(error)),
+                "bad proof"
+            );
+        }
+        assert!(is_bad_proof(&VerificationError::InvalidCredentialPayload));
     }
 
     #[tokio::test]
