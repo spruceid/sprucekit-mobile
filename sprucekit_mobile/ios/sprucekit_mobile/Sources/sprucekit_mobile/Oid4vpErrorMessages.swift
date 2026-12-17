@@ -22,6 +22,10 @@ func oid4vpErrorMessage(_ error: Error) -> String {
         return "Draft 13 and Draft 18 cannot both be supported."
     case Oid4vpFacadeError.RequestParsing(let message):
         return "Failed to parse OID4VP request: \(message)"
+    case Oid4vpFacadeError.UntrustedVerifier(let message),
+        SpruceIDMobileSdkRs.Oid4vpError.UntrustedVerifier(let message),
+        Draft18Oid4vpError.UntrustedVerifier(let message):
+        return "The verifier is not trusted: \(message)"
     case SpruceIDMobileSdkRs.Oid4vpError.InvalidTrustedVerifierRoots(let message):
         return "Invalid trusted verifier roots: \(message)"
     case SpruceIDMobileSdkRs.Oid4vpError.RequestValidation(let message),
@@ -29,7 +33,8 @@ func oid4vpErrorMessage(_ error: Error) -> String {
         return "Failed to validate the OID4VP Request: \(message)"
     case Oid4vp180137Error.Initialization(let message),
         Oid4vp180137Error.InvalidRequest(let message),
-        Oid4vp180137Error.ResponseProcessing(let message):
+        Oid4vp180137Error.ResponseProcessing(let message),
+        Oid4vp180137Error.UntrustedVerifier(let message):
         return message
     default:
         return error.localizedDescription

@@ -31,6 +31,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.spruceid.mobile.sdk.dcapi.Activity as DcApiActivity
+import com.spruceid.mobile.sdk.rs.DcApiException
 import com.spruceid.mobile.sdk.rs.FieldId180137
 import com.spruceid.mobile.sdk.rs.RequestMatch180137
 import com.spruceid.mobile.sdk.rs.VerifierAuthentication
@@ -231,15 +232,12 @@ class GetCredentialActivity : DcApiActivity() {
 }
 
 /**
- * Whether [error] is the SDK refusing a verifier whose X.509 certificate chain does not lead to a
- * trusted root. The SDK reports this as text only ("no trusted roots are configured", "no trusted
- * root is a valid issuer of the certificate chain", "… so its certificate is not trusted"), so
- * this matches on it. Cancelling on the consent screen does not match.
+ * Whether [error] is the SDK refusing the verifier of an X.509 request: the request is not
+ * signed, its certificate chain is not valid, or the chain does not lead to a trusted root where
+ * one is needed. Cancelling on the consent screen and other failures do not match.
  */
-internal fun isUntrustedVerifierError(error: Throwable): Boolean {
-    val text = "$error ${error.message}".lowercase()
-    return "trusted root" in text || "certificate is not trusted" in text
-}
+internal fun isUntrustedVerifierError(error: Throwable): Boolean =
+    error is DcApiException.UntrustedVerifier
 
 /** Reads the roots in [TrustedVerifierRootsStore] off the main thread. Never throws. */
 internal suspend fun storedTrustedVerifierRoots(context: Context): List<String> =

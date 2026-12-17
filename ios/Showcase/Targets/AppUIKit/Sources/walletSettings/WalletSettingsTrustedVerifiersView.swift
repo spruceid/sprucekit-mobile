@@ -4,9 +4,11 @@ struct WalletSettingsTrustedVerifiers: Hashable {}
 
 /// CA certificates the wallet trusts for verifiers that authenticate with X.509
 /// (`x509_san_dns`, `x509_hash`). A request whose `x5c` chain leads to one of
-/// them is authenticated. Otherwise, also while the list is empty, a request is
-/// accepted only when its response goes to the host its certificate names, and
-/// the verifier is shown as unverified (OpenID4VP 1.0 §5.9.3).
+/// them is authenticated. An `x509_hash` request must chain to one of them. An
+/// `x509_san_dns` request with a valid chain that leads to none of them, also
+/// while the list is empty, is accepted only when its response goes to the host
+/// its certificate names, and the verifier is shown as unverified (OpenID4VP 1.0
+/// §5.9.3). An invalid or expired chain is rejected.
 struct WalletSettingsTrustedVerifiersView: View {
     @Binding var path: NavigationPath
 

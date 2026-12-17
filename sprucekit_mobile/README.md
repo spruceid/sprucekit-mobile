@@ -143,7 +143,8 @@ the same AID make Android show a chooser on every tap.
 ### Service description strings
 
 Android shows the service description in the AID chooser. The plugin ships
-English defaults. Override them in your app's `res/values-xx/strings.xml`:
+English defaults. Override them in your app's `res/values/strings.xml`, and
+add `res/values-xx/strings.xml` for other languages:
 
 ```xml
 <string name="sprucekit_nfc_hce_service_desc">Share a mobile document with a tap</string>
@@ -240,8 +241,9 @@ if (result is DcApiError) {
   outside Android backups.
 - The activity reads the list on each request. A root removed in an app
   update stays trusted there until the app has run this call once.
-- On iOS the call does nothing and returns `DcApiSuccess`: the iOS extension
-  handles ISO 18013-7 Annex C requests, which don't use these roots.
+- On iOS the call checks the list in the same way and stores nothing: the
+  iOS extension handles ISO 18013-7 Annex C requests, which don't use these
+  roots.
 
 Over the DC API the response goes to the calling website. An `x509_san_dns`
 request with a trusted chain is accepted from any of its `expected_origins`;
@@ -249,10 +251,10 @@ without one, every expected origin must be on the host its client ID names.
 
 Without stored roots, `GetCredentialActivity` trusts no verifier
 certificate. Its consent screen notes an unverified verifier, and a toast
-tells the user when a verifier was refused because its certificate is not
-trusted. Override the texts in your app's `res/values-xx/strings.xml`:
+tells the user when the SDK refused the verifier of an X.509 request. Override the texts in your app's `res/values/strings.xml`, and add
+`res/values-xx/strings.xml` for other languages:
 
 ```xml
-<string name="sprucekit_dc_api_unverified_verifier">Unverified verifier: its certificate was not checked against a trusted root.</string>
+<string name="sprucekit_dc_api_unverified_verifier">Unverified verifier: its certificate does not chain to a trusted root.</string>
 <string name="sprucekit_dc_api_untrusted_verifier">Nothing was shared: the verifier\'s certificate is not trusted.</string>
 ```

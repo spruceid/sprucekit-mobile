@@ -10,7 +10,8 @@ import XCTest
 /// Trusted verifier roots through the plugin's `Oid4vpAdapter` and `Oid4vpMdocAdapter`, against
 /// the real SDK: requests signed with X.509 by a `verifier.example` certificate, passed by value,
 /// and the verifier authentication or error each one gets. Also: a request whose holder or
-/// handler ended while it ran is dropped, and `DcApi.setTrustedVerifierRoots` does nothing on iOS.
+/// handler ended while it ran is dropped, and `DcApi.setTrustedVerifierRoots` checks the roots on
+/// iOS and stores nothing.
 ///
 /// The certificates are test certificates generated for these tests (P-256, valid until 2126):
 /// `TestPki.ca` issued `TestPki.leaf`; `TestPki.otherCa` has the same name and another key.
@@ -262,7 +263,7 @@ final class VerifierRootsTests: XCTestCase {
 
     // MARK: - DcApi.setTrustedVerifierRoots
 
-    func testDcApiSetTrustedVerifierRootsDoesNothing() async throws {
+    func testDcApiSetTrustedVerifierRootsChecksAndStoresNothing() async throws {
         let adapter = DcApiAdapter(credentialPackAdapter: packAdapter)
         let directories: [FileManager.SearchPathDirectory] = [
             .applicationSupportDirectory, .documentDirectory, .libraryDirectory,
@@ -275,20 +276,47 @@ final class VerifierRootsTests: XCTestCase {
                 return items.compactMap { $0 as? String }.filter { !$0.hasPrefix("Caches") }
             }.sorted()
         }
-        let before = snapshot()
-        let defaultsBefore = UserDefaults.standard.dictionaryRepresentation().keys.sorted()
-        for roots in [[TestPki.ca], [], ["not a pem"]] {
-            let result = await withCheckedContinuation { continuation in
+        func set(_ roots: [String]) async -> DcApiResult {
+            await withCheckedContinuation { continuation in
                 adapter.setTrustedVerifierRoots(trustedVerifierRoots: roots) {
                     continuation.resume(returning: try! $0.get())
                 }
             }
+        }
+        let before = snapshot()
+        let defaultsBefore = UserDefaults.standard.dictionaryRepresentation().keys.sorted()
+        for roots in [[TestPki.ca], []] {
+            let result = await set(roots)
             let success = try XCTUnwrap(result as? DcApiSuccess, "\(roots.count) root(s)")
             XCTAssertNotNil(success.message)
+        }
+        for (roots, expected) in [
+            (["not a pem"], "Invalid trusted verifier roots: trusted verifier root 0 is not a PEM certificate"),
+            ([TestPki.ca, ""], "Invalid trusted verifier roots: trusted verifier root 1 is empty"),
+        ] {
+            let result = await set(roots)
+            let error = try XCTUnwrap(result as? sprucekit_mobile.DcApiError, "\(roots)")
+            record("setTrustedVerifierRoots \(roots.count) root(s): \(error.message)")
+            XCTAssertTrue(error.message.hasPrefix(expected), error.message)
         }
         XCTAssertEqual(snapshot(), before)
         XCTAssertEqual(UserDefaults.standard.dictionaryRepresentation().keys.sorted(), defaultsBefore)
         XCTAssertTrue(try adapter.getRegisteredCredentials().isEmpty)
+    }
+
+    // MARK: - Error text
+
+    func testRefusedVerifierReadsAsTheSdkWordsIt() {
+        let chain = "no trusted root is a valid issuer of the certificate chain"
+        let refusals: [Error] = [
+            Oid4vpFacadeError.UntrustedVerifier(chain),
+            Oid4vpFacadeError.V1(SpruceIDMobileSdkRs.Oid4vpError.UntrustedVerifier(chain)),
+            Oid4vpFacadeError.Draft18(Draft18Oid4vpError.UntrustedVerifier(chain)),
+        ]
+        for refusal in refusals {
+            XCTAssertEqual(oid4vpErrorMessage(refusal), "The verifier is not trusted: \(chain)")
+        }
+        XCTAssertEqual(oid4vpErrorMessage(Oid4vp180137Error.UntrustedVerifier(chain)), chain)
     }
 
     // MARK: - Helpers

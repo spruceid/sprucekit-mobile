@@ -74,8 +74,9 @@ class _VerifierRootsScreenState extends State<VerifierRootsScreen> {
     VerifierRootsStore.load().then((roots) => setState(() => _roots = roots));
   }
 
-  /// Stores [roots] for the DC API first: it checks the certificates, and a
-  /// list it refuses is not saved for the other demos either.
+  /// Stores [roots] for the DC API first: it checks the certificates on
+  /// Android and iOS, and a list it refuses is not saved for the other demos
+  /// either.
   Future<void> _update(List<String> roots) async {
     final result = await DcApi().setTrustedVerifierRoots(roots);
     if (result is DcApiError) {

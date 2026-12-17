@@ -31,15 +31,30 @@ class DcApiAdapter: DcApi {
         )))
     }
 
-    /// Does nothing: the DC API extension handles ISO 18013-7 Annex C requests, which don't use
-    /// trusted verifier roots.
+    /// Checks the roots with the SDK parser that `Oid4vp.createHolder` and `Oid4vpMdoc.initialize`
+    /// use, as on Android, and stores nothing: the DC API extension handles ISO 18013-7 Annex C
+    /// requests, which don't use trusted verifier roots.
     func setTrustedVerifierRoots(
         trustedVerifierRoots: [String],
         completion: @escaping (Result<DcApiResult, Error>) -> Void
     ) {
-        completion(.success(DcApiSuccess(
-            message: "Trusted verifier roots not needed on iOS (the extension handles Annex C requests)"
-        )))
+        Task {
+            do {
+                _ = try Oid4vp180137(
+                    credentials: [],
+                    keystore: DeviceKeyStore(),
+                    trustedVerifierRoots: trustedVerifierRoots
+                )
+            } catch {
+                completion(.success(DcApiError(
+                    message: "Invalid trusted verifier roots: \(oid4vpErrorMessage(error))"
+                )))
+                return
+            }
+            completion(.success(DcApiSuccess(
+                message: "Trusted verifier roots checked; not stored on iOS (the extension handles Annex C requests)"
+            )))
+        }
     }
 
     func registerCredentials(

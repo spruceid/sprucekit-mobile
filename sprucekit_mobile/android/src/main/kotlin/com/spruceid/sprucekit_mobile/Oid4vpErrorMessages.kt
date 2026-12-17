@@ -22,11 +22,15 @@ internal fun oid4vpErrorMessage(e: Throwable, fallback: String): String = when (
         "Version-specific OID4VP values were mixed in a single operation."
     is Oid4vpFacadeException.ConflictingVersions -> "Draft 13 and Draft 18 cannot both be supported."
     is Oid4vpFacadeException.RequestParsing -> "Failed to parse OID4VP request: ${e.v1}"
+    is Oid4vpFacadeException.UntrustedVerifier -> "The verifier is not trusted: ${e.v1}"
+    is Oid4vpException.UntrustedVerifier -> "The verifier is not trusted: ${e.v1}"
+    is Draft18Oid4vpException.UntrustedVerifier -> "The verifier is not trusted: ${e.v1}"
     is Oid4vpException.InvalidTrustedVerifierRoots -> "Invalid trusted verifier roots: ${e.v1}"
     is Oid4vpException.RequestValidation -> "Failed to validate the OID4VP Request: ${e.v1}"
     is Draft18Oid4vpException.RequestValidation -> "Failed to validate the OID4VP Request: ${e.v1}"
     is Oid4vp180137Exception.Initialization -> e.v1
     is Oid4vp180137Exception.InvalidRequest -> e.v1
     is Oid4vp180137Exception.ResponseProcessing -> e.v1
+    is Oid4vp180137Exception.UntrustedVerifier -> e.v1
     else -> e.localizedMessage?.takeIf { it.isNotEmpty() } ?: fallback
 }

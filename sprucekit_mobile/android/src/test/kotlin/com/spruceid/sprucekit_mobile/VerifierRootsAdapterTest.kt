@@ -1,6 +1,8 @@
 package com.spruceid.sprucekit_mobile
 
 import android.util.Log
+import com.spruceid.mobile.sdk.rs.DcApiException
+import com.spruceid.mobile.sdk.rs.Draft18Oid4vpException
 import com.spruceid.mobile.sdk.rs.InProgressRequest180137
 import com.spruceid.mobile.sdk.rs.Mdoc
 import com.spruceid.mobile.sdk.rs.Oid4vp180137
@@ -418,14 +420,21 @@ class VerifierRootsAdapterTest {
     @Test
     fun `refused requests read as the SDK words them`() {
         val chain = "no trusted root is a valid issuer of the certificate chain"
+        for (refusal in listOf(
+            Oid4vpFacadeException.UntrustedVerifier(chain),
+            Oid4vpFacadeException.V1(Oid4vpException.UntrustedVerifier(chain)),
+            Oid4vpFacadeException.Draft18(Draft18Oid4vpException.UntrustedVerifier(chain)),
+        )) {
+            assertEquals("The verifier is not trusted: $chain", oid4vpErrorMessage(refusal, "fallback"))
+        }
+        assertEquals(chain, oid4vpErrorMessage(Oid4vp180137Exception.UntrustedVerifier(chain), "fallback"))
         assertEquals(
-            "Failed to validate the OID4VP Request: $chain",
+            "Failed to validate the OID4VP Request: invalid nonce",
             oid4vpErrorMessage(
-                Oid4vpFacadeException.V1(Oid4vpException.RequestValidation(chain)),
+                Oid4vpFacadeException.V1(Oid4vpException.RequestValidation("invalid nonce")),
                 "fallback"
             )
         )
-        assertEquals(chain, oid4vpErrorMessage(Oid4vp180137Exception.InvalidRequest(chain), "fallback"))
         assertEquals(
             "Unsupported OID4VP request shape.",
             oid4vpErrorMessage(Oid4vpFacadeException.UnsupportedRequest(), "fallback")
@@ -434,9 +443,15 @@ class VerifierRootsAdapterTest {
     }
 
     @Test
-    fun `untrusted verifier errors are told apart from a cancel`() {
-        assert(isUntrustedVerifierError(Exception("v1=no trusted roots are configured")))
-        assert(isUntrustedVerifierError(Exception("redirect_uri FQDN a.example does not match client_id b.example, and the certificate is not trusted: x")))
+    fun `untrusted verifier errors are told apart from other failures`() {
+        for (text in listOf(
+            "no trusted roots are configured",
+            "the x509_san_dns certificate chain is not valid: certificate is expired",
+            "an x509_san_dns request must be a signed Request Object, so the verifier of this unsigned request is not trusted",
+        )) {
+            assertTrue(isUntrustedVerifierError(DcApiException.UntrustedVerifier(text)), text)
+        }
+        assert(!isUntrustedVerifierError(DcApiException.InvalidRequest("no trusted root is a valid issuer")))
         assert(!isUntrustedVerifierError(Exception("user cancelled on the consent screen")))
         assert(!isUntrustedVerifierError(Exception("biometric authentication failed")))
     }

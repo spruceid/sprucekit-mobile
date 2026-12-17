@@ -304,8 +304,9 @@ interface DcApi {
    *   verifier is shown as unverified, and an X.509 request that needs a
    *   trusted chain is refused.
    *
-   * On iOS: does nothing and returns [DcApiSuccess]. The iOS extension
-   * handles ISO 18013-7 Annex C requests, which don't use these roots.
+   * On iOS: checks the certificates in the same way, stores nothing, and
+   * returns [DcApiSuccess] or [DcApiError]. The iOS extension handles
+   * ISO 18013-7 Annex C requests, which don't use these roots.
    *
    * @param trustedVerifierRoots PEM CA certificates
    * @return DcApiResult indicating success or error
