@@ -13,7 +13,7 @@ pub enum Oid4vciError {
     PresentationRequired { authorization_request: String },
 
     #[error("{0}")]
-    Client(#[from] oid4vci::client::ClientError),
+    Client(#[source] oid4vci::client::ClientError),
 
     #[error("already proceeded")]
     AlreadyProceeded,
@@ -26,6 +26,23 @@ pub enum Oid4vciError {
 
     #[error("invalid credential payload")]
     InvalidCredentialPayload,
+
+    /// The authorization response has no `iss` (RFC 9207). Only credential
+    /// issuers given to `Oid4vciClient::new_allowing_missing_iss` may leave it
+    /// out, unless their authorization server advertises it.
+    #[error("authorization server `{authorization_server}` did not send `iss` in the authorization response")]
+    MissingIssuer { authorization_server: String },
+}
+
+impl From<oid4vci::client::ClientError> for Oid4vciError {
+    fn from(value: oid4vci::client::ClientError) -> Self {
+        match value {
+            oid4vci::client::ClientError::MissingIssuer { expected } => Self::MissingIssuer {
+                authorization_server: expected,
+            },
+            value => Self::Client(value),
+        }
+    }
 }
 
 impl From<oid4vci::oauth2::url::ParseError> for Oid4vciError {

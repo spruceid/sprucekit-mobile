@@ -1968,6 +1968,8 @@ public protocol Crypto: AnyObject, Sendable {
     
     func p256Verify(certificateDer: Data, payload: Data, signature: Data)  -> VerificationResult
     
+    func p384Verify(certificateDer: Data, payload: Data, signature: Data)  -> VerificationResult
+    
 }
 open class CryptoImpl: Crypto, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -2033,6 +2035,17 @@ open func p256Verify(certificateDer: Data, payload: Data, signature: Data) -> Ve
 })
 }
     
+open func p384Verify(certificateDer: Data, payload: Data, signature: Data) -> VerificationResult  {
+    return try!  FfiConverterTypeVerificationResult_lift(try! rustCall() {
+    uniffi_mobile_sdk_rs_fn_method_crypto_p384_verify(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(certificateDer),
+        FfiConverterData.lower(payload),
+        FfiConverterData.lower(signature),$0
+    )
+})
+}
+    
 
     
 }
@@ -2075,6 +2088,34 @@ fileprivate struct UniffiCallbackInterfaceCrypto {
                     throw UniffiInternalError.unexpectedStaleHandle
                 }
                 return uniffiObj.p256Verify(
+                     certificateDer: try FfiConverterData.lift(certificateDer),
+                     payload: try FfiConverterData.lift(payload),
+                     signature: try FfiConverterData.lift(signature)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterTypeVerificationResult_lower($0) }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        p384Verify: { (
+            uniffiHandle: UInt64,
+            certificateDer: RustBuffer,
+            payload: RustBuffer,
+            signature: RustBuffer,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> VerificationResult in
+                guard let uniffiObj = try? FfiConverterTypeCrypto.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.p384Verify(
                      certificateDer: try FfiConverterData.lift(certificateDer),
                      payload: try FfiConverterData.lift(payload),
                      signature: try FfiConverterData.lift(signature)
@@ -10274,6 +10315,9 @@ open class Oid4vciClient: Oid4vciClientProtocol, @unchecked Sendable {
     public func uniffiCloneHandle() -> UInt64 {
         return try! rustCall { uniffi_mobile_sdk_rs_fn_clone_oid4vciclient(self.handle, $0) }
     }
+    /**
+     * Client that requires `iss` (RFC 9207) in every authorization response.
+     */
 public convenience init(clientId: String) {
     let handle =
         try! rustCall() {
@@ -10293,6 +10337,42 @@ public convenience init(clientId: String) {
         try! rustCall { uniffi_mobile_sdk_rs_fn_free_oid4vciclient(handle, $0) }
     }
 
+    
+    /**
+     * Client that accepts an authorization response without `iss` (RFC 9207)
+     * from the listed credential issuers. Every other issuer is handled as
+     * with [`Oid4vciClient::new`].
+     *
+     * `credential_issuers` are credential issuer identifiers, compared as
+     * exact strings with [`ResolvedCredentialOffer::credential_issuer`].
+     *
+     * List an issuer only when you trust it and know that its authorization
+     * server does not send `iss`. For that issuer, the SDK can no longer
+     * confirm from the response which authorization server issued the code,
+     * and no other check in the SDK replaces it (RFC 9700 §4.4). This covers
+     * every authorization server the issuer uses.
+     *
+     * Give such an issuer a redirect URL that no other issuer uses, and check
+     * that the response arrived on it before passing it to
+     * `proceed_with_callback_url`: the SDK does not compare the two. That
+     * separates its responses from other issuers', not those of its own
+     * authorization servers from each other.
+     *
+     * These checks still apply:
+     *
+     * - `state` must match, and an `iss` that is present must name the
+     * authorization server;
+     * - `iss` stays required when the authorization server metadata sets
+     * `authorization_response_iss_parameter_supported`.
+     */
+public static func newAllowingMissingIss(clientId: String, credentialIssuers: [String]) -> Oid4vciClient  {
+    return try!  FfiConverterTypeOid4vciClient_lift(try! rustCall() {
+    uniffi_mobile_sdk_rs_fn_constructor_oid4vciclient_new_allowing_missing_iss(
+        FfiConverterString.lower(clientId),
+        FfiConverterSequenceString.lower(credentialIssuers),$0
+    )
+})
+}
     
 
     
@@ -10599,6 +10679,22 @@ public convenience init(clientId: String, supportedVersions: [Oid4vciVersion]) {
         try! rustCall { uniffi_mobile_sdk_rs_fn_free_oid4vcifacadeclient(handle, $0) }
     }
 
+    
+    /**
+     * Like `new`, accepting an authorization response without `iss` (RFC
+     * 9207) from the listed credential issuers. See
+     * [`Oid4vciClient::new_allowing_missing_iss`] for when to list an issuer
+     * and the checks that still apply.
+     */
+public static func newAllowingMissingIss(clientId: String, supportedVersions: [Oid4vciVersion], credentialIssuers: [String]) -> Oid4vciFacadeClient  {
+    return try!  FfiConverterTypeOid4vciFacadeClient_lift(try! rustCall() {
+    uniffi_mobile_sdk_rs_fn_constructor_oid4vcifacadeclient_new_allowing_missing_iss(
+        FfiConverterString.lower(clientId),
+        FfiConverterSequenceTypeOid4vciVersion.lower(supportedVersions),
+        FfiConverterSequenceString.lower(credentialIssuers),$0
+    )
+})
+}
     
 
     
@@ -11151,7 +11247,15 @@ public func FfiConverterTypeOid4vciFacadeTxCodeRequired_lower(_ value: Oid4vciFa
 
 public protocol Oid4vciFacadeWaitingForAuthorizationCodeProtocol: AnyObject, Sendable {
     
-    func proceed(httpClient: AsyncHttpClient, authorizationCode: String) async throws  -> Oid4vciFacadeCredentialToken
+    /**
+     * Proceed with the credential issuance from the authorization response.
+     *
+     * `callback_url` is the full URL the authorization server redirected the
+     * user agent to, query included. See
+     * [`WaitingForAuthorizationCode::proceed_with_callback_url`] for the
+     * checks made before the token request.
+     */
+    func proceedWithCallbackUrl(httpClient: AsyncHttpClient, callbackUrl: String) async throws  -> Oid4vciFacadeCredentialToken
     
     func redirectUrl()  -> String
     
@@ -11209,13 +11313,21 @@ open class Oid4vciFacadeWaitingForAuthorizationCode: Oid4vciFacadeWaitingForAuth
     
 
     
-open func proceed(httpClient: AsyncHttpClient, authorizationCode: String)async throws  -> Oid4vciFacadeCredentialToken  {
+    /**
+     * Proceed with the credential issuance from the authorization response.
+     *
+     * `callback_url` is the full URL the authorization server redirected the
+     * user agent to, query included. See
+     * [`WaitingForAuthorizationCode::proceed_with_callback_url`] for the
+     * checks made before the token request.
+     */
+open func proceedWithCallbackUrl(httpClient: AsyncHttpClient, callbackUrl: String)async throws  -> Oid4vciFacadeCredentialToken  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_mobile_sdk_rs_fn_method_oid4vcifacadewaitingforauthorizationcode_proceed(
+                uniffi_mobile_sdk_rs_fn_method_oid4vcifacadewaitingforauthorizationcode_proceed_with_callback_url(
                     self.uniffiCloneHandle(),
-                    FfiConverterTypeAsyncHttpClient_lower(httpClient),FfiConverterString.lower(authorizationCode)
+                    FfiConverterTypeAsyncHttpClient_lower(httpClient),FfiConverterString.lower(callbackUrl)
                 )
             },
             pollFunc: ffi_mobile_sdk_rs_rust_future_poll_u64,
@@ -12276,10 +12388,11 @@ public protocol Oid4vpSessionProtocol: AnyObject, Sendable {
      * accepted v1 [`VerifierAuthentication::X509Unverified`] `x509_san_dns`
      * verifier names the host its response goes to ([`Self::domain`]).
      *
-     * Draft 18 / Draft 13 sessions never validate an X.509 verifier (the
-     * draft 18 holder refuses those prefixes, and a pre-parsed or draft 13
-     * request skips client authentication), so they report
-     * [`VerifierAuthentication::X509Unverified`] for an X.509 `client_id`.
+     * Draft 18 and draft 13 sessions refuse an X.509 `client_id_scheme`
+     * with [`Oid4vpFacadeError::UntrustedVerifier`] (the SDK does not check
+     * the signature of a pre-parsed or draft 13 request object), so they never
+     * report [`VerifierAuthentication::X509Unverified`] or
+     * [`VerifierAuthentication::X509TrustedChain`].
      */
     func verifierAuthentication()  -> VerifierAuthentication
     
@@ -12511,10 +12624,11 @@ open func submitPermissionResponse(response: Oid4vpPermissionResponse)async thro
      * accepted v1 [`VerifierAuthentication::X509Unverified`] `x509_san_dns`
      * verifier names the host its response goes to ([`Self::domain`]).
      *
-     * Draft 18 / Draft 13 sessions never validate an X.509 verifier (the
-     * draft 18 holder refuses those prefixes, and a pre-parsed or draft 13
-     * request skips client authentication), so they report
-     * [`VerifierAuthentication::X509Unverified`] for an X.509 `client_id`.
+     * Draft 18 and draft 13 sessions refuse an X.509 `client_id_scheme`
+     * with [`Oid4vpFacadeError::UntrustedVerifier`] (the SDK does not check
+     * the signature of a pre-parsed or draft 13 request object), so they never
+     * report [`VerifierAuthentication::X509Unverified`] or
+     * [`VerifierAuthentication::X509TrustedChain`].
      */
 open func verifierAuthentication() -> VerifierAuthentication  {
     return try!  FfiConverterTypeVerifierAuthentication_lift(try! rustCall() {
@@ -16825,9 +16939,20 @@ public func FfiConverterTypeVerification_lower(_ value: Verification) -> UInt64 
 public protocol WaitingForAuthorizationCodeProtocol: AnyObject, Sendable {
     
     /**
-     * Proceed with the credential issuance by providing an authorization code.
+     * Proceed with the credential issuance from the authorization response.
+     *
+     * `callback_url` is the full URL the authorization server redirected the
+     * user agent to, query included: pass it unchanged, not just its `code`.
+     * Before the token request, the response is refused when its `state` is
+     * missing or does not match this flow's, when its `iss` (RFC 9207) is
+     * missing or does not name the authorization server, or when it is an
+     * error response. A missing `iss` fails with
+     * `Oid4vciError::MissingIssuer`, and is accepted only for the issuers
+     * given to `Oid4vciClient::new_allowing_missing_iss`.
+     *
+     * This state is consumed by the call, whatever the outcome.
      */
-    func proceed(httpClient: AsyncHttpClient, authorizationCode: String) async throws  -> CredentialToken
+    func proceedWithCallbackUrl(httpClient: AsyncHttpClient, callbackUrl: String) async throws  -> CredentialToken
     
     /**
      * URL where the user agent needs to be redirected.
@@ -16889,15 +17014,26 @@ open class WaitingForAuthorizationCode: WaitingForAuthorizationCodeProtocol, @un
 
     
     /**
-     * Proceed with the credential issuance by providing an authorization code.
+     * Proceed with the credential issuance from the authorization response.
+     *
+     * `callback_url` is the full URL the authorization server redirected the
+     * user agent to, query included: pass it unchanged, not just its `code`.
+     * Before the token request, the response is refused when its `state` is
+     * missing or does not match this flow's, when its `iss` (RFC 9207) is
+     * missing or does not name the authorization server, or when it is an
+     * error response. A missing `iss` fails with
+     * `Oid4vciError::MissingIssuer`, and is accepted only for the issuers
+     * given to `Oid4vciClient::new_allowing_missing_iss`.
+     *
+     * This state is consumed by the call, whatever the outcome.
      */
-open func proceed(httpClient: AsyncHttpClient, authorizationCode: String)async throws  -> CredentialToken  {
+open func proceedWithCallbackUrl(httpClient: AsyncHttpClient, callbackUrl: String)async throws  -> CredentialToken  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_mobile_sdk_rs_fn_method_waitingforauthorizationcode_proceed(
+                uniffi_mobile_sdk_rs_fn_method_waitingforauthorizationcode_proceed_with_callback_url(
                     self.uniffiCloneHandle(),
-                    FfiConverterTypeAsyncHttpClient_lower(httpClient),FfiConverterString.lower(authorizationCode)
+                    FfiConverterTypeAsyncHttpClient_lower(httpClient),FfiConverterString.lower(callbackUrl)
                 )
             },
             pollFunc: ffi_mobile_sdk_rs_rust_future_poll_u64,
@@ -18861,6 +18997,123 @@ public func FfiConverterTypeIssuedCredential_lift(_ buf: RustBuffer) throws -> I
 #endif
 public func FfiConverterTypeIssuedCredential_lower(_ value: IssuedCredential) -> RustBuffer {
     return FfiConverterTypeIssuedCredential.lower(value)
+}
+
+
+/**
+ * What [`verify_issued_credential`] found out about a credential.
+ *
+ * Every field other than `signature` describes the signer that the signature
+ * identifies. If `signature` is not [`SignatureState::Verified`], the booleans
+ * are false and the names are `None`. `validity_error` is then `None` too,
+ * except for an `ldp_vc` whose validity period check stops before the proof
+ * check.
+ */
+public struct IssuedCredentialVerification: Equatable, Hashable {
+    /**
+     * The result of the issuer signature examination.
+     */
+    public var signature: SignatureState
+    /**
+     * The certificate chain of the signer ends at one of the trust anchors.
+     */
+    public var signerTrusted: Bool
+    /**
+     * The signer is the `credential_issuer` of the credential offer.
+     */
+    public var issuerMatchesOffer: Bool
+    /**
+     * A display name for the signer.
+     */
+    public var signerName: String?
+    /**
+     * The subject of the trust anchor that the chain of the signer ends at.
+     */
+    public var signerAnchorSubject: String?
+    /**
+     * `expired` or `not yet valid` if the credential is outside its validity
+     * period.
+     */
+    public var validityError: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The result of the issuer signature examination.
+         */signature: SignatureState, 
+        /**
+         * The certificate chain of the signer ends at one of the trust anchors.
+         */signerTrusted: Bool, 
+        /**
+         * The signer is the `credential_issuer` of the credential offer.
+         */issuerMatchesOffer: Bool, 
+        /**
+         * A display name for the signer.
+         */signerName: String?, 
+        /**
+         * The subject of the trust anchor that the chain of the signer ends at.
+         */signerAnchorSubject: String?, 
+        /**
+         * `expired` or `not yet valid` if the credential is outside its validity
+         * period.
+         */validityError: String?) {
+        self.signature = signature
+        self.signerTrusted = signerTrusted
+        self.issuerMatchesOffer = issuerMatchesOffer
+        self.signerName = signerName
+        self.signerAnchorSubject = signerAnchorSubject
+        self.validityError = validityError
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension IssuedCredentialVerification: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeIssuedCredentialVerification: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> IssuedCredentialVerification {
+        return
+            try IssuedCredentialVerification(
+                signature: FfiConverterTypeSignatureState.read(from: &buf), 
+                signerTrusted: FfiConverterBool.read(from: &buf), 
+                issuerMatchesOffer: FfiConverterBool.read(from: &buf), 
+                signerName: FfiConverterOptionString.read(from: &buf), 
+                signerAnchorSubject: FfiConverterOptionString.read(from: &buf), 
+                validityError: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: IssuedCredentialVerification, into buf: inout [UInt8]) {
+        FfiConverterTypeSignatureState.write(value.signature, into: &buf)
+        FfiConverterBool.write(value.signerTrusted, into: &buf)
+        FfiConverterBool.write(value.issuerMatchesOffer, into: &buf)
+        FfiConverterOptionString.write(value.signerName, into: &buf)
+        FfiConverterOptionString.write(value.signerAnchorSubject, into: &buf)
+        FfiConverterOptionString.write(value.validityError, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeIssuedCredentialVerification_lift(_ buf: RustBuffer) throws -> IssuedCredentialVerification {
+    return try FfiConverterTypeIssuedCredentialVerification.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeIssuedCredentialVerification_lower(_ value: IssuedCredentialVerification) -> RustBuffer {
+    return FfiConverterTypeIssuedCredentialVerification.lower(value)
 }
 
 
@@ -24846,8 +25099,9 @@ public enum Draft18Oid4vpError: Swift.Error, Equatable, Hashable, Foundation.Loc
     )
     /**
      * The request uses an X.509 Client Identifier Scheme and its verifier is
-     * not trusted: a request object passed by value carries no signature, so
-     * there is no certificate to check.
+     * not trusted: the SDK does not check the signature of a request object
+     * passed already parsed (draft 13 requests included), so there is no
+     * certificate to trust.
      */
     case UntrustedVerifier(String
     )
@@ -28873,6 +29127,13 @@ public enum Oid4vciError: Swift.Error, Equatable, Hashable, Foundation.Localized
     
     case InvalidCredentialPayload(message: String)
     
+    /**
+     * The authorization response has no `iss` (RFC 9207). Only credential
+     * issuers given to `Oid4vciClient::new_allowing_missing_iss` may leave it
+     * out, unless their authorization server advertises it.
+     */
+    case MissingIssuer(message: String)
+    
 
     
 
@@ -28934,6 +29195,10 @@ public struct FfiConverterTypeOid4vciError: FfiConverterRustBuffer {
             message: try FfiConverterString.read(from: &buf)
         )
         
+        case 9: return .MissingIssuer(
+            message: try FfiConverterString.read(from: &buf)
+        )
+        
 
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -28961,6 +29226,8 @@ public struct FfiConverterTypeOid4vciError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(7))
         case .InvalidCredentialPayload(_ /* message is ignored*/):
             writeInt(&buf, Int32(8))
+        case .MissingIssuer(_ /* message is ignored*/):
+            writeInt(&buf, Int32(9))
 
         
         }
@@ -29348,8 +29615,9 @@ public enum Oid4vpFacadeError: Swift.Error, Equatable, Hashable, Foundation.Loca
     )
     /**
      * The request uses an X.509 Client Identifier Prefix and its verifier is
-     * not trusted: the request is not signed, its `x5c` chain is not valid,
-     * or the chain does not lead to a trusted verifier root and the response
+     * not trusted: the request is not signed, its signature is not checked
+     * (a pre-parsed or draft 13 request), its `x5c` chain is not valid, or
+     * the chain does not lead to a trusted verifier root and the response
      * goes to a host the certificate does not name. Never wrapped in
      * [`Oid4vpFacadeError::V1`] or [`Oid4vpFacadeError::Draft18`].
      */
@@ -31285,6 +31553,100 @@ public func FfiConverterTypeSignatureError_lift(_ buf: RustBuffer) throws -> Sig
 public func FfiConverterTypeSignatureError_lower(_ value: SignatureError) -> RustBuffer {
     return FfiConverterTypeSignatureError.lower(value)
 }
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * The result of the issuer signature examination.
+ */
+
+public enum SignatureState: Equatable, Hashable {
+    
+    /**
+     * The issuer signature is correct for the issuer key.
+     */
+    case verified
+    /**
+     * The signature is not correct, or the payload is malformed.
+     */
+    case invalid(reason: String
+    )
+    /**
+     * The wallet is unable to validate the signature: the format or the
+     * method that finds the issuer key is not supported, or the issuer key
+     * lookup failed (DID resolution or the issuer metadata fetch).
+     */
+    case unsupported(reason: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SignatureState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSignatureState: FfiConverterRustBuffer {
+    typealias SwiftType = SignatureState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SignatureState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .verified
+        
+        case 2: return .invalid(reason: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .unsupported(reason: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SignatureState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .verified:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .invalid(reason):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(reason, into: &buf)
+            
+        
+        case let .unsupported(reason):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(reason, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSignatureState_lift(_ buf: RustBuffer) throws -> SignatureState {
+    return try FfiConverterTypeSignatureState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSignatureState_lower(_ value: SignatureState) -> RustBuffer {
+    return FfiConverterTypeSignatureState.lower(value)
+}
+
 
 
 public enum StatusListError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
@@ -37489,6 +37851,36 @@ public func verifySdJwtVp(input: String)async throws   {
         )
 }
 /**
+ * Verify a credential that an issuer sent through OID4VCI.
+ *
+ * `payload` is the credential as the issuer sent it, in the encoding of
+ * `RawCredential::payload`. For `mso_mdoc`, that is the base64url
+ * `IssuerSigned`; a stringified or CBOR `Document`, or CBOR `IssuerSigned`, is
+ * also accepted. `expected_issuer` is the `credential_issuer` of the offer.
+ * `trust_anchors_pem` holds the IACA or root certificates of the caller, one
+ * PEM certificate in each string. The function skips a string that does not
+ * parse as a certificate.
+ *
+ * The function returns a report and does not fail. Certificate revocation is
+ * examined through the CRL distribution points with the shared HTTP client. A
+ * CRL that cannot be fetched does not make the signer untrusted.
+ */
+public func verifyIssuedCredential(format: CredentialFormat, payload: Data, expectedIssuer: String, trustAnchorsPem: [String])async  -> IssuedCredentialVerification  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mobile_sdk_rs_fn_func_verify_issued_credential(FfiConverterTypeCredentialFormat_lower(format),FfiConverterData.lower(payload),FfiConverterString.lower(expectedIssuer),FfiConverterSequenceString.lower(trustAnchorsPem)
+                )
+            },
+            pollFunc: ffi_mobile_sdk_rs_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mobile_sdk_rs_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mobile_sdk_rs_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeIssuedCredentialVerification_lift,
+            errorHandler: nil
+            
+        )
+}
+/**
  * Verifies the signature of a raw credential.
  *
  * Resolving the issuer's DID can make network requests (e.g. `did:web`),
@@ -38123,6 +38515,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_func_verify_sd_jwt_vp() != 37454) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_func_verify_issued_credential() != 40613) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_func_verify_raw_credential() != 60170) {
@@ -38785,7 +39180,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_authorizationcoderequired_proceed() != 55634) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_waitingforauthorizationcode_proceed() != 50437) {
+    if (uniffi_mobile_sdk_rs_checksum_method_waitingforauthorizationcode_proceed_with_callback_url() != 9341) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_waitingforauthorizationcode_redirect_url() != 47402) {
@@ -38845,7 +39240,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vcifacadetxcoderequired_proceed() != 25988) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_oid4vcifacadewaitingforauthorizationcode_proceed() != 58330) {
+    if (uniffi_mobile_sdk_rs_checksum_method_oid4vcifacadewaitingforauthorizationcode_proceed_with_callback_url() != 46694) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vcifacadewaitingforauthorizationcode_redirect_url() != 55140) {
@@ -39034,7 +39429,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_submit_permission_response() != 29028) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_verifier_authentication() != 34754) {
+    if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_verifier_authentication() != 55161) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_version() != 55766) {
@@ -39217,6 +39612,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_crypto_p256_verify() != 52510) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_mobile_sdk_rs_checksum_method_crypto_p384_verify() != 63017) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_mobile_sdk_rs_checksum_constructor_parsedcredential_from_string_with_id_and_format() != 15295) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -39355,10 +39753,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_constructor_readerhandover_new_qr() != 43836) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vciclient_new() != 56300) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vciclient_new() != 7829) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vciclient_new_allowing_missing_iss() != 46555) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vcifacadeclient_new() != 25979) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vcifacadeclient_new_allowing_missing_iss() != 54069) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_constructor_iosiso18013mobiledocumentrequest_new() != 12468) {

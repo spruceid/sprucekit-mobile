@@ -136,31 +136,27 @@ struct HandleOID4VCIView: View {
                         session.start()
                     }
 
-                    if let uri = redirectUri,
-                       let comps = URLComponents(url: uri, resolvingAgainstBaseURL: false) {
-                        let errorParam = comps.queryItems?.first(where: { $0.name == "error" })?.value
-                        let codeParam = comps.queryItems?.first(where: { $0.name == "code" })?.value
-                        if let errorParam {
-                            err = "Authorization error: \(errorParam)"
-                        } else if let codeParam, !codeParam.isEmpty {
-                            let token = try await waiting.proceed(httpClient: httpClient, authorizationCode: codeParam)
-                            let creds = try await completeIssuance(
-                                token: token,
-                                httpClient: httpClient,
-                                oid4vciClient: oid4vciClient,
-                                clientId: clientId,
-                                credentialIssuer: credentialIssuer,
-                                signer: signer,
-                                configIds: configIds
-                            )
-                            if !creds.isEmpty {
-                                credentials = creds
-                                onSuccess?()
-                            } else {
-                                err = "Deferred credentials not supported"
-                            }
+                    if let uri = redirectUri {
+                        // The SDK checks the callback's `state` and `iss`
+                        // before using its code, and reports error responses.
+                        let token = try await waiting.proceedWithCallbackUrl(
+                            httpClient: httpClient,
+                            callbackUrl: uri.absoluteString
+                        )
+                        let creds = try await completeIssuance(
+                            token: token,
+                            httpClient: httpClient,
+                            oid4vciClient: oid4vciClient,
+                            clientId: clientId,
+                            credentialIssuer: credentialIssuer,
+                            signer: signer,
+                            configIds: configIds
+                        )
+                        if !creds.isEmpty {
+                            credentials = creds
+                            onSuccess?()
                         } else {
-                            err = "Missing authorization code in callback"
+                            err = "Deferred credentials not supported"
                         }
                     } else {
                         err = "Sign-in canceled"

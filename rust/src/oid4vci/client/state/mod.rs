@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::CredentialToken;
+use super::{CredentialToken, FlowClient};
 
 mod auth_code;
 mod tx_code;
@@ -15,8 +15,8 @@ pub enum CredentialTokenState {
     Ready(Arc<CredentialToken>),
 }
 
-impl From<oid4vci::client::CredentialTokenState> for CredentialTokenState {
-    fn from(value: oid4vci::client::CredentialTokenState) -> Self {
+impl From<oid4vci::client::CredentialTokenState<FlowClient>> for CredentialTokenState {
+    fn from(value: oid4vci::client::CredentialTokenState<FlowClient>) -> Self {
         match value {
             oid4vci::client::CredentialTokenState::RequiresAuthorizationCode(state) => {
                 Self::RequiresAuthorizationCode(Arc::new(state.into()))

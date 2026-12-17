@@ -631,8 +631,25 @@ protocol Oid4vci {
   /// if a later `buildAuthorizationUrl` is invoked on a session that was
   /// created with a null redirect, it returns null.
   ///
+  /// `allowMissingIssFor` lists credential issuer identifiers
+  /// (`ParsedOfferMetadata.issuerId`, compared as exact strings) whose
+  /// authorization response may come without `iss` (RFC 9207). Leave it out to
+  /// require `iss` from every issuer. List an issuer only when you trust it and
+  /// know that its authorization server does not send `iss`: the SDK can then
+  /// no longer confirm from the response which authorization server issued the
+  /// code, and no other check replaces it. This covers every authorization
+  /// server the issuer uses. `state` and an `iss` that is present are still
+  /// checked, and `iss` stays required when the authorization server's metadata
+  /// advertises it.
+  ///
+  /// Give such an issuer a `redirectUrl` that no other issuer uses, and check
+  /// that the response arrived on it before calling
+  /// `continueWithAuthorizationResponse`: the SDK does not compare the two.
+  /// That separates its responses from other issuers', not those of its own
+  /// authorization servers from each other.
+  ///
   /// @throws when the offer cannot be resolved or the token request fails.
-  func acceptOffer(credentialOffer: String, clientId: String, keyId: String, didMethod: DidMethod, redirectUrl: String?, supportedVersions: [Oid4vciVersion], completion: @escaping (Result<OfferSession, Error>) -> Void)
+  func acceptOffer(credentialOffer: String, clientId: String, keyId: String, didMethod: DidMethod, redirectUrl: String?, supportedVersions: [Oid4vciVersion], allowMissingIssFor: [String]?, completion: @escaping (Result<OfferSession, Error>) -> Void)
   /// Submit a transaction code (PIN) and complete the issuance.
   ///
   /// Returns `Oid4vciSuccess` on success or `Oid4vciError` on any failure
@@ -654,18 +671,25 @@ protocol Oid4vci {
   /// construction fails (e.g., issuer metadata fetch error).
   ///
   /// The session is preserved on success — the caller must follow up with
-  /// `continueWithAuthorizationCode` or `releaseSession`.
+  /// `continueWithAuthorizationResponse` or `releaseSession`.
   func buildAuthorizationUrl(sessionId: String, completion: @escaping (Result<String?, Error>) -> Void)
-  /// Submit the authorization code returned by the issuer redirect and
-  /// complete the issuance.
+  /// Submit the authorization response and complete the issuance.
+  ///
+  /// `callbackUrl` is the full URL the browser was redirected to, query
+  /// included (for example `myapp://callback?code=…&state=…&iss=…`). Pass it
+  /// unchanged: the SDK refuses the response before the token request when
+  /// its `state` does not match this session's, when its `iss` is missing
+  /// (unless `acceptOffer` allowed it) or does not name the authorization
+  /// server, or when it is an error response. Do not extract the `code`
+  /// yourself.
   ///
   /// Returns `Oid4vciSuccess` on success or `Oid4vciError` for any failure
-  /// (token endpoint, state mismatch, network). Same upstream-error-erasure
-  /// constraint as `continueWithTxCode` applies — callers cannot distinguish
-  /// underlying causes at this layer.
+  /// (state or issuer mismatch, error response, token endpoint, network).
+  /// `Oid4vciError` carries only a `message`, so callers cannot tell these
+  /// causes apart at this layer.
   ///
   /// The session is consumed and removed from the registry in all cases.
-  func continueWithAuthorizationCode(sessionId: String, code: String, completion: @escaping (Result<Oid4vciResult, Error>) -> Void)
+  func continueWithAuthorizationResponse(sessionId: String, callbackUrl: String, completion: @escaping (Result<Oid4vciResult, Error>) -> Void)
   /// Drop a session without consuming it (user abort).
   ///
   /// Safe to call with an unknown sessionId — no-op.
@@ -767,6 +791,23 @@ class Oid4vciSetup {
     /// if a later `buildAuthorizationUrl` is invoked on a session that was
     /// created with a null redirect, it returns null.
     ///
+    /// `allowMissingIssFor` lists credential issuer identifiers
+    /// (`ParsedOfferMetadata.issuerId`, compared as exact strings) whose
+    /// authorization response may come without `iss` (RFC 9207). Leave it out to
+    /// require `iss` from every issuer. List an issuer only when you trust it and
+    /// know that its authorization server does not send `iss`: the SDK can then
+    /// no longer confirm from the response which authorization server issued the
+    /// code, and no other check replaces it. This covers every authorization
+    /// server the issuer uses. `state` and an `iss` that is present are still
+    /// checked, and `iss` stays required when the authorization server's metadata
+    /// advertises it.
+    ///
+    /// Give such an issuer a `redirectUrl` that no other issuer uses, and check
+    /// that the response arrived on it before calling
+    /// `continueWithAuthorizationResponse`: the SDK does not compare the two.
+    /// That separates its responses from other issuers', not those of its own
+    /// authorization servers from each other.
+    ///
     /// @throws when the offer cannot be resolved or the token request fails.
     let acceptOfferChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.sprucekit_mobile.Oid4vci.acceptOffer\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
@@ -778,7 +819,8 @@ class Oid4vciSetup {
         let didMethodArg = args[3] as! DidMethod
         let redirectUrlArg: String? = nilOrValue(args[4])
         let supportedVersionsArg = args[5] as! [Oid4vciVersion]
-        api.acceptOffer(credentialOffer: credentialOfferArg, clientId: clientIdArg, keyId: keyIdArg, didMethod: didMethodArg, redirectUrl: redirectUrlArg, supportedVersions: supportedVersionsArg) { result in
+        let allowMissingIssForArg: [String]? = nilOrValue(args[6])
+        api.acceptOffer(credentialOffer: credentialOfferArg, clientId: clientIdArg, keyId: keyIdArg, didMethod: didMethodArg, redirectUrl: redirectUrlArg, supportedVersions: supportedVersionsArg, allowMissingIssFor: allowMissingIssForArg) { result in
           switch result {
           case .success(let res):
             reply(wrapResult(res))
@@ -828,7 +870,7 @@ class Oid4vciSetup {
     /// construction fails (e.g., issuer metadata fetch error).
     ///
     /// The session is preserved on success — the caller must follow up with
-    /// `continueWithAuthorizationCode` or `releaseSession`.
+    /// `continueWithAuthorizationResponse` or `releaseSession`.
     let buildAuthorizationUrlChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.sprucekit_mobile.Oid4vci.buildAuthorizationUrl\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
       buildAuthorizationUrlChannel.setMessageHandler { message, reply in
@@ -846,22 +888,29 @@ class Oid4vciSetup {
     } else {
       buildAuthorizationUrlChannel.setMessageHandler(nil)
     }
-    /// Submit the authorization code returned by the issuer redirect and
-    /// complete the issuance.
+    /// Submit the authorization response and complete the issuance.
+    ///
+    /// `callbackUrl` is the full URL the browser was redirected to, query
+    /// included (for example `myapp://callback?code=…&state=…&iss=…`). Pass it
+    /// unchanged: the SDK refuses the response before the token request when
+    /// its `state` does not match this session's, when its `iss` is missing
+    /// (unless `acceptOffer` allowed it) or does not name the authorization
+    /// server, or when it is an error response. Do not extract the `code`
+    /// yourself.
     ///
     /// Returns `Oid4vciSuccess` on success or `Oid4vciError` for any failure
-    /// (token endpoint, state mismatch, network). Same upstream-error-erasure
-    /// constraint as `continueWithTxCode` applies — callers cannot distinguish
-    /// underlying causes at this layer.
+    /// (state or issuer mismatch, error response, token endpoint, network).
+    /// `Oid4vciError` carries only a `message`, so callers cannot tell these
+    /// causes apart at this layer.
     ///
     /// The session is consumed and removed from the registry in all cases.
-    let continueWithAuthorizationCodeChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.sprucekit_mobile.Oid4vci.continueWithAuthorizationCode\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    let continueWithAuthorizationResponseChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.sprucekit_mobile.Oid4vci.continueWithAuthorizationResponse\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
-      continueWithAuthorizationCodeChannel.setMessageHandler { message, reply in
+      continueWithAuthorizationResponseChannel.setMessageHandler { message, reply in
         let args = message as! [Any?]
         let sessionIdArg = args[0] as! String
-        let codeArg = args[1] as! String
-        api.continueWithAuthorizationCode(sessionId: sessionIdArg, code: codeArg) { result in
+        let callbackUrlArg = args[1] as! String
+        api.continueWithAuthorizationResponse(sessionId: sessionIdArg, callbackUrl: callbackUrlArg) { result in
           switch result {
           case .success(let res):
             reply(wrapResult(res))
@@ -871,7 +920,7 @@ class Oid4vciSetup {
         }
       }
     } else {
-      continueWithAuthorizationCodeChannel.setMessageHandler(nil)
+      continueWithAuthorizationResponseChannel.setMessageHandler(nil)
     }
     /// Drop a session without consuming it (user abort).
     ///

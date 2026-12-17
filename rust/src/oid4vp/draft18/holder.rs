@@ -194,10 +194,10 @@ impl Draft18Holder {
                     .await
                     .map_err(|e| Draft18OID4VPError::RequestValidation(format!("{e:?}")))?
             }
-            // A request object passed by value carries no signature, so an
-            // X.509 one is refused.
+            // The signature of a request object passed already parsed (the
+            // draft 13 path included) is not checked, so an X.509 one is refused.
             Draft18AuthRequest::Request(req) => {
-                crate::oid4vp::verifier_trust::check_unsigned_x509_request(
+                crate::oid4vp::verifier_trust::check_unverified_x509_request(
                     req.client_id_scheme().map(|scheme| scheme.0.as_str()),
                 )
                 .map_err(|e| Draft18OID4VPError::UntrustedVerifier(format!("{e:#}")))?;

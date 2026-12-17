@@ -331,10 +331,10 @@ impl Holder {
                     VerifierAuthentication::authenticated(client_id_scheme(&request), x509_trust);
                 (request, verifier_authentication)
             }
-            // A pre-parsed request object carries no signature, so nothing about
-            // its `client_id` can be checked: an X.509 one is refused.
+            // The signature of a pre-parsed request object is not checked, so
+            // nothing about its `client_id` can be trusted: an X.509 one is refused.
             AuthRequest::Request(req) => {
-                verifier_trust::check_unsigned_x509_request(client_id_scheme(&req))
+                verifier_trust::check_unverified_x509_request(client_id_scheme(&req))
                     .map_err(OID4VPError::request_validation)?;
                 client_auth::refuse_redirect_uri_with_response_uri(&req)
                     .map_err(OID4VPError::request_validation)?;

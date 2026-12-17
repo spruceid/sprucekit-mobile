@@ -153,24 +153,18 @@ fun HandleOID4VCIView(
                     customTabs.launchUrl(ctx, Uri.parse(authUrl))
 
                     val redirectUri = Oid4vciAuthCodeReceiver.flow.first()
-                    val errorParam = redirectUri.getQueryParameter("error")
-                    val codeParam = redirectUri.getQueryParameter("code")
 
-                    when {
-                        errorParam != null -> err = "Authorization error: $errorParam"
-                        codeParam.isNullOrEmpty() -> err = "Missing authorization code in callback"
-                        else -> {
-                            val token = waiting.proceed(httpClient, codeParam)
-                            val result = exchangeCredentials(
-                                httpClient, oid4vciClient, clientId, credentialIssuer, signer,
-                                token, credentialOffer.credentialConfigurationIds()
-                            )
-                            if (result.isNotEmpty()) {
-                                credentials = result
-                            } else {
-                                err = "Deferred credentials not supported"
-                            }
-                        }
+                    // The SDK checks the callback's `state` and `iss` before
+                    // using its code, and reports error responses.
+                    val token = waiting.proceedWithCallbackUrl(httpClient, redirectUri.toString())
+                    val result = exchangeCredentials(
+                        httpClient, oid4vciClient, clientId, credentialIssuer, signer,
+                        token, credentialOffer.credentialConfigurationIds()
+                    )
+                    if (result.isNotEmpty()) {
+                        credentials = result
+                    } else {
+                        err = "Deferred credentials not supported"
                     }
                 }
             }
