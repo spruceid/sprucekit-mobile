@@ -12388,11 +12388,14 @@ public protocol Oid4vpSessionProtocol: AnyObject, Sendable {
      * accepted v1 [`VerifierAuthentication::X509Unverified`] `x509_san_dns`
      * verifier names the host its response goes to ([`Self::domain`]).
      *
-     * Draft 18 and draft 13 sessions refuse an X.509 `client_id_scheme`
-     * with [`Oid4vpFacadeError::UntrustedVerifier`] (the SDK does not check
-     * the signature of a pre-parsed or draft 13 request object), so they never
-     * report [`VerifierAuthentication::X509Unverified`] or
-     * [`VerifierAuthentication::X509TrustedChain`].
+     * Draft 18 and draft 13 sessions never report
+     * [`VerifierAuthentication::X509Unverified`] or
+     * [`VerifierAuthentication::X509TrustedChain`]: a request with an X.509
+     * `client_id_scheme` is refused. A draft 13 request and a pre-parsed
+     * draft 18 request fail with [`Oid4vpFacadeError::UntrustedVerifier`] (the
+     * SDK does not check their signature). A draft 18 request by URL fails
+     * with [`Oid4vpFacadeError::Draft18`] `RequestValidation`, because the
+     * draft 18 holder supports no X.509 scheme.
      */
     func verifierAuthentication()  -> VerifierAuthentication
     
@@ -12624,11 +12627,14 @@ open func submitPermissionResponse(response: Oid4vpPermissionResponse)async thro
      * accepted v1 [`VerifierAuthentication::X509Unverified`] `x509_san_dns`
      * verifier names the host its response goes to ([`Self::domain`]).
      *
-     * Draft 18 and draft 13 sessions refuse an X.509 `client_id_scheme`
-     * with [`Oid4vpFacadeError::UntrustedVerifier`] (the SDK does not check
-     * the signature of a pre-parsed or draft 13 request object), so they never
-     * report [`VerifierAuthentication::X509Unverified`] or
-     * [`VerifierAuthentication::X509TrustedChain`].
+     * Draft 18 and draft 13 sessions never report
+     * [`VerifierAuthentication::X509Unverified`] or
+     * [`VerifierAuthentication::X509TrustedChain`]: a request with an X.509
+     * `client_id_scheme` is refused. A draft 13 request and a pre-parsed
+     * draft 18 request fail with [`Oid4vpFacadeError::UntrustedVerifier`] (the
+     * SDK does not check their signature). A draft 18 request by URL fails
+     * with [`Oid4vpFacadeError::Draft18`] `RequestValidation`, because the
+     * draft 18 holder supports no X.509 scheme.
      */
 open func verifierAuthentication() -> VerifierAuthentication  {
     return try!  FfiConverterTypeVerifierAuthentication_lift(try! rustCall() {
@@ -39429,7 +39435,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_submit_permission_response() != 29028) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_verifier_authentication() != 55161) {
+    if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_verifier_authentication() != 17131) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_version() != 55766) {

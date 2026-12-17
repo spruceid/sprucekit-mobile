@@ -128,6 +128,26 @@ func deepHashOid4vpMdoc(value: Any?, hasher: inout Hasher) {
 
     
 
+/// How the holder authenticated the verifier of a request.
+///
+/// - [x509TrustedChain] The verifier uses an X.509 Client Identifier Prefix
+///   (`x509_san_dns`, `x509_hash`) and its certificate chain leads to one of
+///   the `trustedVerifierRoots` given to `initialize`. Only in this case may
+///   [Oid4vpMdocRequestInfo.requestedBy] be shown as the verifier's
+///   authenticated name.
+/// - [x509Unverified] The verifier uses an X.509 prefix, but its chain does
+///   not lead to a trusted root (or no roots were given). The request was
+///   accepted only because the response goes to the host its certificate
+///   names (OID4VP 1.0 §5.9.3). Treat the verifier as unauthenticated: name
+///   it by the host its response goes to.
+/// - [notX509] Any other Client Identifier Prefix, which this value does not
+///   judge.
+enum Oid4vpMdocVerifierAuthentication: Int {
+  case x509TrustedChain = 0
+  case x509Unverified = 1
+  case notX509 = 2
+}
+
 /// A field requested by the verifier for mDoc presentation
 ///
 /// Generated class from Pigeon that represents data sent in messages.
@@ -228,26 +248,40 @@ struct RequestMatch180137Data: Hashable {
 ///
 /// Generated class from Pigeon that represents data sent in messages.
 struct Oid4vpMdocRequestInfo: Hashable {
-  /// Name of the verifier requesting the credential
+  /// The verifier's Client Identifier as the request gives it, prefix
+  /// included (for example `x509_san_dns:verifier.example`).
+  ///
+  /// Show it as the verifier's authenticated name only for
+  /// [Oid4vpMdocVerifierAuthentication.x509TrustedChain]. For
+  /// [Oid4vpMdocVerifierAuthentication.x509Unverified], name the verifier by
+  /// the host after the `x509_san_dns:` prefix: the response goes to that
+  /// host.
   var requestedBy: String? = nil
   /// List of matching credentials
   var matches: [RequestMatch180137Data]
+  /// How the verifier was authenticated. Show [requestedBy] as the verifier's
+  /// authenticated name only for
+  /// [Oid4vpMdocVerifierAuthentication.x509TrustedChain].
+  var verifierAuthentication: Oid4vpMdocVerifierAuthentication
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
   static func fromList(_ pigeonVar_list: [Any?]) -> Oid4vpMdocRequestInfo? {
     let requestedBy: String? = nilOrValue(pigeonVar_list[0])
     let matches = pigeonVar_list[1] as! [RequestMatch180137Data]
+    let verifierAuthentication = pigeonVar_list[2] as! Oid4vpMdocVerifierAuthentication
 
     return Oid4vpMdocRequestInfo(
       requestedBy: requestedBy,
-      matches: matches
+      matches: matches,
+      verifierAuthentication: verifierAuthentication
     )
   }
   func toList() -> [Any?] {
     return [
       requestedBy,
       matches,
+      verifierAuthentication,
     ]
   }
   static func == (lhs: Oid4vpMdocRequestInfo, rhs: Oid4vpMdocRequestInfo) -> Bool {
@@ -390,18 +424,24 @@ private class Oid4vpMdocPigeonCodecReader: FlutterStandardReader {
   override func readValue(ofType type: UInt8) -> Any? {
     switch type {
     case 129:
-      return RequestedField180137Data.fromList(self.readValue() as! [Any?])
+      let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)
+      if let enumResultAsInt = enumResultAsInt {
+        return Oid4vpMdocVerifierAuthentication(rawValue: enumResultAsInt)
+      }
+      return nil
     case 130:
-      return RequestMatch180137Data.fromList(self.readValue() as! [Any?])
+      return RequestedField180137Data.fromList(self.readValue() as! [Any?])
     case 131:
-      return Oid4vpMdocRequestInfo.fromList(self.readValue() as! [Any?])
+      return RequestMatch180137Data.fromList(self.readValue() as! [Any?])
     case 132:
-      return Oid4vpMdocSuccess.fromList(self.readValue() as! [Any?])
+      return Oid4vpMdocRequestInfo.fromList(self.readValue() as! [Any?])
     case 133:
-      return Oid4vpMdocError.fromList(self.readValue() as! [Any?])
+      return Oid4vpMdocSuccess.fromList(self.readValue() as! [Any?])
     case 134:
-      return ProcessRequestSuccess.fromList(self.readValue() as! [Any?])
+      return Oid4vpMdocError.fromList(self.readValue() as! [Any?])
     case 135:
+      return ProcessRequestSuccess.fromList(self.readValue() as! [Any?])
+    case 136:
       return ProcessRequestError.fromList(self.readValue() as! [Any?])
     default:
       return super.readValue(ofType: type)
@@ -411,26 +451,29 @@ private class Oid4vpMdocPigeonCodecReader: FlutterStandardReader {
 
 private class Oid4vpMdocPigeonCodecWriter: FlutterStandardWriter {
   override func writeValue(_ value: Any) {
-    if let value = value as? RequestedField180137Data {
+    if let value = value as? Oid4vpMdocVerifierAuthentication {
       super.writeByte(129)
-      super.writeValue(value.toList())
-    } else if let value = value as? RequestMatch180137Data {
+      super.writeValue(value.rawValue)
+    } else if let value = value as? RequestedField180137Data {
       super.writeByte(130)
       super.writeValue(value.toList())
-    } else if let value = value as? Oid4vpMdocRequestInfo {
+    } else if let value = value as? RequestMatch180137Data {
       super.writeByte(131)
       super.writeValue(value.toList())
-    } else if let value = value as? Oid4vpMdocSuccess {
+    } else if let value = value as? Oid4vpMdocRequestInfo {
       super.writeByte(132)
       super.writeValue(value.toList())
-    } else if let value = value as? Oid4vpMdocError {
+    } else if let value = value as? Oid4vpMdocSuccess {
       super.writeByte(133)
       super.writeValue(value.toList())
-    } else if let value = value as? ProcessRequestSuccess {
+    } else if let value = value as? Oid4vpMdocError {
       super.writeByte(134)
       super.writeValue(value.toList())
-    } else if let value = value as? ProcessRequestError {
+    } else if let value = value as? ProcessRequestSuccess {
       super.writeByte(135)
+      super.writeValue(value.toList())
+    } else if let value = value as? ProcessRequestError {
+      super.writeByte(136)
       super.writeValue(value.toList())
     } else {
       super.writeValue(value)
@@ -463,12 +506,28 @@ protocol Oid4vpMdoc {
   /// Initialize the handler with mDoc credentials from credential packs
   ///
   /// @param credentialPackIds List of credential pack IDs containing mDocs
+  /// @param trustedVerifierRoots PEM CA certificates of the verifiers to
+  ///   trust for requests signed with X.509 (`x509_san_dns`, `x509_hash`).
+  ///   An entry may hold several certificates. Null or empty means that no
+  ///   certificate is trusted: an `x509_san_dns` request is then accepted only
+  ///   when its response goes to the host its certificate names, and is
+  ///   reported as [Oid4vpMdocVerifierAuthentication.x509Unverified]; an
+  ///   `x509_hash` request is refused. An entry that is empty or is not a PEM
+  ///   certificate fails with an [Oid4vpMdocError], and no handler is left set
+  ///   up.
   /// @return Result indicating success or error
-  func initialize(credentialPackIds: [String], completion: @escaping (Result<Oid4vpMdocResult, Error>) -> Void)
+  ///
+  /// Each call replaces the handler and ends the current request, also when
+  /// it fails.
+  func initialize(credentialPackIds: [String], trustedVerifierRoots: [String]?, completion: @escaping (Result<Oid4vpMdocResult, Error>) -> Void)
   /// Process an authorization request URL
   ///
   /// @param url The authorization request URL (mdoc-openid4vp://...)
-  /// @return ProcessRequestResult with matching credentials on success
+  /// @return ProcessRequestResult with matching credentials on success. A
+  ///   request the handler refuses, for example an X.509 verifier whose
+  ///   certificate is not trusted, is a [ProcessRequestError] and nothing is
+  ///   sent to the verifier. So is a request that is still being processed
+  ///   when a newer one, `initialize` or `cancel` is called.
   func processRequest(url: String, completion: @escaping (Result<ProcessRequestResult, Error>) -> Void)
   /// Submit the presentation response
   ///
@@ -489,13 +548,26 @@ class Oid4vpMdocSetup {
     /// Initialize the handler with mDoc credentials from credential packs
     ///
     /// @param credentialPackIds List of credential pack IDs containing mDocs
+    /// @param trustedVerifierRoots PEM CA certificates of the verifiers to
+    ///   trust for requests signed with X.509 (`x509_san_dns`, `x509_hash`).
+    ///   An entry may hold several certificates. Null or empty means that no
+    ///   certificate is trusted: an `x509_san_dns` request is then accepted only
+    ///   when its response goes to the host its certificate names, and is
+    ///   reported as [Oid4vpMdocVerifierAuthentication.x509Unverified]; an
+    ///   `x509_hash` request is refused. An entry that is empty or is not a PEM
+    ///   certificate fails with an [Oid4vpMdocError], and no handler is left set
+    ///   up.
     /// @return Result indicating success or error
+    ///
+    /// Each call replaces the handler and ends the current request, also when
+    /// it fails.
     let initializeChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.sprucekit_mobile.Oid4vpMdoc.initialize\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
       initializeChannel.setMessageHandler { message, reply in
         let args = message as! [Any?]
         let credentialPackIdsArg = args[0] as! [String]
-        api.initialize(credentialPackIds: credentialPackIdsArg) { result in
+        let trustedVerifierRootsArg: [String]? = nilOrValue(args[1])
+        api.initialize(credentialPackIds: credentialPackIdsArg, trustedVerifierRoots: trustedVerifierRootsArg) { result in
           switch result {
           case .success(let res):
             reply(wrapResult(res))
@@ -510,7 +582,11 @@ class Oid4vpMdocSetup {
     /// Process an authorization request URL
     ///
     /// @param url The authorization request URL (mdoc-openid4vp://...)
-    /// @return ProcessRequestResult with matching credentials on success
+    /// @return ProcessRequestResult with matching credentials on success. A
+    ///   request the handler refuses, for example an X.509 verifier whose
+    ///   certificate is not trusted, is a [ProcessRequestError] and nothing is
+    ///   sent to the verifier. So is a request that is still being processed
+    ///   when a newer one, `initialize` or `cancel` is called.
     let processRequestChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.sprucekit_mobile.Oid4vpMdoc.processRequest\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
       processRequestChannel.setMessageHandler { message, reply in

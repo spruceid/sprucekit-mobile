@@ -284,6 +284,35 @@ interface DcApi {
    */
   fun unregisterCredentials(credentialIds: List<String>, callback: (Result<DcApiResult>) -> Unit)
   /**
+   * Set the PEM CA certificates of the verifiers that the Android DC API
+   * activity (`GetCredentialActivity`) trusts for requests signed with X.509
+   * (`x509_san_dns`, `x509_hash`).
+   *
+   * The activity is started by the system without Flutter, so it reads the
+   * list this call stores in the app's private storage (not backed up).
+   *
+   * - Each call replaces the whole stored list. An empty list clears it.
+   * - The certificates are checked first. An entry that is empty or not a
+   *   PEM certificate returns [DcApiError] and keeps the stored list as it
+   *   was. An entry may hold several certificates.
+   * - [DcApiSuccess] means the list is stored.
+   * - Call it on every app start, before the rest of the DC API setup, with
+   *   the same roots as `Oid4vp.createHolder` and `Oid4vpMdoc.initialize`.
+   *   A root removed in an app update stays trusted by the activity until
+   *   the app has run this call once.
+   * - Without a stored list, no certificate is trusted: an `x509_san_dns`
+   *   verifier is shown as unverified, and an X.509 request that needs a
+   *   trusted chain is refused.
+   *
+   * On iOS: checks the certificates in the same way, stores nothing, and
+   * returns [DcApiSuccess] or [DcApiError]. The iOS extension handles
+   * ISO 18013-7 Annex C requests, which don't use these roots.
+   *
+   * @param trustedVerifierRoots PEM CA certificates
+   * @return DcApiResult indicating success or error
+   */
+  fun setTrustedVerifierRoots(trustedVerifierRoots: List<String>, callback: (Result<DcApiResult>) -> Unit)
+  /**
    * Get information about registered credentials
    *
    * @return List of registered credential info
@@ -354,6 +383,26 @@ interface DcApi {
             val args = message as List<Any?>
             val credentialIdsArg = args[0] as List<String>
             api.unregisterCredentials(credentialIdsArg) { result: Result<DcApiResult> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(DcApiPigeonUtils.wrapError(error))
+              } else {
+                val data = result.getOrNull()
+                reply.reply(DcApiPigeonUtils.wrapResult(data))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.sprucekit_mobile.DcApi.setTrustedVerifierRoots$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val trustedVerifierRootsArg = args[0] as List<String>
+            api.setTrustedVerifierRoots(trustedVerifierRootsArg) { result: Result<DcApiResult> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(DcApiPigeonUtils.wrapError(error))

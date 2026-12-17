@@ -189,6 +189,26 @@ enum Oid4vpVersion: Int {
   case draft13 = 2
 }
 
+/// How the holder authenticated the verifier of a request.
+///
+/// - [x509TrustedChain] The verifier uses an X.509 Client Identifier Prefix
+///   (`x509_san_dns`, `x509_hash`; draft 18 `x509_san_dns`, `x509_san_uri`)
+///   and its certificate chain leads to one of the `trustedVerifierRoots`
+///   given to `createHolder`. Only in this case may the verifier's name be
+///   shown as authenticated.
+/// - [x509Unverified] The verifier uses an X.509 prefix, but its chain does
+///   not lead to a trusted root (or no roots were given). The request was
+///   accepted only because the response goes to the host its certificate
+///   names (OID4VP 1.0 §5.9.3). Treat the verifier as unauthenticated: name
+///   it by the host its response goes to, not by its `clientId`.
+/// - [notX509] Any other Client Identifier Prefix, which this value does not
+///   judge.
+enum Oid4vpVerifierAuthentication: Int {
+  case x509TrustedChain = 0
+  case x509Unverified = 1
+  case notX509 = 2
+}
+
 /// Options for creating the permission response
 ///
 /// Generated class from Pigeon that represents data sent in messages.
@@ -390,6 +410,10 @@ struct PermissionRequestInfo: Hashable {
   var purpose: String? = nil
   var isMultiCredentialSelection: Bool
   var isMultiCredentialMatching: Bool
+  /// How the verifier was authenticated. Show [clientId] as the verifier's
+  /// authenticated name only for
+  /// [Oid4vpVerifierAuthentication.x509TrustedChain].
+  var verifierAuthentication: Oid4vpVerifierAuthentication
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -399,13 +423,15 @@ struct PermissionRequestInfo: Hashable {
     let purpose: String? = nilOrValue(pigeonVar_list[2])
     let isMultiCredentialSelection = pigeonVar_list[3] as! Bool
     let isMultiCredentialMatching = pigeonVar_list[4] as! Bool
+    let verifierAuthentication = pigeonVar_list[5] as! Oid4vpVerifierAuthentication
 
     return PermissionRequestInfo(
       clientId: clientId,
       domain: domain,
       purpose: purpose,
       isMultiCredentialSelection: isMultiCredentialSelection,
-      isMultiCredentialMatching: isMultiCredentialMatching
+      isMultiCredentialMatching: isMultiCredentialMatching,
+      verifierAuthentication: verifierAuthentication
     )
   }
   func toList() -> [Any?] {
@@ -415,13 +441,14 @@ struct PermissionRequestInfo: Hashable {
       purpose,
       isMultiCredentialSelection,
       isMultiCredentialMatching,
+      verifierAuthentication,
     ]
   }
   static func == (lhs: PermissionRequestInfo, rhs: PermissionRequestInfo) -> Bool {
     if Swift.type(of: lhs) != Swift.type(of: rhs) {
       return false
     }
-    return deepEqualsOid4vp(lhs.clientId, rhs.clientId) && deepEqualsOid4vp(lhs.domain, rhs.domain) && deepEqualsOid4vp(lhs.purpose, rhs.purpose) && deepEqualsOid4vp(lhs.isMultiCredentialSelection, rhs.isMultiCredentialSelection) && deepEqualsOid4vp(lhs.isMultiCredentialMatching, rhs.isMultiCredentialMatching)
+    return deepEqualsOid4vp(lhs.clientId, rhs.clientId) && deepEqualsOid4vp(lhs.domain, rhs.domain) && deepEqualsOid4vp(lhs.purpose, rhs.purpose) && deepEqualsOid4vp(lhs.isMultiCredentialSelection, rhs.isMultiCredentialSelection) && deepEqualsOid4vp(lhs.isMultiCredentialMatching, rhs.isMultiCredentialMatching) && deepEqualsOid4vp(lhs.verifierAuthentication, rhs.verifierAuthentication)
   }
 
   func hash(into hasher: inout Hasher) {
@@ -431,6 +458,7 @@ struct PermissionRequestInfo: Hashable {
     deepHashOid4vp(value: purpose, hasher: &hasher)
     deepHashOid4vp(value: isMultiCredentialSelection, hasher: &hasher)
     deepHashOid4vp(value: isMultiCredentialMatching, hasher: &hasher)
+    deepHashOid4vp(value: verifierAuthentication, hasher: &hasher)
   }
 }
 
@@ -741,28 +769,34 @@ private class Oid4vpPigeonCodecReader: FlutterStandardReader {
       }
       return nil
     case 130:
-      return ResponseOptions.fromList(self.readValue() as! [Any?])
+      let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)
+      if let enumResultAsInt = enumResultAsInt {
+        return Oid4vpVerifierAuthentication(rawValue: enumResultAsInt)
+      }
+      return nil
     case 131:
-      return RequestedFieldData.fromList(self.readValue() as! [Any?])
+      return ResponseOptions.fromList(self.readValue() as! [Any?])
     case 132:
-      return PresentableCredentialKey.fromList(self.readValue() as! [Any?])
+      return RequestedFieldData.fromList(self.readValue() as! [Any?])
     case 133:
-      return PresentableCredentialData.fromList(self.readValue() as! [Any?])
+      return PresentableCredentialKey.fromList(self.readValue() as! [Any?])
     case 134:
-      return PermissionRequestInfo.fromList(self.readValue() as! [Any?])
+      return PresentableCredentialData.fromList(self.readValue() as! [Any?])
     case 135:
-      return Oid4vpSuccess.fromList(self.readValue() as! [Any?])
+      return PermissionRequestInfo.fromList(self.readValue() as! [Any?])
     case 136:
-      return Oid4vpError.fromList(self.readValue() as! [Any?])
+      return Oid4vpSuccess.fromList(self.readValue() as! [Any?])
     case 137:
-      return HandleAuthRequestSuccess.fromList(self.readValue() as! [Any?])
+      return Oid4vpError.fromList(self.readValue() as! [Any?])
     case 138:
-      return HandleAuthRequestError.fromList(self.readValue() as! [Any?])
+      return HandleAuthRequestSuccess.fromList(self.readValue() as! [Any?])
     case 139:
-      return CredentialQueryGroupData.fromList(self.readValue() as! [Any?])
+      return HandleAuthRequestError.fromList(self.readValue() as! [Any?])
     case 140:
-      return CredentialRequirementData.fromList(self.readValue() as! [Any?])
+      return CredentialQueryGroupData.fromList(self.readValue() as! [Any?])
     case 141:
+      return CredentialRequirementData.fromList(self.readValue() as! [Any?])
+    case 142:
       return DynamicOfferData.fromList(self.readValue() as! [Any?])
     default:
       return super.readValue(ofType: type)
@@ -775,41 +809,44 @@ private class Oid4vpPigeonCodecWriter: FlutterStandardWriter {
     if let value = value as? Oid4vpVersion {
       super.writeByte(129)
       super.writeValue(value.rawValue)
-    } else if let value = value as? ResponseOptions {
+    } else if let value = value as? Oid4vpVerifierAuthentication {
       super.writeByte(130)
-      super.writeValue(value.toList())
-    } else if let value = value as? RequestedFieldData {
+      super.writeValue(value.rawValue)
+    } else if let value = value as? ResponseOptions {
       super.writeByte(131)
       super.writeValue(value.toList())
-    } else if let value = value as? PresentableCredentialKey {
+    } else if let value = value as? RequestedFieldData {
       super.writeByte(132)
       super.writeValue(value.toList())
-    } else if let value = value as? PresentableCredentialData {
+    } else if let value = value as? PresentableCredentialKey {
       super.writeByte(133)
       super.writeValue(value.toList())
-    } else if let value = value as? PermissionRequestInfo {
+    } else if let value = value as? PresentableCredentialData {
       super.writeByte(134)
       super.writeValue(value.toList())
-    } else if let value = value as? Oid4vpSuccess {
+    } else if let value = value as? PermissionRequestInfo {
       super.writeByte(135)
       super.writeValue(value.toList())
-    } else if let value = value as? Oid4vpError {
+    } else if let value = value as? Oid4vpSuccess {
       super.writeByte(136)
       super.writeValue(value.toList())
-    } else if let value = value as? HandleAuthRequestSuccess {
+    } else if let value = value as? Oid4vpError {
       super.writeByte(137)
       super.writeValue(value.toList())
-    } else if let value = value as? HandleAuthRequestError {
+    } else if let value = value as? HandleAuthRequestSuccess {
       super.writeByte(138)
       super.writeValue(value.toList())
-    } else if let value = value as? CredentialQueryGroupData {
+    } else if let value = value as? HandleAuthRequestError {
       super.writeByte(139)
       super.writeValue(value.toList())
-    } else if let value = value as? CredentialRequirementData {
+    } else if let value = value as? CredentialQueryGroupData {
       super.writeByte(140)
       super.writeValue(value.toList())
-    } else if let value = value as? DynamicOfferData {
+    } else if let value = value as? CredentialRequirementData {
       super.writeByte(141)
+      super.writeValue(value.toList())
+    } else if let value = value as? DynamicOfferData {
+      super.writeByte(142)
       super.writeValue(value.toList())
     } else {
       super.writeValue(value)
@@ -844,7 +881,18 @@ protocol Oid4vp {
   /// @param trustedDids List of trusted DIDs for verification
   /// @param keyId The key identifier for signing (will create if doesn't exist)
   /// @param contextMap Optional JSON-LD context map
-  func createHolder(credentialPackIds: [String], trustedDids: [String], keyId: String, contextMap: [String: String]?, completion: @escaping (Result<Oid4vpResult, Error>) -> Void)
+  /// @param trustedVerifierRoots PEM CA certificates of the verifiers to
+  ///   trust for requests signed with X.509 (`x509_san_dns`, `x509_hash`).
+  ///   An entry may hold several certificates. Null or empty means that no
+  ///   certificate is trusted: an `x509_san_dns` request is then accepted only
+  ///   when its response goes to the host its certificate names, and is
+  ///   reported as [Oid4vpVerifierAuthentication.x509Unverified]; an
+  ///   `x509_hash` request is refused. An entry that is empty or is not a PEM
+  ///   certificate fails with an [Oid4vpError], and no holder is left set up.
+  ///
+  /// Each call replaces the holder and ends the current session, also when it
+  /// fails.
+  func createHolder(credentialPackIds: [String], trustedDids: [String], keyId: String, contextMap: [String: String]?, trustedVerifierRoots: [String]?, completion: @escaping (Result<Oid4vpResult, Error>) -> Void)
   /// Handle an authorization request URL
   ///
   /// @param url The authorization request URL (e.g., "openid4vp://...")
@@ -854,7 +902,12 @@ protocol Oid4vp {
   ///   selected — and never consumes a single-use `request_uri` on a wrong-version
   ///   fetch. Supplying both [Oid4vpVersion.draft13] and [Oid4vpVersion.draft18]
   ///   is rejected.
-  /// @return HandleAuthRequestResult with matching credentials on success
+  /// @return HandleAuthRequestResult with matching credentials on success. A
+  ///   request the holder refuses, for example an X.509 verifier whose
+  ///   certificate is not trusted, is a [HandleAuthRequestError] and nothing
+  ///   is sent to the verifier. So is a request that is still being handled
+  ///   when a newer one, `createHolder`, `cancel` or `denyPermission` is
+  ///   called.
   func handleAuthorizationRequest(url: String, supportedVersions: [Oid4vpVersion], completion: @escaping (Result<HandleAuthRequestResult, Error>) -> Void)
   /// Get requested fields for a credential
   ///
@@ -913,6 +966,17 @@ class Oid4vpSetup {
     /// @param trustedDids List of trusted DIDs for verification
     /// @param keyId The key identifier for signing (will create if doesn't exist)
     /// @param contextMap Optional JSON-LD context map
+    /// @param trustedVerifierRoots PEM CA certificates of the verifiers to
+    ///   trust for requests signed with X.509 (`x509_san_dns`, `x509_hash`).
+    ///   An entry may hold several certificates. Null or empty means that no
+    ///   certificate is trusted: an `x509_san_dns` request is then accepted only
+    ///   when its response goes to the host its certificate names, and is
+    ///   reported as [Oid4vpVerifierAuthentication.x509Unverified]; an
+    ///   `x509_hash` request is refused. An entry that is empty or is not a PEM
+    ///   certificate fails with an [Oid4vpError], and no holder is left set up.
+    ///
+    /// Each call replaces the holder and ends the current session, also when it
+    /// fails.
     let createHolderChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.sprucekit_mobile.Oid4vp.createHolder\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
       createHolderChannel.setMessageHandler { message, reply in
@@ -921,7 +985,8 @@ class Oid4vpSetup {
         let trustedDidsArg = args[1] as! [String]
         let keyIdArg = args[2] as! String
         let contextMapArg: [String: String]? = nilOrValue(args[3])
-        api.createHolder(credentialPackIds: credentialPackIdsArg, trustedDids: trustedDidsArg, keyId: keyIdArg, contextMap: contextMapArg) { result in
+        let trustedVerifierRootsArg: [String]? = nilOrValue(args[4])
+        api.createHolder(credentialPackIds: credentialPackIdsArg, trustedDids: trustedDidsArg, keyId: keyIdArg, contextMap: contextMapArg, trustedVerifierRoots: trustedVerifierRootsArg) { result in
           switch result {
           case .success(let res):
             reply(wrapResult(res))
@@ -942,7 +1007,12 @@ class Oid4vpSetup {
     ///   selected — and never consumes a single-use `request_uri` on a wrong-version
     ///   fetch. Supplying both [Oid4vpVersion.draft13] and [Oid4vpVersion.draft18]
     ///   is rejected.
-    /// @return HandleAuthRequestResult with matching credentials on success
+    /// @return HandleAuthRequestResult with matching credentials on success. A
+    ///   request the holder refuses, for example an X.509 verifier whose
+    ///   certificate is not trusted, is a [HandleAuthRequestError] and nothing
+    ///   is sent to the verifier. So is a request that is still being handled
+    ///   when a newer one, `createHolder`, `cancel` or `denyPermission` is
+    ///   called.
     let handleAuthorizationRequestChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.sprucekit_mobile.Oid4vp.handleAuthorizationRequest\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
       handleAuthorizationRequestChannel.setMessageHandler { message, reply in

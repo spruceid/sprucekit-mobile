@@ -26,6 +26,22 @@ import 'package:pigeon/pigeon.dart';
 /// rejects that combination instead of risking a wrong-version fetch.
 enum Oid4vpVersion { v1, draft18, draft13 }
 
+/// How the holder authenticated the verifier of a request.
+///
+/// - [x509TrustedChain] The verifier uses an X.509 Client Identifier Prefix
+///   (`x509_san_dns`, `x509_hash`; draft 18 `x509_san_dns`, `x509_san_uri`)
+///   and its certificate chain leads to one of the `trustedVerifierRoots`
+///   given to `createHolder`. Only in this case may the verifier's name be
+///   shown as authenticated.
+/// - [x509Unverified] The verifier uses an X.509 prefix, but its chain does
+///   not lead to a trusted root (or no roots were given). The request was
+///   accepted only because the response goes to the host its certificate
+///   names (OID4VP 1.0 §5.9.3). Treat the verifier as unauthenticated: name
+///   it by the host its response goes to, not by its `clientId`.
+/// - [notX509] Any other Client Identifier Prefix, which this value does not
+///   judge.
+enum Oid4vpVerifierAuthentication { x509TrustedChain, x509Unverified, notX509 }
+
 /// Options for creating the permission response
 class ResponseOptions {
   bool forceArraySerialization;
@@ -98,12 +114,18 @@ class PermissionRequestInfo {
   bool isMultiCredentialSelection;
   bool isMultiCredentialMatching;
 
+  /// How the verifier was authenticated. Show [clientId] as the verifier's
+  /// authenticated name only for
+  /// [Oid4vpVerifierAuthentication.x509TrustedChain].
+  Oid4vpVerifierAuthentication verifierAuthentication;
+
   PermissionRequestInfo({
     this.clientId,
     this.domain,
     this.purpose,
     required this.isMultiCredentialSelection,
     required this.isMultiCredentialMatching,
+    required this.verifierAuthentication,
   });
 }
 
@@ -206,13 +228,25 @@ abstract class Oid4vp {
   /// @param trustedDids List of trusted DIDs for verification
   /// @param keyId The key identifier for signing (will create if doesn't exist)
   /// @param contextMap Optional JSON-LD context map
+  /// @param trustedVerifierRoots PEM CA certificates of the verifiers to
+  ///   trust for requests signed with X.509 (`x509_san_dns`, `x509_hash`).
+  ///   An entry may hold several certificates. Null or empty means that no
+  ///   certificate is trusted: an `x509_san_dns` request is then accepted only
+  ///   when its response goes to the host its certificate names, and is
+  ///   reported as [Oid4vpVerifierAuthentication.x509Unverified]; an
+  ///   `x509_hash` request is refused. An entry that is empty or is not a PEM
+  ///   certificate fails with an [Oid4vpError], and no holder is left set up.
+  ///
+  /// Each call replaces the holder and ends the current session, also when it
+  /// fails.
   @async
   Oid4vpResult createHolder(
     List<String> credentialPackIds,
     List<String> trustedDids,
     String keyId,
-    Map<String, String>? contextMap,
-  );
+    Map<String, String>? contextMap, {
+    List<String>? trustedVerifierRoots,
+  });
 
   /// Handle an authorization request URL
   ///
@@ -223,7 +257,12 @@ abstract class Oid4vp {
   ///   selected — and never consumes a single-use `request_uri` on a wrong-version
   ///   fetch. Supplying both [Oid4vpVersion.draft13] and [Oid4vpVersion.draft18]
   ///   is rejected.
-  /// @return HandleAuthRequestResult with matching credentials on success
+  /// @return HandleAuthRequestResult with matching credentials on success. A
+  ///   request the holder refuses, for example an X.509 verifier whose
+  ///   certificate is not trusted, is a [HandleAuthRequestError] and nothing
+  ///   is sent to the verifier. So is a request that is still being handled
+  ///   when a newer one, `createHolder`, `cancel` or `denyPermission` is
+  ///   called.
   @async
   HandleAuthRequestResult handleAuthorizationRequest(
     String url,

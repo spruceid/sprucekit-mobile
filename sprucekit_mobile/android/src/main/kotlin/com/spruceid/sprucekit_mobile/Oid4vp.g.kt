@@ -216,6 +216,34 @@ enum class Oid4vpVersion(val raw: Int) {
 }
 
 /**
+ * How the holder authenticated the verifier of a request.
+ *
+ * - [x509TrustedChain] The verifier uses an X.509 Client Identifier Prefix
+ *   (`x509_san_dns`, `x509_hash`; draft 18 `x509_san_dns`, `x509_san_uri`)
+ *   and its certificate chain leads to one of the `trustedVerifierRoots`
+ *   given to `createHolder`. Only in this case may the verifier's name be
+ *   shown as authenticated.
+ * - [x509Unverified] The verifier uses an X.509 prefix, but its chain does
+ *   not lead to a trusted root (or no roots were given). The request was
+ *   accepted only because the response goes to the host its certificate
+ *   names (OID4VP 1.0 §5.9.3). Treat the verifier as unauthenticated: name
+ *   it by the host its response goes to, not by its `clientId`.
+ * - [notX509] Any other Client Identifier Prefix, which this value does not
+ *   judge.
+ */
+enum class Oid4vpVerifierAuthentication(val raw: Int) {
+  X509TRUSTED_CHAIN(0),
+  X509UNVERIFIED(1),
+  NOT_X509(2);
+
+  companion object {
+    fun ofRaw(raw: Int): Oid4vpVerifierAuthentication? {
+      return values().firstOrNull { it.raw == raw }
+    }
+  }
+}
+
+/**
  * Options for creating the permission response
  *
  * Generated class from Pigeon that represents data sent in messages.
@@ -427,7 +455,13 @@ data class PermissionRequestInfo (
   val domain: String? = null,
   val purpose: String? = null,
   val isMultiCredentialSelection: Boolean,
-  val isMultiCredentialMatching: Boolean
+  val isMultiCredentialMatching: Boolean,
+  /**
+   * How the verifier was authenticated. Show [clientId] as the verifier's
+   * authenticated name only for
+   * [Oid4vpVerifierAuthentication.x509TrustedChain].
+   */
+  val verifierAuthentication: Oid4vpVerifierAuthentication
 )
  {
   companion object {
@@ -437,7 +471,8 @@ data class PermissionRequestInfo (
       val purpose = pigeonVar_list[2] as String?
       val isMultiCredentialSelection = pigeonVar_list[3] as Boolean
       val isMultiCredentialMatching = pigeonVar_list[4] as Boolean
-      return PermissionRequestInfo(clientId, domain, purpose, isMultiCredentialSelection, isMultiCredentialMatching)
+      val verifierAuthentication = pigeonVar_list[5] as Oid4vpVerifierAuthentication
+      return PermissionRequestInfo(clientId, domain, purpose, isMultiCredentialSelection, isMultiCredentialMatching, verifierAuthentication)
     }
   }
   fun toList(): List<Any?> {
@@ -447,6 +482,7 @@ data class PermissionRequestInfo (
       purpose,
       isMultiCredentialSelection,
       isMultiCredentialMatching,
+      verifierAuthentication,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -457,7 +493,7 @@ data class PermissionRequestInfo (
       return true
     }
     val other = other as PermissionRequestInfo
-    return Oid4vpPigeonUtils.deepEquals(this.clientId, other.clientId) && Oid4vpPigeonUtils.deepEquals(this.domain, other.domain) && Oid4vpPigeonUtils.deepEquals(this.purpose, other.purpose) && Oid4vpPigeonUtils.deepEquals(this.isMultiCredentialSelection, other.isMultiCredentialSelection) && Oid4vpPigeonUtils.deepEquals(this.isMultiCredentialMatching, other.isMultiCredentialMatching)
+    return Oid4vpPigeonUtils.deepEquals(this.clientId, other.clientId) && Oid4vpPigeonUtils.deepEquals(this.domain, other.domain) && Oid4vpPigeonUtils.deepEquals(this.purpose, other.purpose) && Oid4vpPigeonUtils.deepEquals(this.isMultiCredentialSelection, other.isMultiCredentialSelection) && Oid4vpPigeonUtils.deepEquals(this.isMultiCredentialMatching, other.isMultiCredentialMatching) && Oid4vpPigeonUtils.deepEquals(this.verifierAuthentication, other.verifierAuthentication)
   }
 
   override fun hashCode(): Int {
@@ -467,6 +503,7 @@ data class PermissionRequestInfo (
     result = 31 * result + Oid4vpPigeonUtils.deepHash(this.purpose)
     result = 31 * result + Oid4vpPigeonUtils.deepHash(this.isMultiCredentialSelection)
     result = 31 * result + Oid4vpPigeonUtils.deepHash(this.isMultiCredentialMatching)
+    result = 31 * result + Oid4vpPigeonUtils.deepHash(this.verifierAuthentication)
     return result
   }
 }
@@ -803,61 +840,66 @@ private open class Oid4vpPigeonCodec : StandardMessageCodec() {
         }
       }
       130.toByte() -> {
-        return (readValue(buffer) as? List<Any?>)?.let {
-          ResponseOptions.fromList(it)
+        return (readValue(buffer) as Long?)?.let {
+          Oid4vpVerifierAuthentication.ofRaw(it.toInt())
         }
       }
       131.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          RequestedFieldData.fromList(it)
+          ResponseOptions.fromList(it)
         }
       }
       132.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          PresentableCredentialKey.fromList(it)
+          RequestedFieldData.fromList(it)
         }
       }
       133.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          PresentableCredentialData.fromList(it)
+          PresentableCredentialKey.fromList(it)
         }
       }
       134.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          PermissionRequestInfo.fromList(it)
+          PresentableCredentialData.fromList(it)
         }
       }
       135.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          Oid4vpSuccess.fromList(it)
+          PermissionRequestInfo.fromList(it)
         }
       }
       136.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          Oid4vpError.fromList(it)
+          Oid4vpSuccess.fromList(it)
         }
       }
       137.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          HandleAuthRequestSuccess.fromList(it)
+          Oid4vpError.fromList(it)
         }
       }
       138.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          HandleAuthRequestError.fromList(it)
+          HandleAuthRequestSuccess.fromList(it)
         }
       }
       139.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          CredentialQueryGroupData.fromList(it)
+          HandleAuthRequestError.fromList(it)
         }
       }
       140.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          CredentialRequirementData.fromList(it)
+          CredentialQueryGroupData.fromList(it)
         }
       }
       141.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          CredentialRequirementData.fromList(it)
+        }
+      }
+      142.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
           DynamicOfferData.fromList(it)
         }
@@ -871,52 +913,56 @@ private open class Oid4vpPigeonCodec : StandardMessageCodec() {
         stream.write(129)
         writeValue(stream, value.raw.toLong())
       }
-      is ResponseOptions -> {
+      is Oid4vpVerifierAuthentication -> {
         stream.write(130)
-        writeValue(stream, value.toList())
+        writeValue(stream, value.raw.toLong())
       }
-      is RequestedFieldData -> {
+      is ResponseOptions -> {
         stream.write(131)
         writeValue(stream, value.toList())
       }
-      is PresentableCredentialKey -> {
+      is RequestedFieldData -> {
         stream.write(132)
         writeValue(stream, value.toList())
       }
-      is PresentableCredentialData -> {
+      is PresentableCredentialKey -> {
         stream.write(133)
         writeValue(stream, value.toList())
       }
-      is PermissionRequestInfo -> {
+      is PresentableCredentialData -> {
         stream.write(134)
         writeValue(stream, value.toList())
       }
-      is Oid4vpSuccess -> {
+      is PermissionRequestInfo -> {
         stream.write(135)
         writeValue(stream, value.toList())
       }
-      is Oid4vpError -> {
+      is Oid4vpSuccess -> {
         stream.write(136)
         writeValue(stream, value.toList())
       }
-      is HandleAuthRequestSuccess -> {
+      is Oid4vpError -> {
         stream.write(137)
         writeValue(stream, value.toList())
       }
-      is HandleAuthRequestError -> {
+      is HandleAuthRequestSuccess -> {
         stream.write(138)
         writeValue(stream, value.toList())
       }
-      is CredentialQueryGroupData -> {
+      is HandleAuthRequestError -> {
         stream.write(139)
         writeValue(stream, value.toList())
       }
-      is CredentialRequirementData -> {
+      is CredentialQueryGroupData -> {
         stream.write(140)
         writeValue(stream, value.toList())
       }
-      is DynamicOfferData -> {
+      is CredentialRequirementData -> {
         stream.write(141)
+        writeValue(stream, value.toList())
+      }
+      is DynamicOfferData -> {
+        stream.write(142)
         writeValue(stream, value.toList())
       }
       else -> super.writeValue(stream, value)
@@ -940,8 +986,19 @@ interface Oid4vp {
    * @param trustedDids List of trusted DIDs for verification
    * @param keyId The key identifier for signing (will create if doesn't exist)
    * @param contextMap Optional JSON-LD context map
+   * @param trustedVerifierRoots PEM CA certificates of the verifiers to
+   *   trust for requests signed with X.509 (`x509_san_dns`, `x509_hash`).
+   *   An entry may hold several certificates. Null or empty means that no
+   *   certificate is trusted: an `x509_san_dns` request is then accepted only
+   *   when its response goes to the host its certificate names, and is
+   *   reported as [Oid4vpVerifierAuthentication.x509Unverified]; an
+   *   `x509_hash` request is refused. An entry that is empty or is not a PEM
+   *   certificate fails with an [Oid4vpError], and no holder is left set up.
+   *
+   * Each call replaces the holder and ends the current session, also when it
+   * fails.
    */
-  fun createHolder(credentialPackIds: List<String>, trustedDids: List<String>, keyId: String, contextMap: Map<String, String>?, callback: (Result<Oid4vpResult>) -> Unit)
+  fun createHolder(credentialPackIds: List<String>, trustedDids: List<String>, keyId: String, contextMap: Map<String, String>?, trustedVerifierRoots: List<String>?, callback: (Result<Oid4vpResult>) -> Unit)
   /**
    * Handle an authorization request URL
    *
@@ -952,7 +1009,12 @@ interface Oid4vp {
    *   selected — and never consumes a single-use `request_uri` on a wrong-version
    *   fetch. Supplying both [Oid4vpVersion.draft13] and [Oid4vpVersion.draft18]
    *   is rejected.
-   * @return HandleAuthRequestResult with matching credentials on success
+   * @return HandleAuthRequestResult with matching credentials on success. A
+   *   request the holder refuses, for example an X.509 verifier whose
+   *   certificate is not trusted, is a [HandleAuthRequestError] and nothing
+   *   is sent to the verifier. So is a request that is still being handled
+   *   when a newer one, `createHolder`, `cancel` or `denyPermission` is
+   *   called.
    */
   fun handleAuthorizationRequest(url: String, supportedVersions: List<Oid4vpVersion>, callback: (Result<HandleAuthRequestResult>) -> Unit)
   /**
@@ -1033,7 +1095,8 @@ interface Oid4vp {
             val trustedDidsArg = args[1] as List<String>
             val keyIdArg = args[2] as String
             val contextMapArg = args[3] as Map<String, String>?
-            api.createHolder(credentialPackIdsArg, trustedDidsArg, keyIdArg, contextMapArg) { result: Result<Oid4vpResult> ->
+            val trustedVerifierRootsArg = args[4] as List<String>?
+            api.createHolder(credentialPackIdsArg, trustedDidsArg, keyIdArg, contextMapArg, trustedVerifierRootsArg) { result: Result<Oid4vpResult> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(Oid4vpPigeonUtils.wrapError(error))
