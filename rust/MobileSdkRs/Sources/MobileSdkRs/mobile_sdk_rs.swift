@@ -1968,6 +1968,8 @@ public protocol Crypto: AnyObject, Sendable {
     
     func p256Verify(certificateDer: Data, payload: Data, signature: Data)  -> VerificationResult
     
+    func p384Verify(certificateDer: Data, payload: Data, signature: Data)  -> VerificationResult
+    
 }
 open class CryptoImpl: Crypto, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -2033,6 +2035,17 @@ open func p256Verify(certificateDer: Data, payload: Data, signature: Data) -> Ve
 })
 }
     
+open func p384Verify(certificateDer: Data, payload: Data, signature: Data) -> VerificationResult  {
+    return try!  FfiConverterTypeVerificationResult_lift(try! rustCall() {
+    uniffi_mobile_sdk_rs_fn_method_crypto_p384_verify(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(certificateDer),
+        FfiConverterData.lower(payload),
+        FfiConverterData.lower(signature),$0
+    )
+})
+}
+    
 
     
 }
@@ -2075,6 +2088,34 @@ fileprivate struct UniffiCallbackInterfaceCrypto {
                     throw UniffiInternalError.unexpectedStaleHandle
                 }
                 return uniffiObj.p256Verify(
+                     certificateDer: try FfiConverterData.lift(certificateDer),
+                     payload: try FfiConverterData.lift(payload),
+                     signature: try FfiConverterData.lift(signature)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterTypeVerificationResult_lower($0) }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        p384Verify: { (
+            uniffiHandle: UInt64,
+            certificateDer: RustBuffer,
+            payload: RustBuffer,
+            signature: RustBuffer,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> VerificationResult in
+                guard let uniffiObj = try? FfiConverterTypeCrypto.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.p384Verify(
                      certificateDer: try FfiConverterData.lift(certificateDer),
                      payload: try FfiConverterData.lift(payload),
                      signature: try FfiConverterData.lift(signature)
@@ -5270,12 +5311,16 @@ open class Holder: HolderProtocol, @unchecked Sendable {
      *
      * `trusted_verifier_roots` are the PEM CA certificates that
      * `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
-     * §5.9.3). With `None` or an empty list, no certificate is
-     * trusted. An `x509_san_dns` request must send its response to the host
-     * its certificate names, whether or not the chain is trusted; without a
-     * trusted chain it is reported as
-     * [`VerifierAuthentication::X509Unverified`]. An `x509_hash` request is
-     * refused without a trusted chain.
+     * §5.9.3). With `None` or an empty list, no certificate is trusted.
+     * An X.509 request must be a signed Request Object whose `x5c` chain is
+     * valid ([`VerifierAuthentication::X509TrustedChain`] lists the
+     * checks), with or without trusted roots. An `x509_san_dns` request must also send its
+     * response to the host its certificate names, whether or not the chain is
+     * trusted. A valid chain that does not lead to a trusted root is accepted
+     * only for `x509_san_dns`, and reported as
+     * [`VerifierAuthentication::X509Unverified`]; an `x509_hash` request is
+     * refused without a trusted chain. A refused verifier is
+     * [`OID4VPError::UntrustedVerifier`].
      * A certificate that does not parse fails construction with
      * [`OID4VPError::InvalidTrustedVerifierRoots`].
      */
@@ -10095,12 +10140,16 @@ open class Oid4vp180137: Oid4vp180137Protocol, @unchecked Sendable {
     /**
      * `trusted_verifier_roots` are the PEM CA certificates that
      * `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
-     * §5.9.3). With `None` or an empty list, no certificate is
-     * trusted. An `x509_san_dns` request must send its response to the host
-     * its certificate names, whether or not the chain is trusted; without a
-     * trusted chain it is reported as
-     * [`VerifierAuthentication::X509Unverified`]. An `x509_hash` request is
-     * refused without a trusted chain.
+     * §5.9.3). With `None` or an empty list, no certificate is trusted.
+     * An X.509 request must be a signed Request Object whose `x5c` chain is
+     * valid ([`VerifierAuthentication::X509TrustedChain`] lists the
+     * checks), with or without trusted roots. An `x509_san_dns` request must also send its
+     * response to the host its certificate names, whether or not the chain is
+     * trusted. A valid chain that does not lead to a trusted root is accepted
+     * only for `x509_san_dns`, and reported as
+     * [`VerifierAuthentication::X509Unverified`]; an `x509_hash` request is
+     * refused without a trusted chain. A refused verifier is
+     * [`OID4VP180137Error::UntrustedVerifier`].
      * A certificate that does not parse fails construction with
      * [`OID4VP180137Error::Initialization`].
      */
@@ -10266,6 +10315,9 @@ open class Oid4vciClient: Oid4vciClientProtocol, @unchecked Sendable {
     public func uniffiCloneHandle() -> UInt64 {
         return try! rustCall { uniffi_mobile_sdk_rs_fn_clone_oid4vciclient(self.handle, $0) }
     }
+    /**
+     * Client that requires `iss` (RFC 9207) in every authorization response.
+     */
 public convenience init(clientId: String) {
     let handle =
         try! rustCall() {
@@ -10285,6 +10337,42 @@ public convenience init(clientId: String) {
         try! rustCall { uniffi_mobile_sdk_rs_fn_free_oid4vciclient(handle, $0) }
     }
 
+    
+    /**
+     * Client that accepts an authorization response without `iss` (RFC 9207)
+     * from the listed credential issuers. Every other issuer is handled as
+     * with [`Oid4vciClient::new`].
+     *
+     * `credential_issuers` are credential issuer identifiers, compared as
+     * exact strings with [`ResolvedCredentialOffer::credential_issuer`].
+     *
+     * List an issuer only when you trust it and know that its authorization
+     * server does not send `iss`. For that issuer, the SDK can no longer
+     * confirm from the response which authorization server issued the code,
+     * and no other check in the SDK replaces it (RFC 9700 §4.4). This covers
+     * every authorization server the issuer uses.
+     *
+     * Give such an issuer a redirect URL that no other issuer uses, and check
+     * that the response arrived on it before passing it to
+     * `proceed_with_callback_url`: the SDK does not compare the two. That
+     * separates its responses from other issuers', not those of its own
+     * authorization servers from each other.
+     *
+     * These checks still apply:
+     *
+     * - `state` must match, and an `iss` that is present must name the
+     * authorization server;
+     * - `iss` stays required when the authorization server metadata sets
+     * `authorization_response_iss_parameter_supported`.
+     */
+public static func newAllowingMissingIss(clientId: String, credentialIssuers: [String]) -> Oid4vciClient  {
+    return try!  FfiConverterTypeOid4vciClient_lift(try! rustCall() {
+    uniffi_mobile_sdk_rs_fn_constructor_oid4vciclient_new_allowing_missing_iss(
+        FfiConverterString.lower(clientId),
+        FfiConverterSequenceString.lower(credentialIssuers),$0
+    )
+})
+}
     
 
     
@@ -10591,6 +10679,22 @@ public convenience init(clientId: String, supportedVersions: [Oid4vciVersion]) {
         try! rustCall { uniffi_mobile_sdk_rs_fn_free_oid4vcifacadeclient(handle, $0) }
     }
 
+    
+    /**
+     * Like `new`, accepting an authorization response without `iss` (RFC
+     * 9207) from the listed credential issuers. See
+     * [`Oid4vciClient::new_allowing_missing_iss`] for when to list an issuer
+     * and the checks that still apply.
+     */
+public static func newAllowingMissingIss(clientId: String, supportedVersions: [Oid4vciVersion], credentialIssuers: [String]) -> Oid4vciFacadeClient  {
+    return try!  FfiConverterTypeOid4vciFacadeClient_lift(try! rustCall() {
+    uniffi_mobile_sdk_rs_fn_constructor_oid4vcifacadeclient_new_allowing_missing_iss(
+        FfiConverterString.lower(clientId),
+        FfiConverterSequenceTypeOid4vciVersion.lower(supportedVersions),
+        FfiConverterSequenceString.lower(credentialIssuers),$0
+    )
+})
+}
     
 
     
@@ -11143,7 +11247,15 @@ public func FfiConverterTypeOid4vciFacadeTxCodeRequired_lower(_ value: Oid4vciFa
 
 public protocol Oid4vciFacadeWaitingForAuthorizationCodeProtocol: AnyObject, Sendable {
     
-    func proceed(httpClient: AsyncHttpClient, authorizationCode: String) async throws  -> Oid4vciFacadeCredentialToken
+    /**
+     * Proceed with the credential issuance from the authorization response.
+     *
+     * `callback_url` is the full URL the authorization server redirected the
+     * user agent to, query included. See
+     * [`WaitingForAuthorizationCode::proceed_with_callback_url`] for the
+     * checks made before the token request.
+     */
+    func proceedWithCallbackUrl(httpClient: AsyncHttpClient, callbackUrl: String) async throws  -> Oid4vciFacadeCredentialToken
     
     func redirectUrl()  -> String
     
@@ -11201,13 +11313,21 @@ open class Oid4vciFacadeWaitingForAuthorizationCode: Oid4vciFacadeWaitingForAuth
     
 
     
-open func proceed(httpClient: AsyncHttpClient, authorizationCode: String)async throws  -> Oid4vciFacadeCredentialToken  {
+    /**
+     * Proceed with the credential issuance from the authorization response.
+     *
+     * `callback_url` is the full URL the authorization server redirected the
+     * user agent to, query included. See
+     * [`WaitingForAuthorizationCode::proceed_with_callback_url`] for the
+     * checks made before the token request.
+     */
+open func proceedWithCallbackUrl(httpClient: AsyncHttpClient, callbackUrl: String)async throws  -> Oid4vciFacadeCredentialToken  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_mobile_sdk_rs_fn_method_oid4vcifacadewaitingforauthorizationcode_proceed(
+                uniffi_mobile_sdk_rs_fn_method_oid4vcifacadewaitingforauthorizationcode_proceed_with_callback_url(
                     self.uniffiCloneHandle(),
-                    FfiConverterTypeAsyncHttpClient_lower(httpClient),FfiConverterString.lower(authorizationCode)
+                    FfiConverterTypeAsyncHttpClient_lower(httpClient),FfiConverterString.lower(callbackUrl)
                 )
             },
             pollFunc: ffi_mobile_sdk_rs_rust_future_poll_u64,
@@ -11325,12 +11445,17 @@ open class Oid4vp180137Facade: Oid4vp180137FacadeProtocol, @unchecked Sendable {
     /**
      * `trusted_verifier_roots` are the PEM CA certificates that X.509
      * requests (`x509_san_dns` and `x509_hash`, and draft 18 `x509_san_uri`)
-     * must chain to (OID4VP 1.0 §5.9.3). With `None` or an empty list, no certificate is
-     * trusted. An `x509_san_dns` request must send its response to the host
-     * its certificate names (draft 18 `x509_san_uri`: to the `client_id`
-     * URI itself), whether or not the chain is trusted; without a trusted
-     * chain it is reported as [`VerifierAuthentication::X509Unverified`]. An
-     * `x509_hash` request is refused without a trusted chain.
+     * must chain to (OID4VP 1.0 §5.9.3). With `None` or an empty list, no
+     * certificate is trusted. An X.509 request must be a signed Request
+     * Object whose `x5c` chain is valid
+     * ([`VerifierAuthentication::X509TrustedChain`] lists the checks), with or
+     * without trusted roots. An `x509_san_dns` request must also send its
+     * response to the host its certificate names (draft 18 `x509_san_uri`: to
+     * the `client_id` URI itself), whether or not the chain is trusted. A
+     * valid chain that does not lead to a trusted root is accepted only for
+     * those two, and reported as [`VerifierAuthentication::X509Unverified`];
+     * an `x509_hash` request is refused without a trusted chain. A refused
+     * verifier is [`Oid4vp180137FacadeError::UntrustedVerifier`].
      * A certificate that does not parse fails construction with
      * [`Oid4vp180137FacadeError::Initialization`].
      */
@@ -11676,7 +11801,8 @@ open class Oid4vpHolder: Oid4vpHolderProtocol, @unchecked Sendable {
      * `trusted_verifier_roots` are the PEM CA certificates that v1
      * `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
      * §5.9.3). See [`Holder::new`]. Draft 18 / Draft 13 sessions do not
-     * accept X.509 requests.
+     * accept X.509 requests. A refused X.509 verifier is
+     * [`Oid4vpFacadeError::UntrustedVerifier`].
      */
 public convenience init(vdcCollection: VdcCollection, trustedDids: [String], signer: Oid4vpPresentationSigner, keyId: String, contextMap: [String: String]?, keystore: KeyStore?, trustedVerifierRoots: [String]? = nil)async throws  {
     let handle =
@@ -12262,10 +12388,11 @@ public protocol Oid4vpSessionProtocol: AnyObject, Sendable {
      * accepted v1 [`VerifierAuthentication::X509Unverified`] `x509_san_dns`
      * verifier names the host its response goes to ([`Self::domain`]).
      *
-     * Draft 18 / Draft 13 sessions never validate an X.509 verifier (the
-     * draft 18 holder refuses those prefixes, and a pre-parsed or draft 13
-     * request skips client authentication), so they report
-     * [`VerifierAuthentication::X509Unverified`] for an X.509 `client_id`.
+     * Draft 18 and draft 13 sessions refuse an X.509 `client_id_scheme`
+     * with [`Oid4vpFacadeError::UntrustedVerifier`] (the SDK does not check
+     * the signature of a pre-parsed or draft 13 request object), so they never
+     * report [`VerifierAuthentication::X509Unverified`] or
+     * [`VerifierAuthentication::X509TrustedChain`].
      */
     func verifierAuthentication()  -> VerifierAuthentication
     
@@ -12497,10 +12624,11 @@ open func submitPermissionResponse(response: Oid4vpPermissionResponse)async thro
      * accepted v1 [`VerifierAuthentication::X509Unverified`] `x509_san_dns`
      * verifier names the host its response goes to ([`Self::domain`]).
      *
-     * Draft 18 / Draft 13 sessions never validate an X.509 verifier (the
-     * draft 18 holder refuses those prefixes, and a pre-parsed or draft 13
-     * request skips client authentication), so they report
-     * [`VerifierAuthentication::X509Unverified`] for an X.509 `client_id`.
+     * Draft 18 and draft 13 sessions refuse an X.509 `client_id_scheme`
+     * with [`Oid4vpFacadeError::UntrustedVerifier`] (the SDK does not check
+     * the signature of a pre-parsed or draft 13 request object), so they never
+     * report [`VerifierAuthentication::X509Unverified`] or
+     * [`VerifierAuthentication::X509TrustedChain`].
      */
 open func verifierAuthentication() -> VerifierAuthentication  {
     return try!  FfiConverterTypeVerifierAuthentication_lift(try! rustCall() {
@@ -13323,9 +13451,13 @@ public protocol PermissionRequestProtocol: AnyObject, Sendable {
     /**
      * Return credential requirements that the user must satisfy.
      *
-     * This method respects the DCQL query's `credential_sets` if present,
-     * grouping credential queries that are alternatives (OR relationship)
-     * into a single requirement.
+     * This method respects the DCQL query's `credential_sets` if present.
+     * A Credential Set Query whose options each name one credential query
+     * becomes a single requirement, its options being alternatives (OR).
+     * When an option names several credential queries, all of which must be
+     * returned together (AND, OID4VP 1.0 §6.4.2), the first option the
+     * wallet can satisfy is chosen (the first option if none can be), and
+     * each of its credential queries becomes its own requirement.
      *
      * If `credential_sets` is absent, each credential query becomes its own requirement.
      *
@@ -13545,9 +13677,13 @@ open func credentialQueryIds() -> [String]  {
     /**
      * Return credential requirements that the user must satisfy.
      *
-     * This method respects the DCQL query's `credential_sets` if present,
-     * grouping credential queries that are alternatives (OR relationship)
-     * into a single requirement.
+     * This method respects the DCQL query's `credential_sets` if present.
+     * A Credential Set Query whose options each name one credential query
+     * becomes a single requirement, its options being alternatives (OR).
+     * When an option names several credential queries, all of which must be
+     * returned together (AND, OID4VP 1.0 §6.4.2), the first option the
+     * wallet can satisfy is chosen (the first option if none can be), and
+     * each of its credential queries becomes its own requirement.
      *
      * If `credential_sets` is absent, each credential query becomes its own requirement.
      *
@@ -16803,9 +16939,20 @@ public func FfiConverterTypeVerification_lower(_ value: Verification) -> UInt64 
 public protocol WaitingForAuthorizationCodeProtocol: AnyObject, Sendable {
     
     /**
-     * Proceed with the credential issuance by providing an authorization code.
+     * Proceed with the credential issuance from the authorization response.
+     *
+     * `callback_url` is the full URL the authorization server redirected the
+     * user agent to, query included: pass it unchanged, not just its `code`.
+     * Before the token request, the response is refused when its `state` is
+     * missing or does not match this flow's, when its `iss` (RFC 9207) is
+     * missing or does not name the authorization server, or when it is an
+     * error response. A missing `iss` fails with
+     * `Oid4vciError::MissingIssuer`, and is accepted only for the issuers
+     * given to `Oid4vciClient::new_allowing_missing_iss`.
+     *
+     * This state is consumed by the call, whatever the outcome.
      */
-    func proceed(httpClient: AsyncHttpClient, authorizationCode: String) async throws  -> CredentialToken
+    func proceedWithCallbackUrl(httpClient: AsyncHttpClient, callbackUrl: String) async throws  -> CredentialToken
     
     /**
      * URL where the user agent needs to be redirected.
@@ -16867,15 +17014,26 @@ open class WaitingForAuthorizationCode: WaitingForAuthorizationCodeProtocol, @un
 
     
     /**
-     * Proceed with the credential issuance by providing an authorization code.
+     * Proceed with the credential issuance from the authorization response.
+     *
+     * `callback_url` is the full URL the authorization server redirected the
+     * user agent to, query included: pass it unchanged, not just its `code`.
+     * Before the token request, the response is refused when its `state` is
+     * missing or does not match this flow's, when its `iss` (RFC 9207) is
+     * missing or does not name the authorization server, or when it is an
+     * error response. A missing `iss` fails with
+     * `Oid4vciError::MissingIssuer`, and is accepted only for the issuers
+     * given to `Oid4vciClient::new_allowing_missing_iss`.
+     *
+     * This state is consumed by the call, whatever the outcome.
      */
-open func proceed(httpClient: AsyncHttpClient, authorizationCode: String)async throws  -> CredentialToken  {
+open func proceedWithCallbackUrl(httpClient: AsyncHttpClient, callbackUrl: String)async throws  -> CredentialToken  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_mobile_sdk_rs_fn_method_waitingforauthorizationcode_proceed(
+                uniffi_mobile_sdk_rs_fn_method_waitingforauthorizationcode_proceed_with_callback_url(
                     self.uniffiCloneHandle(),
-                    FfiConverterTypeAsyncHttpClient_lower(httpClient),FfiConverterString.lower(authorizationCode)
+                    FfiConverterTypeAsyncHttpClient_lower(httpClient),FfiConverterString.lower(callbackUrl)
                 )
             },
             pollFunc: ffi_mobile_sdk_rs_rust_future_poll_u64,
@@ -18839,6 +18997,123 @@ public func FfiConverterTypeIssuedCredential_lift(_ buf: RustBuffer) throws -> I
 #endif
 public func FfiConverterTypeIssuedCredential_lower(_ value: IssuedCredential) -> RustBuffer {
     return FfiConverterTypeIssuedCredential.lower(value)
+}
+
+
+/**
+ * What [`verify_issued_credential`] found out about a credential.
+ *
+ * Every field other than `signature` describes the signer that the signature
+ * identifies. If `signature` is not [`SignatureState::Verified`], the booleans
+ * are false and the names are `None`. `validity_error` is then `None` too,
+ * except for an `ldp_vc` whose validity period check stops before the proof
+ * check.
+ */
+public struct IssuedCredentialVerification: Equatable, Hashable {
+    /**
+     * The result of the issuer signature examination.
+     */
+    public var signature: SignatureState
+    /**
+     * The certificate chain of the signer ends at one of the trust anchors.
+     */
+    public var signerTrusted: Bool
+    /**
+     * The signer is the `credential_issuer` of the credential offer.
+     */
+    public var issuerMatchesOffer: Bool
+    /**
+     * A display name for the signer.
+     */
+    public var signerName: String?
+    /**
+     * The subject of the trust anchor that the chain of the signer ends at.
+     */
+    public var signerAnchorSubject: String?
+    /**
+     * `expired` or `not yet valid` if the credential is outside its validity
+     * period.
+     */
+    public var validityError: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The result of the issuer signature examination.
+         */signature: SignatureState, 
+        /**
+         * The certificate chain of the signer ends at one of the trust anchors.
+         */signerTrusted: Bool, 
+        /**
+         * The signer is the `credential_issuer` of the credential offer.
+         */issuerMatchesOffer: Bool, 
+        /**
+         * A display name for the signer.
+         */signerName: String?, 
+        /**
+         * The subject of the trust anchor that the chain of the signer ends at.
+         */signerAnchorSubject: String?, 
+        /**
+         * `expired` or `not yet valid` if the credential is outside its validity
+         * period.
+         */validityError: String?) {
+        self.signature = signature
+        self.signerTrusted = signerTrusted
+        self.issuerMatchesOffer = issuerMatchesOffer
+        self.signerName = signerName
+        self.signerAnchorSubject = signerAnchorSubject
+        self.validityError = validityError
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension IssuedCredentialVerification: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeIssuedCredentialVerification: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> IssuedCredentialVerification {
+        return
+            try IssuedCredentialVerification(
+                signature: FfiConverterTypeSignatureState.read(from: &buf), 
+                signerTrusted: FfiConverterBool.read(from: &buf), 
+                issuerMatchesOffer: FfiConverterBool.read(from: &buf), 
+                signerName: FfiConverterOptionString.read(from: &buf), 
+                signerAnchorSubject: FfiConverterOptionString.read(from: &buf), 
+                validityError: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: IssuedCredentialVerification, into buf: inout [UInt8]) {
+        FfiConverterTypeSignatureState.write(value.signature, into: &buf)
+        FfiConverterBool.write(value.signerTrusted, into: &buf)
+        FfiConverterBool.write(value.issuerMatchesOffer, into: &buf)
+        FfiConverterOptionString.write(value.signerName, into: &buf)
+        FfiConverterOptionString.write(value.signerAnchorSubject, into: &buf)
+        FfiConverterOptionString.write(value.validityError, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeIssuedCredentialVerification_lift(_ buf: RustBuffer) throws -> IssuedCredentialVerification {
+    return try FfiConverterTypeIssuedCredentialVerification.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeIssuedCredentialVerification_lower(_ value: IssuedCredentialVerification) -> RustBuffer {
+    return FfiConverterTypeIssuedCredentialVerification.lower(value)
 }
 
 
@@ -24023,6 +24298,19 @@ public enum DcApiError: Swift.Error, Equatable, Hashable, Foundation.LocalizedEr
     )
     case InternalError(String
     )
+    /**
+     * The request uses an X.509 Client Identifier Prefix and its verifier is
+     * not trusted: the request is not signed, its `x5c` chain is not valid,
+     * or the chain does not lead to a trusted verifier root and the expected
+     * origins are not all on the host the certificate names.
+     */
+    case UntrustedVerifier(String
+    )
+    /**
+     * A trusted verifier root passed by the caller is not a PEM certificate.
+     */
+    case InvalidTrustedVerifierRoots(String
+    )
 
     
 
@@ -24058,6 +24346,12 @@ public struct FfiConverterTypeDcApiError: FfiConverterRustBuffer {
         case 2: return .InternalError(
             try FfiConverterString.read(from: &buf)
             )
+        case 3: return .UntrustedVerifier(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 4: return .InvalidTrustedVerifierRoots(
+            try FfiConverterString.read(from: &buf)
+            )
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -24077,6 +24371,16 @@ public struct FfiConverterTypeDcApiError: FfiConverterRustBuffer {
         
         case let .InternalError(v1):
             writeInt(&buf, Int32(2))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .UntrustedVerifier(v1):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .InvalidTrustedVerifierRoots(v1):
+            writeInt(&buf, Int32(4))
             FfiConverterString.write(v1, into: &buf)
             
         }
@@ -24793,6 +25097,14 @@ public enum Draft18Oid4vpError: Swift.Error, Equatable, Hashable, Foundation.Loc
     case RequestSignerNotFound
     case MetadataInitialization(String
     )
+    /**
+     * The request uses an X.509 Client Identifier Scheme and its verifier is
+     * not trusted: the SDK does not check the signature of a request object
+     * passed already parsed (draft 13 requests included), so there is no
+     * certificate to trust.
+     */
+    case UntrustedVerifier(String
+    )
     case Draft18PermissionRequest(Draft18PermissionRequestError
     )
     case Presentation(Draft18PresentationError
@@ -24903,33 +25215,36 @@ public struct FfiConverterTypeDraft18OID4VPError: FfiConverterRustBuffer {
         case 23: return .MetadataInitialization(
             try FfiConverterString.read(from: &buf)
             )
-        case 24: return .Draft18PermissionRequest(
+        case 24: return .UntrustedVerifier(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 25: return .Draft18PermissionRequest(
             try FfiConverterTypeDraft18PermissionRequestError.read(from: &buf)
             )
-        case 25: return .Presentation(
+        case 26: return .Presentation(
             try FfiConverterTypeDraft18PresentationError.read(from: &buf)
             )
-        case 26: return .CredentialEncoding(
+        case 27: return .CredentialEncoding(
             try FfiConverterTypeCredentialEncodingError.read(from: &buf)
             )
-        case 27: return .JsonPathParse(
+        case 28: return .JsonPathParse(
             try FfiConverterString.read(from: &buf)
             )
-        case 28: return .JsonPathResolve(
+        case 29: return .JsonPathResolve(
             try FfiConverterString.read(from: &buf)
             )
-        case 29: return .JsonPathToPointer(
+        case 30: return .JsonPathToPointer(
             try FfiConverterString.read(from: &buf)
             )
-        case 30: return .LimitDisclosure(
+        case 31: return .LimitDisclosure(
             try FfiConverterString.read(from: &buf)
             )
-        case 31: return .EmptyCredentialSubject(
+        case 32: return .EmptyCredentialSubject(
             try FfiConverterString.read(from: &buf)
             )
-        case 32: return .SelectiveDisclosureInvalidFields
-        case 33: return .SelectiveDisclosureEmptySelection
-        case 34: return .Debug(
+        case 33: return .SelectiveDisclosureInvalidFields
+        case 34: return .SelectiveDisclosureEmptySelection
+        case 35: return .Debug(
             try FfiConverterString.read(from: &buf)
             )
 
@@ -25055,56 +25370,61 @@ public struct FfiConverterTypeDraft18OID4VPError: FfiConverterRustBuffer {
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .Draft18PermissionRequest(v1):
+        case let .UntrustedVerifier(v1):
             writeInt(&buf, Int32(24))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .Draft18PermissionRequest(v1):
+            writeInt(&buf, Int32(25))
             FfiConverterTypeDraft18PermissionRequestError.write(v1, into: &buf)
             
         
         case let .Presentation(v1):
-            writeInt(&buf, Int32(25))
+            writeInt(&buf, Int32(26))
             FfiConverterTypeDraft18PresentationError.write(v1, into: &buf)
             
         
         case let .CredentialEncoding(v1):
-            writeInt(&buf, Int32(26))
+            writeInt(&buf, Int32(27))
             FfiConverterTypeCredentialEncodingError.write(v1, into: &buf)
             
         
         case let .JsonPathParse(v1):
-            writeInt(&buf, Int32(27))
-            FfiConverterString.write(v1, into: &buf)
-            
-        
-        case let .JsonPathResolve(v1):
             writeInt(&buf, Int32(28))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .JsonPathToPointer(v1):
+        case let .JsonPathResolve(v1):
             writeInt(&buf, Int32(29))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .LimitDisclosure(v1):
+        case let .JsonPathToPointer(v1):
             writeInt(&buf, Int32(30))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .EmptyCredentialSubject(v1):
+        case let .LimitDisclosure(v1):
             writeInt(&buf, Int32(31))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case .SelectiveDisclosureInvalidFields:
+        case let .EmptyCredentialSubject(v1):
             writeInt(&buf, Int32(32))
+            FfiConverterString.write(v1, into: &buf)
+            
         
-        
-        case .SelectiveDisclosureEmptySelection:
+        case .SelectiveDisclosureInvalidFields:
             writeInt(&buf, Int32(33))
         
         
-        case let .Debug(v1):
+        case .SelectiveDisclosureEmptySelection:
             writeInt(&buf, Int32(34))
+        
+        
+        case let .Debug(v1):
+            writeInt(&buf, Int32(35))
             FfiConverterString.write(v1, into: &buf)
             
         }
@@ -28189,6 +28509,14 @@ public enum Oid4vp180137Error: Swift.Error, Equatable, Hashable, Foundation.Loca
     )
     case ResponseProcessing(String
     )
+    /**
+     * The request uses an X.509 Client Identifier Prefix and its verifier is
+     * not trusted: the request is not signed, its `x5c` chain is not valid,
+     * or the chain does not lead to a trusted verifier root and the response
+     * goes to a host the certificate does not name.
+     */
+    case UntrustedVerifier(String
+    )
 
     
 
@@ -28227,6 +28555,9 @@ public struct FfiConverterTypeOID4VP180137Error: FfiConverterRustBuffer {
         case 3: return .ResponseProcessing(
             try FfiConverterString.read(from: &buf)
             )
+        case 4: return .UntrustedVerifier(
+            try FfiConverterString.read(from: &buf)
+            )
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -28251,6 +28582,11 @@ public struct FfiConverterTypeOID4VP180137Error: FfiConverterRustBuffer {
         
         case let .ResponseProcessing(v1):
             writeInt(&buf, Int32(3))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .UntrustedVerifier(v1):
+            writeInt(&buf, Int32(4))
             FfiConverterString.write(v1, into: &buf)
             
         }
@@ -28324,6 +28660,14 @@ public enum Oid4vpError: Swift.Error, Equatable, Hashable, Foundation.LocalizedE
     case MetadataInitialization(String
     )
     case InvalidTrustedVerifierRoots(String
+    )
+    /**
+     * The request uses an X.509 Client Identifier Prefix and its verifier is
+     * not trusted: the request is not signed, its `x5c` chain is not valid,
+     * or the chain does not lead to a trusted verifier root and the response
+     * goes to a host the certificate does not name.
+     */
+    case UntrustedVerifier(String
     )
     case PermissionRequest(PermissionRequestError
     )
@@ -28436,30 +28780,33 @@ public struct FfiConverterTypeOID4VPError: FfiConverterRustBuffer {
         case 24: return .InvalidTrustedVerifierRoots(
             try FfiConverterString.read(from: &buf)
             )
-        case 25: return .PermissionRequest(
+        case 25: return .UntrustedVerifier(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 26: return .PermissionRequest(
             try FfiConverterTypePermissionRequestError.read(from: &buf)
             )
-        case 26: return .Presentation(
+        case 27: return .Presentation(
             try FfiConverterTypePresentationError.read(from: &buf)
             )
-        case 27: return .CredentialEncoding(
+        case 28: return .CredentialEncoding(
             try FfiConverterTypeCredentialEncodingError.read(from: &buf)
             )
-        case 28: return .JsonPathParse(
+        case 29: return .JsonPathParse(
             try FfiConverterString.read(from: &buf)
             )
-        case 29: return .JsonPathResolve(
+        case 30: return .JsonPathResolve(
             try FfiConverterString.read(from: &buf)
             )
-        case 30: return .JsonPathToPointer(
+        case 31: return .JsonPathToPointer(
             try FfiConverterString.read(from: &buf)
             )
-        case 31: return .EmptyCredentialSubject(
+        case 32: return .EmptyCredentialSubject(
             try FfiConverterString.read(from: &buf)
             )
-        case 32: return .SelectiveDisclosureInvalidFields
-        case 33: return .SelectiveDisclosureEmptySelection
-        case 34: return .Debug(
+        case 33: return .SelectiveDisclosureInvalidFields
+        case 34: return .SelectiveDisclosureEmptySelection
+        case 35: return .Debug(
             try FfiConverterString.read(from: &buf)
             )
 
@@ -28590,51 +28937,56 @@ public struct FfiConverterTypeOID4VPError: FfiConverterRustBuffer {
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .PermissionRequest(v1):
+        case let .UntrustedVerifier(v1):
             writeInt(&buf, Int32(25))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .PermissionRequest(v1):
+            writeInt(&buf, Int32(26))
             FfiConverterTypePermissionRequestError.write(v1, into: &buf)
             
         
         case let .Presentation(v1):
-            writeInt(&buf, Int32(26))
+            writeInt(&buf, Int32(27))
             FfiConverterTypePresentationError.write(v1, into: &buf)
             
         
         case let .CredentialEncoding(v1):
-            writeInt(&buf, Int32(27))
+            writeInt(&buf, Int32(28))
             FfiConverterTypeCredentialEncodingError.write(v1, into: &buf)
             
         
         case let .JsonPathParse(v1):
-            writeInt(&buf, Int32(28))
-            FfiConverterString.write(v1, into: &buf)
-            
-        
-        case let .JsonPathResolve(v1):
             writeInt(&buf, Int32(29))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .JsonPathToPointer(v1):
+        case let .JsonPathResolve(v1):
             writeInt(&buf, Int32(30))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case let .EmptyCredentialSubject(v1):
+        case let .JsonPathToPointer(v1):
             writeInt(&buf, Int32(31))
             FfiConverterString.write(v1, into: &buf)
             
         
-        case .SelectiveDisclosureInvalidFields:
+        case let .EmptyCredentialSubject(v1):
             writeInt(&buf, Int32(32))
+            FfiConverterString.write(v1, into: &buf)
+            
         
-        
-        case .SelectiveDisclosureEmptySelection:
+        case .SelectiveDisclosureInvalidFields:
             writeInt(&buf, Int32(33))
         
         
-        case let .Debug(v1):
+        case .SelectiveDisclosureEmptySelection:
             writeInt(&buf, Int32(34))
+        
+        
+        case let .Debug(v1):
+            writeInt(&buf, Int32(35))
             FfiConverterString.write(v1, into: &buf)
             
         }
@@ -28775,6 +29127,13 @@ public enum Oid4vciError: Swift.Error, Equatable, Hashable, Foundation.Localized
     
     case InvalidCredentialPayload(message: String)
     
+    /**
+     * The authorization response has no `iss` (RFC 9207). Only credential
+     * issuers given to `Oid4vciClient::new_allowing_missing_iss` may leave it
+     * out, unless their authorization server advertises it.
+     */
+    case MissingIssuer(message: String)
+    
 
     
 
@@ -28836,6 +29195,10 @@ public struct FfiConverterTypeOid4vciError: FfiConverterRustBuffer {
             message: try FfiConverterString.read(from: &buf)
         )
         
+        case 9: return .MissingIssuer(
+            message: try FfiConverterString.read(from: &buf)
+        )
+        
 
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -28863,6 +29226,8 @@ public struct FfiConverterTypeOid4vciError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(7))
         case .InvalidCredentialPayload(_ /* message is ignored*/):
             writeInt(&buf, Int32(8))
+        case .MissingIssuer(_ /* message is ignored*/):
+            writeInt(&buf, Int32(9))
 
         
         }
@@ -29122,6 +29487,14 @@ public enum Oid4vp180137FacadeError: Swift.Error, Equatable, Hashable, Foundatio
     )
     case Initialization(String
     )
+    /**
+     * The request uses an X.509 Client Identifier Prefix and its verifier is
+     * not trusted: the request is not signed, its `x5c` chain is not valid,
+     * or the chain does not lead to a trusted verifier root and the response
+     * goes to a host the certificate does not name.
+     */
+    case UntrustedVerifier(String
+    )
 
     
 
@@ -29164,6 +29537,9 @@ public struct FfiConverterTypeOid4vp180137FacadeError: FfiConverterRustBuffer {
         case 5: return .Initialization(
             try FfiConverterString.read(from: &buf)
             )
+        case 6: return .UntrustedVerifier(
+            try FfiConverterString.read(from: &buf)
+            )
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -29199,6 +29575,11 @@ public struct FfiConverterTypeOid4vp180137FacadeError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(5))
             FfiConverterString.write(v1, into: &buf)
             
+        
+        case let .UntrustedVerifier(v1):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(v1, into: &buf)
+            
         }
     }
 }
@@ -29231,6 +29612,16 @@ public enum Oid4vpFacadeError: Swift.Error, Equatable, Hashable, Foundation.Loca
     case V1(Oid4vpError
     )
     case Draft18(Draft18Oid4vpError
+    )
+    /**
+     * The request uses an X.509 Client Identifier Prefix and its verifier is
+     * not trusted: the request is not signed, its signature is not checked
+     * (a pre-parsed or draft 13 request), its `x5c` chain is not valid, or
+     * the chain does not lead to a trusted verifier root and the response
+     * goes to a host the certificate does not name. Never wrapped in
+     * [`Oid4vpFacadeError::V1`] or [`Oid4vpFacadeError::Draft18`].
+     */
+    case UntrustedVerifier(String
     )
 
     
@@ -29273,6 +29664,9 @@ public struct FfiConverterTypeOid4vpFacadeError: FfiConverterRustBuffer {
         case 6: return .Draft18(
             try FfiConverterTypeDraft18OID4VPError.read(from: &buf)
             )
+        case 7: return .UntrustedVerifier(
+            try FfiConverterString.read(from: &buf)
+            )
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -29310,6 +29704,11 @@ public struct FfiConverterTypeOid4vpFacadeError: FfiConverterRustBuffer {
         case let .Draft18(v1):
             writeInt(&buf, Int32(6))
             FfiConverterTypeDraft18OID4VPError.write(v1, into: &buf)
+            
+        
+        case let .UntrustedVerifier(v1):
+            writeInt(&buf, Int32(7))
+            FfiConverterString.write(v1, into: &buf)
             
         }
     }
@@ -31155,6 +31554,100 @@ public func FfiConverterTypeSignatureError_lower(_ value: SignatureError) -> Rus
     return FfiConverterTypeSignatureError.lower(value)
 }
 
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * The result of the issuer signature examination.
+ */
+
+public enum SignatureState: Equatable, Hashable {
+    
+    /**
+     * The issuer signature is correct for the issuer key.
+     */
+    case verified
+    /**
+     * The signature is not correct, or the payload is malformed.
+     */
+    case invalid(reason: String
+    )
+    /**
+     * The wallet is unable to validate the signature: the format or the
+     * method that finds the issuer key is not supported, or the issuer key
+     * lookup failed (DID resolution or the issuer metadata fetch).
+     */
+    case unsupported(reason: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SignatureState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSignatureState: FfiConverterRustBuffer {
+    typealias SwiftType = SignatureState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SignatureState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .verified
+        
+        case 2: return .invalid(reason: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .unsupported(reason: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SignatureState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .verified:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .invalid(reason):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(reason, into: &buf)
+            
+        
+        case let .unsupported(reason):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(reason, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSignatureState_lift(_ buf: RustBuffer) throws -> SignatureState {
+    return try FfiConverterTypeSignatureState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSignatureState_lower(_ value: SignatureState) -> RustBuffer {
+    return FfiConverterTypeSignatureState.lower(value)
+}
+
+
 
 public enum StatusListError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
 
@@ -32536,17 +33029,32 @@ public enum VerifierAuthentication: Equatable, Hashable {
     
     /**
      * `x509_san_dns` / `x509_hash` (and draft 18 `x509_san_dns` /
-     * `x509_san_uri`): the `x5c` chain was validated to a configured trust
-     * root.
+     * `x509_san_uri`): the Request Object is signed by the `x5c` leaf, and
+     * the chain was validated to a configured trust root (RFC 5280 path
+     * validation): every certificate within its validity period, each issuer
+     * signature, CA and path length constraints, name constraints of every CA
+     * in the path (DNS, directory and URI names), and no unrecognized
+     * critical extension.
+     *
+     * Not checked: revocation (no CRL or OCSP lookup), and the leaf's
+     * extendedKeyUsage (OID4VP 1.0 defines none for verifiers).
      */
     case x509TrustedChain
     /**
-     * An X.509 prefix whose chain does not lead to a configured trust root
-     * (or none are configured), accepted only because the response goes to
-     * the host the certificate names (OID4VP 1.0 §5.9.3); or a request that
-     * skipped client authentication. No trusted root vouches for this
-     * verifier, so treat it as unauthenticated: name it by the host its
-     * response goes to, not by its `client_id`.
+     * An `x509_san_dns` (or draft 18 `x509_san_uri`) request whose signed
+     * chain is sound but does not lead to a configured trust root (or none
+     * are configured), accepted only because the response goes to the host
+     * the certificate names (OID4VP 1.0 §5.9.3, which itself requires a
+     * trusted chain). No trusted root vouches for this verifier, so treat it
+     * as unauthenticated: name it by the host its response goes to, not by
+     * its `client_id`.
+     *
+     * Also reported for an X.509 prefix by a [`PermissionRequest`] built
+     * with [`PermissionRequest::new`], which does not know whether the
+     * request was verified.
+     *
+     * [`PermissionRequest`]: super::permission_request::PermissionRequest
+     * [`PermissionRequest::new`]: super::permission_request::PermissionRequest::new
      */
     case x509Unverified
     /**
@@ -37343,6 +37851,36 @@ public func verifySdJwtVp(input: String)async throws   {
         )
 }
 /**
+ * Verify a credential that an issuer sent through OID4VCI.
+ *
+ * `payload` is the credential as the issuer sent it, in the encoding of
+ * `RawCredential::payload`. For `mso_mdoc`, that is the base64url
+ * `IssuerSigned`; a stringified or CBOR `Document`, or CBOR `IssuerSigned`, is
+ * also accepted. `expected_issuer` is the `credential_issuer` of the offer.
+ * `trust_anchors_pem` holds the IACA or root certificates of the caller, one
+ * PEM certificate in each string. The function skips a string that does not
+ * parse as a certificate.
+ *
+ * The function returns a report and does not fail. Certificate revocation is
+ * examined through the CRL distribution points with the shared HTTP client. A
+ * CRL that cannot be fetched does not make the signer untrusted.
+ */
+public func verifyIssuedCredential(format: CredentialFormat, payload: Data, expectedIssuer: String, trustAnchorsPem: [String])async  -> IssuedCredentialVerification  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mobile_sdk_rs_fn_func_verify_issued_credential(FfiConverterTypeCredentialFormat_lower(format),FfiConverterData.lower(payload),FfiConverterString.lower(expectedIssuer),FfiConverterSequenceString.lower(trustAnchorsPem)
+                )
+            },
+            pollFunc: ffi_mobile_sdk_rs_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mobile_sdk_rs_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mobile_sdk_rs_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeIssuedCredentialVerification_lift,
+            errorHandler: nil
+            
+        )
+}
+/**
  * Verifies the signature of a raw credential.
  *
  * Resolving the issuer's DID can make network requests (e.g. `did:web`),
@@ -37791,12 +38329,15 @@ public func getOid4vpVersion(request: String) -> Oid4vpVersion  {
  *
  * `trusted_verifier_roots` are the PEM CA certificates that `x509_san_dns`
  * and `x509_hash` requests must chain to (OID4VP 1.0 §5.9.3). With `None` or
- * an empty list, no certificate is trusted. A certificate that does not chain
- * to a root is accepted only when every `expected_origins` entry, and so the
- * calling `origin`, is on the host it names (`x509_san_dns`), and is reported
- * as [`VerifierAuthentication::X509Unverified`]; otherwise, and always for
- * `x509_hash`, the request is refused. A certificate that does not parse
- * fails the call with [`DcApiError::InternalError`].
+ * an empty list, no certificate is trusted. An X.509 request must be signed,
+ * with a valid `x5c` chain ([`VerifierAuthentication::X509TrustedChain`]
+ * lists the checks), with or without trusted roots. A valid chain that does
+ * not lead to a root is accepted only when every `expected_origins` entry,
+ * and so the calling `origin`, is on the host it names (`x509_san_dns`), and
+ * is reported as [`VerifierAuthentication::X509Unverified`]; otherwise, and
+ * always for `x509_hash`, the request is refused with
+ * [`DcApiError::UntrustedVerifier`]. A certificate that does not parse fails
+ * the call with [`DcApiError::InvalidTrustedVerifierRoots`].
  */
 public func handleDcApiRequest(dcqlCredentialId: String, mdoc: Mdoc, origin: String, requestJson: String, trustedVerifierRoots: [String]? = nil)async throws  -> InProgressRequestDcApi  {
     return
@@ -37976,6 +38517,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_func_verify_sd_jwt_vp() != 37454) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_mobile_sdk_rs_checksum_func_verify_issued_credential() != 40613) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_mobile_sdk_rs_checksum_func_verify_raw_credential() != 60170) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -38063,7 +38607,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_func_get_oid4vp_version() != 38672) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_func_handle_dc_api_request() != 5229) {
+    if (uniffi_mobile_sdk_rs_checksum_func_handle_dc_api_request() != 65037) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_func_build_annex_c_response() != 28837) {
@@ -38636,7 +39180,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_authorizationcoderequired_proceed() != 55634) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_waitingforauthorizationcode_proceed() != 50437) {
+    if (uniffi_mobile_sdk_rs_checksum_method_waitingforauthorizationcode_proceed_with_callback_url() != 9341) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_waitingforauthorizationcode_redirect_url() != 47402) {
@@ -38696,7 +39240,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vcifacadetxcoderequired_proceed() != 25988) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_oid4vcifacadewaitingforauthorizationcode_proceed() != 58330) {
+    if (uniffi_mobile_sdk_rs_checksum_method_oid4vcifacadewaitingforauthorizationcode_proceed_with_callback_url() != 46694) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vcifacadewaitingforauthorizationcode_redirect_url() != 55140) {
@@ -38885,7 +39429,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_submit_permission_response() != 29028) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_verifier_authentication() != 34754) {
+    if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_verifier_authentication() != 55161) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_version() != 55766) {
@@ -38954,7 +39498,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_permissionrequest_credential_query_ids() != 51888) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_permissionrequest_credential_requirements() != 61370) {
+    if (uniffi_mobile_sdk_rs_checksum_method_permissionrequest_credential_requirements() != 10996) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_permissionrequest_credentials() != 36022) {
@@ -39066,6 +39610,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_crypto_p256_verify() != 52510) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_method_crypto_p384_verify() != 63017) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_constructor_parsedcredential_from_string_with_id_and_format() != 15295) {
@@ -39206,10 +39753,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_constructor_readerhandover_new_qr() != 43836) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vciclient_new() != 56300) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vciclient_new() != 7829) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vciclient_new_allowing_missing_iss() != 46555) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vcifacadeclient_new() != 25979) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vcifacadeclient_new_allowing_missing_iss() != 54069) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_constructor_iosiso18013mobiledocumentrequest_new() != 12468) {
@@ -39236,7 +39789,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_constructor_draft18delegatedverifier_new_client() != 39564) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new() != 60157) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new() != 30747) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new_with_credentials() != 57648) {
@@ -39248,7 +39801,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new_with_providers() != 55022) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new() != 46367) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new() != 36307) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new_with_credentials() != 53783) {
@@ -39260,10 +39813,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new_with_providers() != 41853) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vp180137_new() != 49610) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vp180137_new() != 13717) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vp180137facade_new() != 59783) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vp180137facade_new() != 33516) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_constructor_delegatedverifier_new_client() != 46518) {

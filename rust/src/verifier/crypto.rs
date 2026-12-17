@@ -1,10 +1,25 @@
+use cose_rs::algorithm::{Algorithm, SignatureAlgorithm};
+use p256::{
+    elliptic_curve::{pkcs8::AssociatedOid, ALGORITHM_OID},
+    NistP256,
+};
+use p384::NistP384;
 use signature::Verifier;
-use uniffi::deps::anyhow::{anyhow, Context};
-use x509_cert::der::{asn1, referenced::OwnedToRef, Decode, Encode};
+use x509_cert::{
+    der::{referenced::OwnedToRef, Decode},
+    Certificate,
+};
 
 #[uniffi::export(with_foreign)]
 pub trait Crypto: Send + Sync {
     fn p256_verify(
+        &self,
+        certificate_der: Vec<u8>,
+        payload: Vec<u8>,
+        signature: Vec<u8>,
+    ) -> VerificationResult;
+
+    fn p384_verify(
         &self,
         certificate_der: Vec<u8>,
         payload: Vec<u8>,
@@ -20,6 +35,15 @@ impl Crypto for Box<dyn Crypto> {
         signature: Vec<u8>,
     ) -> VerificationResult {
         Crypto::p256_verify(self.as_ref(), certificate_der, payload, signature)
+    }
+
+    fn p384_verify(
+        &self,
+        certificate_der: Vec<u8>,
+        payload: Vec<u8>,
+        signature: Vec<u8>,
+    ) -> VerificationResult {
+        Crypto::p384_verify(self.as_ref(), certificate_der, payload, signature)
     }
 }
 
@@ -47,47 +71,39 @@ impl Crypto for DefaultVerifier {
         payload: Vec<u8>,
         signature: Vec<u8>,
     ) -> VerificationResult {
-        let certificate = match x509_cert::Certificate::from_der(&certificate_der) {
-            Ok(cert) => cert,
-            Err(e) => {
-                return VerificationResult::Failure {
-                    cause: e.to_string(),
-                }
-            }
-        };
-
-        let spki = certificate
-            .tbs_certificate
-            .subject_public_key_info
-            .owned_to_ref();
-
-        let pk: p256::PublicKey = match spki.try_into() {
-            Ok(public_key) => public_key,
-            Err(e) => {
-                return VerificationResult::Failure {
-                    cause: e.to_string(),
-                }
-            }
-        };
-
-        let verifier: p256::ecdsa::VerifyingKey = pk.into();
-
-        let signature = match p256::ecdsa::DerSignature::from_bytes(&signature) {
-            Ok(sig) => sig,
-            Err(e) => {
-                return VerificationResult::Failure {
-                    cause: e.to_string(),
-                }
-            }
-        };
-
-        match verifier.verify(&payload, &signature) {
-            Ok(()) => VerificationResult::Success,
-            Err(e) => VerificationResult::Failure {
-                cause: e.to_string(),
-            },
-        }
+        verify_p256(&certificate_der, &payload, &signature).into()
     }
+
+    fn p384_verify(
+        &self,
+        certificate_der: Vec<u8>,
+        payload: Vec<u8>,
+        signature: Vec<u8>,
+    ) -> VerificationResult {
+        verify_p384(&certificate_der, &payload, &signature).into()
+    }
+}
+
+fn verify_p256(certificate_der: &[u8], payload: &[u8], signature: &[u8]) -> Result<(), String> {
+    let certificate = Certificate::from_der(certificate_der).map_err(|e| e.to_string())?;
+    let spki = certificate
+        .tbs_certificate
+        .subject_public_key_info
+        .owned_to_ref();
+    let key = p256::ecdsa::VerifyingKey::try_from(spki).map_err(|e| e.to_string())?;
+    let signature = p256::ecdsa::DerSignature::from_bytes(signature).map_err(|e| e.to_string())?;
+    key.verify(payload, &signature).map_err(|e| e.to_string())
+}
+
+fn verify_p384(certificate_der: &[u8], payload: &[u8], signature: &[u8]) -> Result<(), String> {
+    let certificate = Certificate::from_der(certificate_der).map_err(|e| e.to_string())?;
+    let spki = certificate
+        .tbs_certificate
+        .subject_public_key_info
+        .owned_to_ref();
+    let key = p384::ecdsa::VerifyingKey::try_from(spki).map_err(|e| e.to_string())?;
+    let signature = p384::ecdsa::DerSignature::from_bytes(signature).map_err(|e| e.to_string())?;
+    key.verify(payload, &signature).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, uniffi::Enum)]
@@ -105,66 +121,97 @@ impl VerificationResult {
     }
 }
 
-/// A verifier for CoseSign objects with ECDSA + P-256 signatures.
-pub struct CoseP256Verifier<'a> {
+impl From<Result<(), String>> for VerificationResult {
+    fn from(result: Result<(), String>) -> Self {
+        match result {
+            Ok(()) => VerificationResult::Success,
+            Err(cause) => VerificationResult::Failure { cause },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EcCurve {
+    P256,
+    P384,
+}
+
+impl EcCurve {
+    pub fn of(certificate: &Certificate) -> Result<Self, String> {
+        let spki = certificate
+            .tbs_certificate
+            .subject_public_key_info
+            .owned_to_ref();
+
+        match spki.algorithm.oid {
+            ALGORITHM_OID => match spki.algorithm.parameters_oid() {
+                Ok(NistP256::OID) => Ok(EcCurve::P256),
+                Ok(NistP384::OID) => Ok(EcCurve::P384),
+                Ok(curve) => Err(format!("unsupported EC curve: {curve}")),
+                Err(e) => Err(format!("EC key has no named curve: {e}")),
+            },
+            other => Err(format!("unsupported public key algorithm: {other}")),
+        }
+    }
+
+    pub fn verify(
+        self,
+        crypto: &dyn Crypto,
+        certificate_der: Vec<u8>,
+        payload: Vec<u8>,
+        signature_der: Vec<u8>,
+    ) -> VerificationResult {
+        match self {
+            EcCurve::P256 => crypto.p256_verify(certificate_der, payload, signature_der),
+            EcCurve::P384 => crypto.p384_verify(certificate_der, payload, signature_der),
+        }
+    }
+}
+
+pub struct CoseEcdsaVerifier<'a> {
     pub crypto: &'a dyn Crypto,
+    pub curve: EcCurve,
     pub certificate_der: Vec<u8>,
 }
 
-/// A CoseSign ECDSA + P-256 signature.
-pub struct CoseP256Signature {
-    r: [u8; 32],
-    s: [u8; 32],
-}
+pub struct CoseEcdsaSignature(Vec<u8>);
 
-impl TryFrom<&[u8]> for CoseP256Signature {
+impl TryFrom<&[u8]> for CoseEcdsaSignature {
     type Error = signature::Error;
 
     fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
-        let (r, s) = value.split_at(32);
-        Ok(Self {
-            r: r.try_into().map_err(|e| {
-                Self::Error::from_source(anyhow!("failed to parse 'r' parameter from slice: {e}"))
-            })?,
-            s: s.try_into().map_err(|e| {
-                Self::Error::from_source(anyhow!("failed to parse 's' parameter from slice: {e}"))
-            })?,
-        })
+        Ok(Self(value.to_vec()))
     }
 }
 
-impl cose_rs::algorithm::SignatureAlgorithm for CoseP256Verifier<'_> {
-    fn algorithm(&self) -> cose_rs::algorithm::Algorithm {
-        cose_rs::algorithm::Algorithm::ES256
+impl SignatureAlgorithm for CoseEcdsaVerifier<'_> {
+    fn algorithm(&self) -> Algorithm {
+        match self.curve {
+            EcCurve::P256 => Algorithm::ES256,
+            EcCurve::P384 => Algorithm::ES384,
+        }
     }
 }
 
-impl signature::Verifier<CoseP256Signature> for CoseP256Verifier<'_> {
-    fn verify(&self, msg: &[u8], signature: &CoseP256Signature) -> Result<(), signature::Error> {
-        // Construct DER signature.
-        let mut seq: asn1::SequenceOf<asn1::Uint, 2> = asn1::SequenceOf::new();
-        seq.add(
-            asn1::Uint::new(&signature.r)
-                .context("unable to construct integer from signature parameter 'r'")
-                .map_err(signature::Error::from_source)?,
-        )
-        .context("unable to add signature parameter 'r' to the sequence")
-        .map_err(signature::Error::from_source)?;
-        seq.add(
-            asn1::Uint::new(&signature.s)
-                .context("unable to construct integer from signature parameter 's'")
-                .map_err(signature::Error::from_source)?,
-        )
-        .context("unable to add signature parameter 's' to the sequence")
-        .map_err(signature::Error::from_source)?;
-
-        let der_signature = seq
-            .to_der()
-            .context("unable to encode DER sequence")
-            .map_err(signature::Error::from_source)?;
-
-        self.crypto
-            .p256_verify(self.certificate_der.clone(), msg.to_vec(), der_signature)
+impl Verifier<CoseEcdsaSignature> for CoseEcdsaVerifier<'_> {
+    fn verify(&self, msg: &[u8], signature: &CoseEcdsaSignature) -> Result<(), signature::Error> {
+        let signature_der = match self.curve {
+            EcCurve::P256 => p256::ecdsa::Signature::from_slice(&signature.0)?
+                .to_der()
+                .as_bytes()
+                .to_vec(),
+            EcCurve::P384 => p384::ecdsa::Signature::from_slice(&signature.0)?
+                .to_der()
+                .as_bytes()
+                .to_vec(),
+        };
+        self.curve
+            .verify(
+                self.crypto,
+                self.certificate_der.clone(),
+                msg.to_vec(),
+                signature_der,
+            )
             .into_result()
             .map_err(signature::Error::from_source)
     }

@@ -169,12 +169,16 @@ impl Holder {
     ///
     /// `trusted_verifier_roots` are the PEM CA certificates that
     /// `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
-    /// §5.9.3). With `None` or an empty list, no certificate is
-    /// trusted. An `x509_san_dns` request must send its response to the host
-    /// its certificate names, whether or not the chain is trusted; without a
-    /// trusted chain it is reported as
-    /// [`VerifierAuthentication::X509Unverified`]. An `x509_hash` request is
-    /// refused without a trusted chain.
+    /// §5.9.3). With `None` or an empty list, no certificate is trusted.
+    /// An X.509 request must be a signed Request Object whose `x5c` chain is
+    /// valid ([`VerifierAuthentication::X509TrustedChain`] lists the
+    /// checks), with or without trusted roots. An `x509_san_dns` request must also send its
+    /// response to the host its certificate names, whether or not the chain is
+    /// trusted. A valid chain that does not lead to a trusted root is accepted
+    /// only for `x509_san_dns`, and reported as
+    /// [`VerifierAuthentication::X509Unverified`]; an `x509_hash` request is
+    /// refused without a trusted chain. A refused verifier is
+    /// [`OID4VPError::UntrustedVerifier`].
     /// A certificate that does not parse fails construction with
     /// [`OID4VPError::InvalidTrustedVerifierRoots`].
     #[uniffi::constructor(default(trusted_verifier_roots = None))]
@@ -322,22 +326,18 @@ impl Holder {
 
                 let (request, x509_trust) =
                     verifier_trust::with_x509_trust(self.validate_request(url)).await;
-                let request =
-                    request.map_err(|e| OID4VPError::RequestValidation(format!("{e:?}")))?;
+                let request = request.map_err(OID4VPError::request_validation)?;
                 let verifier_authentication =
                     VerifierAuthentication::authenticated(client_id_scheme(&request), x509_trust);
                 (request, verifier_authentication)
             }
-            // A pre-parsed request object skips client authentication: nothing
-            // about its `client_id` was checked, so an X.509 one is held to the
-            // §5.9.3 fallback.
+            // The signature of a pre-parsed request object is not checked, so
+            // nothing about its `client_id` can be trusted: an X.509 one is refused.
             AuthRequest::Request(req) => {
-                verifier_trust::check_unsigned_x509_request(
-                    client_id_scheme(&req),
-                    req.client_id().map(|id| id.0.as_str()),
-                    req.return_uri(),
-                )
-                .map_err(|e| OID4VPError::RequestValidation(format!("{e:#}")))?;
+                verifier_trust::check_unverified_x509_request(client_id_scheme(&req))
+                    .map_err(OID4VPError::request_validation)?;
+                client_auth::refuse_redirect_uri_with_response_uri(&req)
+                    .map_err(OID4VPError::request_validation)?;
                 let verifier_authentication =
                     VerifierAuthentication::unauthenticated(client_id_scheme(&req));
                 (*req, verifier_authentication)
@@ -695,8 +695,7 @@ impl RequestVerifier for Holder {
     ) -> anyhow::Result<()> {
         log::debug!("Verifying x509_san_dns request.");
 
-        let request_jwt =
-            request_jwt.context("request JWT is required for x509_san_dns verification")?;
+        let request_jwt = verifier_trust::signed_request_jwt("x509_san_dns", request_jwt)?;
 
         client_auth::ensure_signed(&request_jwt)?;
 
@@ -723,8 +722,7 @@ impl RequestVerifier for Holder {
     ) -> anyhow::Result<()> {
         log::debug!("Verifying x509_hash request.");
 
-        let request_jwt =
-            request_jwt.context("request JWT is required for x509_hash verification")?;
+        let request_jwt = verifier_trust::signed_request_jwt("x509_hash", request_jwt)?;
 
         client_auth::ensure_signed(&request_jwt)?;
 
@@ -1547,7 +1545,9 @@ pub(crate) mod tests {
             .await
             .expect_err("an empty selection must not answer a query with claims");
         assert!(
-            error.to_string().contains("No fields selected"),
+            error
+                .to_string()
+                .contains("required field given_name of credential query mdl was not selected"),
             "unexpected error: {error}"
         );
     }
@@ -1965,6 +1965,214 @@ pub(crate) mod tests {
         assert_eq!(queries, ["identity", "mdl"]);
     }
 
+    // ---- Selection checks at submit (OID4VP 1.0 §6.4, §6.4.2) ----
+
+    fn matched_for(
+        permission_request: &PermissionRequest,
+        query_ids: &[&str],
+    ) -> Vec<Arc<PresentableCredential>> {
+        permission_request
+            .credentials()
+            .into_iter()
+            .filter(|credential| query_ids.contains(&credential.credential_query_id.as_str()))
+            .collect()
+    }
+
+    fn sorted_queries(vp_token: &serde_json::Value) -> Vec<String> {
+        let mut queries: Vec<String> = vp_token.as_object().unwrap().keys().cloned().collect();
+        queries.sort();
+        queries
+    }
+
+    /// Without `credential_sets`, every credential query is requested, and
+    /// a partial `vp_token` is never sent.
+    #[tokio::test]
+    async fn a_selection_missing_a_requested_query_is_refused() {
+        let permission_request = mixed_format_permission_request(1, false).await;
+
+        let error = present_selected(
+            &permission_request,
+            matched_for(&permission_request, &["alumni", "identity"]),
+        )
+        .await
+        .expect_err("the `mdl` query is required");
+        assert!(error.to_string().contains("mdl"), "{error}");
+    }
+
+    /// An option naming several credential queries needs all of them.
+    #[tokio::test]
+    async fn and_options_are_listed_and_returned_whole() {
+        let permission_request = mixed_format_permission_request_with_sets(
+            1,
+            false,
+            Some(serde_json::json!([
+                { "options": [["identity", "mdl"], ["alumni"]] }
+            ])),
+        )
+        .await;
+
+        // The first satisfiable option is listed, one requirement per query.
+        let requirements: Vec<(Vec<String>, bool, usize)> = permission_request
+            .credential_requirements()
+            .into_iter()
+            .map(|requirement| {
+                (
+                    requirement.credential_query_ids,
+                    requirement.required,
+                    requirement.credentials.len(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            requirements,
+            [
+                (vec!["identity".to_string()], true, 1),
+                (vec!["mdl".to_string()], true, 1),
+            ]
+        );
+
+        let vp_token = present_selected(
+            &permission_request,
+            matched_for(&permission_request, &["identity", "mdl"]),
+        )
+        .await
+        .expect("the AND option, whole");
+        assert_eq!(sorted_queries(&vp_token), ["identity", "mdl"]);
+
+        let vp_token = present_selected(
+            &permission_request,
+            matched_for(&permission_request, &["alumni"]),
+        )
+        .await
+        .expect("the other option");
+        assert_eq!(sorted_queries(&vp_token), ["alumni"]);
+
+        present_selected(
+            &permission_request,
+            matched_for(&permission_request, &["identity"]),
+        )
+        .await
+        .expect_err("half of the AND option");
+
+        present_selected(
+            &permission_request,
+            matched_for(&permission_request, &["identity", "alumni"]),
+        )
+        .await
+        .expect_err("`identity` does not complete an option");
+    }
+
+    /// Optional credential sets may be left out, but not returned in part.
+    #[tokio::test]
+    async fn optional_credential_sets_are_returned_whole_or_not_at_all() {
+        let permission_request = mixed_format_permission_request_with_sets(
+            1,
+            false,
+            Some(serde_json::json!([
+                { "options": [["alumni"]] },
+                { "options": [["identity", "mdl"]], "required": false }
+            ])),
+        )
+        .await;
+
+        let vp_token = present_selected(
+            &permission_request,
+            matched_for(&permission_request, &["alumni"]),
+        )
+        .await
+        .expect("the optional set left out");
+        assert_eq!(sorted_queries(&vp_token), ["alumni"]);
+
+        present_selected(
+            &permission_request,
+            matched_for(&permission_request, &["alumni", "identity"]),
+        )
+        .await
+        .expect_err("half of the optional set");
+
+        present_selected(
+            &permission_request,
+            matched_for(&permission_request, &["identity", "mdl"]),
+        )
+        .await
+        .expect_err("the required set left out");
+    }
+
+    /// A credential is returned only for a query it matched.
+    #[tokio::test]
+    async fn a_credential_selected_for_a_query_it_did_not_match_is_refused() {
+        let permission_request = mixed_format_permission_request(1, false).await;
+
+        let mut selection = matched_for(&permission_request, &["identity", "mdl"]);
+        let identity = matched_for(&permission_request, &["identity"]).remove(0);
+        selection.push(Arc::new(PresentableCredential {
+            inner: identity.inner.clone(),
+            selected_fields: None,
+            credential_query_id: "alumni".to_string(),
+        }));
+
+        let error = present_selected(&permission_request, selection)
+            .await
+            .expect_err("the SD-JWT did not match the `alumni` query");
+        assert!(error.to_string().contains("alumni"), "{error}");
+    }
+
+    /// The `vp_token` item for the `identity` query of a request built from
+    /// [`identity_sd_jwt_vc`], with the given selected field paths.
+    async fn present_identity_fields(
+        selected_fields: impl Fn(&[Arc<RequestedField>]) -> Vec<String>,
+    ) -> Result<String, OID4VPError> {
+        let permission_request = mixed_format_permission_request(1, false).await;
+        let credentials = permission_request.credentials();
+        let fields = credentials
+            .iter()
+            .map(|credential| {
+                let requested = permission_request.requested_fields(credential);
+                if credential.credential_query_id == "identity" {
+                    return selected_fields(&requested);
+                }
+                requested.iter().map(|field| field.path()).collect()
+            })
+            .collect();
+
+        let response = permission_request
+            .create_permission_response(credentials, fields, ResponseOptions::default())
+            .await?;
+        let vp_token: serde_json::Value =
+            serde_json::from_str(&response.vp_token().unwrap()).unwrap();
+        Ok(vp_token["identity"][0].as_str().unwrap().to_owned())
+    }
+
+    /// Only requested claims are disclosed (§6.4), and every requested one
+    /// (§6.4.1).
+    #[tokio::test]
+    async fn selected_fields_must_be_the_requested_ones() {
+        let presented = present_identity_fields(|requested| {
+            requested.iter().map(|field| field.path()).collect()
+        })
+        .await
+        .expect("the requested fields");
+        assert!(presented.contains('~'));
+
+        // `vct` is not selectively disclosable, but it was not requested.
+        let unrequested = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE, "vct");
+        let error = present_identity_fields(|requested| {
+            requested
+                .iter()
+                .map(|field| field.path())
+                .chain([unrequested.clone()])
+                .collect()
+        })
+        .await
+        .expect_err("a field the query did not request");
+        assert!(error.to_string().contains("not requested"), "{error}");
+
+        let error = present_identity_fields(|_| vec![])
+            .await
+            .expect_err("the requested `given_name` left out");
+        assert!(error.to_string().contains("given_name"), "{error}");
+    }
+
     // ---- DynamicCredentialProvider hook ----
 
     use crate::oid4vp::dynamic_credential::{
@@ -2106,6 +2314,60 @@ pub(crate) mod tests {
             items[0].as_str().unwrap(),
             "minted:nonce-dyn:redirect_uri:https://wallet.example/callback"
         );
+    }
+
+    /// An offer is minted only under the query it was surfaced for.
+    #[tokio::test]
+    async fn an_offer_moved_to_another_query_is_refused() {
+        let holder = Holder::new_with_credentials_and_providers(
+            vec![],
+            vec![],
+            Box::new(KeySigner {
+                jwk: JWK::generate_p256(),
+            }),
+            String::new(),
+            None,
+            None,
+            vec![Arc::new(MockProvider)],
+            None,
+        )
+        .await
+        .expect("failed to construct holder");
+
+        // A second, optional query the provider offers nothing for.
+        let mut request = serde_json::to_value(dynamic_request()).unwrap();
+        request["dcql_query"] = json!({
+            "credentials": [
+                { "id": "mintable_0", "format": "jwt_vc_json" },
+                { "id": "elsewhere", "format": "dc+sd-jwt" }
+            ],
+            "credential_sets": [
+                { "options": [["mintable_0"]] },
+                { "options": [["elsewhere"]], "required": false }
+            ]
+        });
+        let request: AuthorizationRequestObject = serde_json::from_value(request).unwrap();
+
+        let permission_request = holder
+            .authorization_request(AuthRequest::Request(Box::new(request)))
+            .await
+            .expect("failed to build permission request");
+
+        let mut offers = permission_request.dynamic_offers();
+        offers.retain(|offer| offer.credential_query_id == "mintable_0");
+        let mut offer = offers.remove(0);
+        offer.credential_query_id = "elsewhere".to_string();
+
+        let error = permission_request
+            .create_permission_response_with_offers(
+                vec![],
+                vec![],
+                vec![offer],
+                ResponseOptions::default(),
+            )
+            .await
+            .expect_err("the offer was surfaced for `mintable_0`");
+        assert!(error.to_string().contains(MOCK_OFFER_ID), "{error}");
     }
 
     // ---- Client authentication ----
@@ -2990,12 +3252,10 @@ pub(crate) mod tests {
         assert_untrusted_chain(&err);
     }
 
-    /// A pre-parsed request object skips client authentication, so it never
-    /// reports a trusted chain, even with roots configured, and an X.509 one is
-    /// held to the §5.9.3 fallback: `x509_san_dns` only for its own host,
-    /// `x509_hash` never.
+    /// A pre-parsed request object carries no signature, so an X.509 one is
+    /// refused as untrusted, even on its own host and with roots configured.
     #[tokio::test]
-    async fn pre_parsed_requests_are_never_trusted() {
+    async fn pre_parsed_x509_requests_are_refused() {
         let pki = TestPki::new("bank.example");
         let holder = holder_with_roots(Some(vec![pki.root.pem()])).await.unwrap();
         let pre_parsed = |claims: serde_json::Value| {
@@ -3004,16 +3264,8 @@ pub(crate) mod tests {
 
         let mut own_host = x509_request_claims("x509_san_dns:bank.example");
         own_host["response_uri"] = json!("https://bank.example/post");
-        let permission_request = holder
-            .authorization_request(pre_parsed(own_host))
-            .await
-            .unwrap();
-        assert_eq!(
-            permission_request.verifier_authentication(),
-            VerifierAuthentication::X509Unverified
-        );
-
         for claims in [
+            own_host,
             x509_request_claims("x509_san_dns:bank.example"),
             x509_request_claims(&x509_hash_client_id(&pki.leaf)),
         ] {
@@ -3021,7 +3273,7 @@ pub(crate) mod tests {
                 .authorization_request(pre_parsed(claims))
                 .await
                 .expect_err("an unsigned X.509 request was accepted");
-            assert!(format!("{err}").contains("not trusted"), "{err}");
+            assert!(matches!(err, OID4VPError::UntrustedVerifier(_)), "{err}");
         }
 
         let permission_request = holder

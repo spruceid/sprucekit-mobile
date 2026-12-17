@@ -179,18 +179,17 @@ class _Oid4vciDemoState extends State<Oid4vciDemo> {
       return;
     }
 
-    Uri? redirect;
+    String? callbackUrl;
     try {
-      final resultUrl = await FlutterWebAuth2.authenticate(
+      callbackUrl = await FlutterWebAuth2.authenticate(
         url: authUrl,
         callbackUrlScheme: _authCodeRedirectScheme,
       );
-      redirect = Uri.parse(resultUrl);
     } catch (_) {
-      redirect = null;
+      callbackUrl = null;
     }
 
-    if (redirect == null) {
+    if (callbackUrl == null) {
       await _api.releaseSession(sessionId);
       setState(() {
         _loading = false;
@@ -199,27 +198,12 @@ class _Oid4vciDemoState extends State<Oid4vciDemo> {
       return;
     }
 
-    final errorParam = redirect.queryParameters['error'];
-    if (errorParam != null) {
-      await _api.releaseSession(sessionId);
-      setState(() {
-        _loading = false;
-        _error = 'Authorization error: $errorParam';
-      });
-      return;
-    }
-
-    final code = redirect.queryParameters['code'];
-    if (code == null || code.isEmpty) {
-      await _api.releaseSession(sessionId);
-      setState(() {
-        _loading = false;
-        _error = 'Missing authorization code in callback';
-      });
-      return;
-    }
-
-    final result = await _api.continueWithAuthorizationCode(sessionId, code);
+    // Pass the whole callback URL: the SDK checks its `state` and `iss`
+    // before using the code, and reports error responses.
+    final result = await _api.continueWithAuthorizationResponse(
+      sessionId,
+      callbackUrl,
+    );
     setState(() {
       _loading = false;
       switch (result) {

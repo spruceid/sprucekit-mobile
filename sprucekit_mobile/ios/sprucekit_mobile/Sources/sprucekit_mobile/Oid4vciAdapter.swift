@@ -160,6 +160,7 @@ class Oid4vciAdapter: Oid4vci {
         didMethod: DidMethod,
         redirectUrl: String?,
         supportedVersions: [Oid4vciVersion],
+        allowMissingIssFor: [String]?,
         completion: @escaping (Result<OfferSession, Error>) -> Void
     ) {
         Task {
@@ -167,7 +168,11 @@ class Oid4vciAdapter: Oid4vci {
                 let httpClient = Oid4vciAsyncHttpClient()
                 let signer = try buildJwsSigner(keyId: keyId)
                 let derivedClientId = try derivedClientId(keyId: keyId)
-                let oid4vciClient = facadeClient(clientId: derivedClientId, supportedVersions: supportedVersions)
+                let oid4vciClient = facadeClient(
+                    clientId: derivedClientId,
+                    supportedVersions: supportedVersions,
+                    allowMissingIssFor: allowMissingIssFor ?? []
+                )
                 let offerUrl = normalizeOfferUrl(credentialOffer)
                 let resolved = try await oid4vciClient.resolveOfferUrl(
                     httpClient: httpClient,
@@ -258,9 +263,9 @@ class Oid4vciAdapter: Oid4vci {
         }
     }
 
-    func continueWithAuthorizationCode(
+    func continueWithAuthorizationResponse(
         sessionId: String,
-        code: String,
+        callbackUrl: String,
         completion: @escaping (Result<Oid4vciResult, Error>) -> Void
     ) {
         Task {
@@ -274,7 +279,7 @@ class Oid4vciAdapter: Oid4vci {
                 return
             }
             do {
-                let token = try await waiting.proceed(httpClient: ctx.httpClient, authorizationCode: code)
+                let token = try await waiting.proceedWithCallbackUrl(httpClient: ctx.httpClient, callbackUrl: callbackUrl)
                 let credentials = try await exchangeCredentialWithToken(ctx: ctx, token: token)
                 await registry.remove(id: sessionId)
                 completion(.success(Oid4vciSuccess(credentials: credentials)))
@@ -329,9 +334,14 @@ class Oid4vciAdapter: Oid4vci {
     /// v1 request with a 400.
     private func facadeClient(
         clientId: String,
-        supportedVersions: [Oid4vciVersion]
+        supportedVersions: [Oid4vciVersion],
+        allowMissingIssFor: [String] = []
     ) -> Oid4vciFacadeClient {
-        Oid4vciFacadeClient(clientId: clientId, supportedVersions: rustVersions(supportedVersions))
+        Oid4vciFacadeClient.newAllowingMissingIss(
+            clientId: clientId,
+            supportedVersions: rustVersions(supportedVersions),
+            credentialIssuers: allowMissingIssFor
+        )
     }
 
     private func rustVersions(

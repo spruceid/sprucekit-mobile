@@ -215,6 +215,25 @@ class CredentialPackAdapter: CredentialPack {
         }
     }
 
+    func verifyIssuedCredential(
+        format: CredentialFormat,
+        payload: String,
+        expectedIssuer: String,
+        trustAnchorsPem: [String],
+        completion: @escaping (Result<IssuedCredentialVerificationData, any Error>) -> Void
+    ) {
+        Task {
+            // The method of this class has the same name, so qualify the SDK function.
+            let verification = await SpruceIDMobileSdkRs.verifyIssuedCredential(
+                format: format.toRustFormat(),
+                payload: Data(payload.utf8),
+                expectedIssuer: expectedIssuer,
+                trustAnchorsPem: trustAnchorsPem
+            )
+            completion(.success(verification.toData()))
+        }
+    }
+
     func listCredentials(packId: String) throws -> [ParsedCredentialData] {
         lock.lock()
         let pack = packs[packId]
@@ -549,6 +568,49 @@ extension CredentialFormat {
         case .cwt: return "cwt"
         case .opticalBarcode: return "optical_barcode_credential"
         }
+    }
+}
+
+extension CredentialFormat {
+    /// Map the Pigeon `CredentialFormat` enum to the native SDK credential format.
+    func toRustFormat() -> SpruceIDMobileSdkRs.CredentialFormat {
+        switch self {
+        case .msoMdoc: return .msoMdoc
+        case .jwtVc: return .jwtVcJson
+        case .jsonVc: return .ldpVc
+        case .sdJwt: return .vcdm2SdJwt
+        case .dcSdJwt: return .dcSdJwt
+        case .cwt: return .cwt
+        case .opticalBarcode: return .opticalBarcodeCredential
+        }
+    }
+}
+
+extension SpruceIDMobileSdkRs.IssuedCredentialVerification {
+    /// Map the native SDK verification report to the Pigeon data class.
+    func toData() -> IssuedCredentialVerificationData {
+        let state: IssuedSignatureState
+        let reason: String?
+        switch signature {
+        case .verified:
+            state = .verified
+            reason = nil
+        case .invalid(let invalidReason):
+            state = .invalid
+            reason = invalidReason
+        case .unsupported(let unsupportedReason):
+            state = .unsupported
+            reason = unsupportedReason
+        }
+        return IssuedCredentialVerificationData(
+            signature: state,
+            signatureReason: reason,
+            signerTrusted: signerTrusted,
+            issuerMatchesOffer: issuerMatchesOffer,
+            signerName: signerName,
+            signerAnchorSubject: signerAnchorSubject,
+            validityError: validityError
+        )
     }
 }
 

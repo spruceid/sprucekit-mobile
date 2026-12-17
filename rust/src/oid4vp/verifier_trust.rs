@@ -3,8 +3,11 @@
 //!
 //! OID4VP 1.0 §5.9.3 requires the Wallet to validate the trust chain of the
 //! Request Object's `x5c` certificate. The integrator passes the trust anchors
-//! (PEM). A certificate that does not chain to one of them, or any certificate
-//! when none are configured, is not trusted.
+//! (PEM). A request must be a signed Request Object, and its `x5c` chain must
+//! be sound (see [`validate_chain`]: validity periods, signatures, CA and path
+//! length constraints, name constraints, critical extensions). A sound chain
+//! that does not lead to one of the anchors, or any chain when none are
+//! configured, is unanchored: the verifier is not trusted.
 //!
 //! The SDK keeps no list of trusted `client_id`s, so under §5.9.3 a request
 //! whose certificate names a host must send its response back to that name,
@@ -16,8 +19,13 @@
 //! - draft 18 `x509_san_uri`: the `response_uri` equals the `client_id`;
 //! - `x509_hash` names no host, so it needs a trusted chain.
 //!
-//! Without a trusted chain the verifier is reported as
-//! [`VerifierAuthentication::X509Unverified`].
+//! An unanchored `x509_san_dns` (or draft 18 `x509_san_uri`) chain that meets
+//! this rule is accepted and reported as
+//! [`VerifierAuthentication::X509Unverified`]. This is SDK policy, so that apps
+//! that configure no roots keep working: §5.9.3 itself requires a validated
+//! chain. Every other refusal of an X.509 verifier is an [`UntrustedVerifier`]
+//! error (or the `openid4vp` crate's `UntrustedCertificate`); see
+//! [`is_untrusted_verifier`].
 
 use std::{cell::Cell, future::Future};
 
@@ -25,7 +33,10 @@ use anyhow::{bail, Context, Result};
 use openid4vp::core::{
     authorization_request::verification::{
         verifier::P256Verifier,
-        x509::{get_header_certificate, validate_chain, validate_signature, X509Trust},
+        x509::{
+            get_header_certificate, validate_chain, validate_signature, UntrustedCertificate,
+            X509Trust,
+        },
     },
     metadata::WalletMetadata,
 };
@@ -44,15 +55,30 @@ const X509_CLIENT_ID_SCHEMES: [&str; 3] = ["x509_san_dns", "x509_hash", "x509_sa
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum VerifierAuthentication {
     /// `x509_san_dns` / `x509_hash` (and draft 18 `x509_san_dns` /
-    /// `x509_san_uri`): the `x5c` chain was validated to a configured trust
-    /// root.
+    /// `x509_san_uri`): the Request Object is signed by the `x5c` leaf, and
+    /// the chain was validated to a configured trust root (RFC 5280 path
+    /// validation): every certificate within its validity period, each issuer
+    /// signature, CA and path length constraints, name constraints of every CA
+    /// in the path (DNS, directory and URI names), and no unrecognized
+    /// critical extension.
+    ///
+    /// Not checked: revocation (no CRL or OCSP lookup), and the leaf's
+    /// extendedKeyUsage (OID4VP 1.0 defines none for verifiers).
     X509TrustedChain,
-    /// An X.509 prefix whose chain does not lead to a configured trust root
-    /// (or none are configured), accepted only because the response goes to
-    /// the host the certificate names (OID4VP 1.0 §5.9.3); or a request that
-    /// skipped client authentication. No trusted root vouches for this
-    /// verifier, so treat it as unauthenticated: name it by the host its
-    /// response goes to, not by its `client_id`.
+    /// An `x509_san_dns` (or draft 18 `x509_san_uri`) request whose signed
+    /// chain is sound but does not lead to a configured trust root (or none
+    /// are configured), accepted only because the response goes to the host
+    /// the certificate names (OID4VP 1.0 §5.9.3, which itself requires a
+    /// trusted chain). No trusted root vouches for this verifier, so treat it
+    /// as unauthenticated: name it by the host its response goes to, not by
+    /// its `client_id`.
+    ///
+    /// Also reported for an X.509 prefix by a [`PermissionRequest`] built
+    /// with [`PermissionRequest::new`], which does not know whether the
+    /// request was verified.
+    ///
+    /// [`PermissionRequest`]: super::permission_request::PermissionRequest
+    /// [`PermissionRequest::new`]: super::permission_request::PermissionRequest::new
     X509Unverified,
     /// Any other Client Identifier Prefix: not judged by this flag.
     NotX509,
@@ -74,7 +100,7 @@ impl VerifierAuthentication {
         }
     }
 
-    /// The result for a request whose client authentication was skipped.
+    /// The result for a request whose client authentication was not run here.
     /// Never [`VerifierAuthentication::X509TrustedChain`].
     pub(crate) fn unauthenticated(client_id_scheme: Option<&str>) -> Self {
         if is_x509_client_id_scheme(client_id_scheme) {
@@ -87,6 +113,38 @@ impl VerifierAuthentication {
 
 fn is_x509_client_id_scheme(client_id_scheme: Option<&str>) -> bool {
     client_id_scheme.is_some_and(|scheme| X509_CLIENT_ID_SCHEMES.contains(&scheme))
+}
+
+/// A request refused because its X.509 verifier is not trusted: the request
+/// is not signed, its `x5c` chain is not sound, or the chain is unanchored and
+/// the response does not go to the name the certificate is bound to.
+///
+/// The `openid4vp` crate refuses the v1 cases with its own
+/// [`UntrustedCertificate`]; [`is_untrusted_verifier`] recognizes both.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct UntrustedVerifier(String);
+
+/// Whether `error`, or an error it wraps, refuses the verifier as untrusted
+/// ([`UntrustedVerifier`] or the `openid4vp` crate's
+/// [`UntrustedCertificate`]). Every entry point turns it into its error
+/// enum's `UntrustedVerifier` case.
+pub(crate) fn is_untrusted_verifier(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<UntrustedCertificate>().is_some()
+        || error.downcast_ref::<UntrustedVerifier>().is_some()
+}
+
+/// The Request Object JWT an X.509 Client Identifier Prefix must come with
+/// (OID4VP 1.0 §5.9.3). Without one there is no certificate to check, so the
+/// verifier is refused as untrusted.
+pub(crate) fn signed_request_jwt(scheme: &str, request_jwt: Option<String>) -> Result<String> {
+    request_jwt.ok_or_else(|| unsigned_x509_request(scheme).into())
+}
+
+fn unsigned_x509_request(scheme: &str) -> UntrustedVerifier {
+    UntrustedVerifier(format!(
+        "an {scheme} request must be a signed Request Object, so the verifier of this unsigned request is not trusted"
+    ))
 }
 
 tokio::task_local! {
@@ -131,9 +189,8 @@ pub(crate) fn parse_trusted_verifier_roots(
     };
     let mut roots = Vec::new();
     for (index, pem) in pems.iter().enumerate() {
-        // `load_pem_chain` panics on empty input, and strips only trailing
-        // CR / LF (x509-cert 0.2.5), so a PEM pasted with a trailing space or
-        // tab would not parse. Trim first.
+        // `load_pem_chain` panics on empty input, and does not strip trailing
+        // spaces or tabs, so a PEM pasted with them would not parse. Trim first.
         let pem = pem.trim();
         if pem.is_empty() {
             bail!("trusted verifier root {index} is empty");
@@ -149,35 +206,19 @@ pub(crate) fn parse_trusted_verifier_roots(
     Ok(Some(roots))
 }
 
-/// Apply the OID4VP 1.0 §5.9.3 fallback to a request object that came
-/// without a signed Request Object (passed by value as JSON), so no certificate
-/// could be checked. An `x509_san_dns` `client_id` is accepted, as
-/// unauthenticated, only when the response goes to its host; any other X.509
-/// prefix is refused. Other prefixes are not judged here.
-///
-/// `client_id` may carry the `<scheme>:` prefix (v1) or not (draft 18).
-pub(crate) fn check_unsigned_x509_request(
-    client_id_scheme: Option<&str>,
-    client_id: Option<&str>,
-    response_uri: &Url,
-) -> Result<()> {
-    let Some(scheme) = client_id_scheme.filter(|s| is_x509_client_id_scheme(Some(s))) else {
-        return Ok(());
-    };
-    if scheme != "x509_san_dns" {
-        bail!(
-            "a {scheme} request must be a signed Request Object, so its certificate is not trusted"
-        );
+/// Refuse a request object whose signature the SDK does not check (passed
+/// already parsed, as JSON, or decoded from a JWT without verification) if it
+/// uses an X.509 Client Identifier Prefix: without a checked signature under
+/// the `x5c` leaf there is no certificate to trust (OID4VP 1.0 §5.9.3), so the
+/// error is an [`UntrustedVerifier`]. Other prefixes are not judged here.
+pub(crate) fn check_unverified_x509_request(client_id_scheme: Option<&str>) -> Result<()> {
+    match client_id_scheme.filter(|s| is_x509_client_id_scheme(Some(s))) {
+        Some(scheme) => Err(UntrustedVerifier(format!(
+            "an {scheme} request must be a signed Request Object that the SDK verifies, and the signature of this request is not checked, so its verifier is not trusted"
+        ))
+        .into()),
+        None => Ok(()),
     }
-    let client_id = client_id.unwrap_or_default();
-    let name = client_id.strip_prefix("x509_san_dns:").unwrap_or(client_id);
-    let host = response_uri.host_str().unwrap_or_default();
-    if name.is_empty() || !host.eq_ignore_ascii_case(name) {
-        bail!(
-            "redirect_uri FQDN {host} does not match client_id {name}, and the request is not signed, so its certificate is not trusted"
-        );
-    }
-    Ok(())
 }
 
 /// The draft 18 X.509 Client Identifier Schemes.
@@ -187,12 +228,26 @@ pub(crate) enum Draft18X509Scheme {
     SanUri,
 }
 
-/// Validate a draft 18 Request Object's `x5c` chain to `trusted_roots` and
-/// its signature under the leaf (OID4VP 1.0 §5.9.3), and require the response
+impl Draft18X509Scheme {
+    fn name(self) -> &'static str {
+        match self {
+            Self::SanDns => "x509_san_dns",
+            Self::SanUri => "x509_san_uri",
+        }
+    }
+}
+
+/// Validate a draft 18 Request Object's signature under the leaf and its
+/// `x5c` chain to `trusted_roots` (OID4VP 1.0 §5.9.3), and require the response
 /// to go to the name the certificate is bound to, whether or not the chain is
 /// trusted: the `response_uri` host (`x509_san_dns`) or the `response_uri`
 /// itself (`x509_san_uri`) must equal `client_id`. The caller must also run the
 /// draft 18 validator, which binds the leaf's SAN to `client_id`.
+///
+/// Only a sound but unanchored chain (see
+/// `X509VerificationError::is_unanchored`) may rely on that rule, and gives
+/// [`X509Trust::Untrusted`]. A chain that is not sound, or an unanchored one
+/// whose response goes elsewhere, is an [`UntrustedVerifier`] error.
 pub(crate) fn validate_draft18_x509(
     metadata: &WalletMetadata,
     jwt: &str,
@@ -203,7 +258,17 @@ pub(crate) fn validate_draft18_x509(
 ) -> Result<X509Trust> {
     let (chain, alg) = get_header_certificate(metadata, jwt)?;
     validate_signature::<P256Verifier>(&chain, alg, jwt.into())?;
-    let chain_error = validate_chain(&chain, trusted_roots).err();
+    let chain_error = match validate_chain(&chain, trusted_roots) {
+        Ok(()) => None,
+        Err(chain_error) if chain_error.is_unanchored() => Some(chain_error),
+        Err(chain_error) => {
+            return Err(UntrustedVerifier(format!(
+                "the {} certificate chain is not valid: {chain_error}",
+                scheme.name()
+            ))
+            .into())
+        }
+    };
     let mismatch = match scheme {
         Draft18X509Scheme::SanDns => {
             let host = response_uri.host_str().unwrap_or_default();
@@ -214,9 +279,10 @@ pub(crate) fn validate_draft18_x509(
             .then(|| format!("redirect_uri {response_uri} does not match client_id {client_id}")),
     };
     match (mismatch, chain_error) {
-        (Some(mismatch), Some(chain_error)) => {
-            bail!("{mismatch}, and the certificate is not trusted: {chain_error}")
-        }
+        (Some(mismatch), Some(chain_error)) => Err(UntrustedVerifier(format!(
+            "{mismatch}, and the certificate is not trusted: {chain_error}"
+        ))
+        .into()),
         (Some(mismatch), None) => bail!("{mismatch}"),
         (None, Some(_)) => Ok(X509Trust::Untrusted),
         (None, None) => Ok(X509Trust::TrustedChain),
@@ -267,46 +333,21 @@ mod tests {
     }
 
     #[test]
-    fn unsigned_x509_requests_get_the_host_fallback() {
-        let uri: Url = "https://Bank.Example/post".parse().unwrap();
-        for (scheme, client_id) in [
-            (Some("x509_san_dns"), Some("x509_san_dns:bank.example")),
-            (Some("x509_san_dns"), Some("bank.example")),
-            (Some("redirect_uri"), Some("anything")),
-            (None, None),
-        ] {
-            check_unsigned_x509_request(scheme, client_id, &uri)
-                .unwrap_or_else(|e| panic!("{scheme:?} {client_id:?}: {e:#}"));
+    fn unsigned_or_unverified_x509_requests_are_refused() {
+        for scheme in [Some("redirect_uri"), Some("decentralized_identifier"), None] {
+            check_unverified_x509_request(scheme).unwrap_or_else(|e| panic!("{scheme:?}: {e:#}"));
         }
-        for (scheme, client_id, uri) in [
-            (
-                "x509_san_dns",
-                "x509_san_dns:bank.example",
-                "https://other.example/post",
-            ),
-            (
-                "x509_san_dns",
-                "bank.example",
-                "https://bank.example.other.example/post",
-            ),
-            (
-                "x509_san_dns",
-                "bank.example",
-                "https://bank.example@other.example/post",
-            ),
-            ("x509_san_dns", "", "https://bank.example/post"),
-            ("x509_hash", "x509_hash:abc", "https://bank.example/post"),
-            (
-                "x509_san_uri",
-                "https://bank.example/post",
-                "https://bank.example/post",
-            ),
-        ] {
-            let err =
-                check_unsigned_x509_request(Some(scheme), Some(client_id), &uri.parse().unwrap())
-                    .expect_err("an unsigned X.509 request was accepted");
-            assert!(format!("{err:#}").contains("not trusted"), "{err:#}");
+        for scheme in ["x509_san_dns", "x509_hash", "x509_san_uri"] {
+            let err = check_unverified_x509_request(Some(scheme))
+                .expect_err("an unverified X.509 request was accepted");
+            assert!(is_untrusted_verifier(&err), "{err:#}");
+            let err = signed_request_jwt(scheme, None).unwrap_err();
+            assert!(is_untrusted_verifier(&err.context("wrapped")), "{scheme}");
         }
+        assert_eq!(
+            signed_request_jwt("x509_hash", Some("jwt".into())).unwrap(),
+            "jwt"
+        );
     }
 
     /// Concurrent validations in one task each see only their own result.

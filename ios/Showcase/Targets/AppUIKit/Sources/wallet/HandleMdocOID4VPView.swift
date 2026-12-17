@@ -83,8 +83,7 @@ struct HandleMdocOID4VPView: View {
             }
         } catch {
             err = MdocOID4VPError(
-                title: isUntrustedVerifierError(error)
-                    ? "Untrusted verifier" : "No matching credential(s)",
+                title: oid4vpErrorTitle(error),
                 details: oid4vpErrorDetails(error))
             state = .err
         }

@@ -9,6 +9,11 @@
 //! no list of trusted `client_id`s. Each entry point is covered: the
 //! `openid4vp://` facade, the ISO 18013-7 handler and facade
 //! (`mdoc-openid4vp://`, v1 and draft 18), and the DC API.
+//!
+//! A chain that is not sound (expired, a bad signature, outside its issuer's
+//! name constraints) is refused whatever the host and the roots, and so is an
+//! unsigned request with an X.509 prefix. The last test covers the same entry
+//! points for a request with `redirect_uri` next to `response_uri`.
 
 #![allow(deprecated)]
 
@@ -139,6 +144,23 @@ impl Cases {
         self.record(case, ok, &format!("accepted as {expected:?}"), &outcome);
     }
 
+    /// An unsigned DC API request: refused as untrusted while its
+    /// `client_id` is read, or accepted on the calling origin alone once an
+    /// unsigned request's `client_id` is ignored (OID4VP 1.0 Appendix A). It
+    /// is never reported as an X.509 verifier.
+    fn not_x509_authenticated(&mut self, case: &str, outcome: Outcome) {
+        let ok = match &outcome.accepted {
+            Err(e) => e.contains(UNTRUSTED_VERIFIER),
+            Ok((_, authentication)) => *authentication == VerifierAuthentication::NotX509,
+        } && outcome.posts == 0;
+        self.record(
+            case,
+            ok,
+            "refused (UntrustedVerifier) or accepted as NotX509",
+            &outcome,
+        );
+    }
+
     fn record(&mut self, case: &str, ok: bool, expected: &str, outcome: &Outcome) {
         let got = match &outcome.accepted {
             Ok((label, authentication)) => format!(
@@ -257,48 +279,64 @@ async fn run_oid4vp(
     client_id: impl Fn(&TestCert) -> String,
     cert: &TestCert,
 ) -> Outcome {
+    run_oid4vp_chain(roots, response_host, client_id, &[cert]).await
+}
+
+/// [`run_oid4vp`] with the `x5c` chain `x5c` (leaf first).
+async fn run_oid4vp_chain(
+    roots: Option<Vec<String>>,
+    response_host: &str,
+    client_id: impl Fn(&TestCert) -> String,
+    x5c: &[&TestCert],
+) -> Outcome {
     let verifier = Verifier::start(response_host, |base| {
         signed_request(
-            &ldp_claims(&client_id(cert), &format!("{base}/collect")),
-            &[cert],
+            &ldp_claims(&client_id(x5c[0]), &format!("{base}/collect")),
+            x5c,
         )
     })
     .await;
     let url = format!(
         "openid4vp://?client_id={}&request_uri={}",
-        urlencoding::encode(&client_id(cert)),
+        urlencoding::encode(&client_id(x5c[0])),
         verifier.request_uri()
     );
-    let holder = oid4vp_holder(roots).await;
-    let accepted = async {
-        let session = holder
-            .start_with_supported_versions(url, vec![])
-            .await
-            .map_err(|e| format!("{e:?}"))?;
-        let label = session.domain().or(session.client_id()).unwrap_or_default();
-        let authentication = session.verifier_authentication();
-        let requirement = session.requirements().pop().unwrap();
-        let fields = session
-            .requested_fields(requirement.credentials.first().unwrap())
-            .unwrap();
-        let response = session
-            .create_permission_response(
-                requirement.credentials.clone(),
-                vec![fields.iter().map(|f| f.path.clone()).collect()],
-                Oid4vpResponseOptions::default(),
-            )
-            .await
-            .map_err(|e| format!("{e:?}"))?;
-        // A verifier on 127.0.0.1 accepts the POST; whether the wallet then
-        // follows a redirect is not what is under test.
-        let _ = session.submit_permission_response(response).await;
-        Ok::<_, String>((label, authentication))
-    }
-    .await;
+    let accepted = present_oid4vp(roots, url).await;
     Outcome {
         accepted,
         posts: verifier.posts().await,
     }
+}
+
+/// Start `request` (a URL or a JSON request object) in the `openid4vp://`
+/// facade and, if it is accepted, approve every field and submit.
+async fn present_oid4vp(
+    roots: Option<Vec<String>>,
+    request: String,
+) -> Result<(String, VerifierAuthentication), String> {
+    let holder = oid4vp_holder(roots).await;
+    let session = holder
+        .start_with_supported_versions(request, vec![])
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let label = session.domain().or(session.client_id()).unwrap_or_default();
+    let authentication = session.verifier_authentication();
+    let requirement = session.requirements().pop().unwrap();
+    let fields = session
+        .requested_fields(requirement.credentials.first().unwrap())
+        .unwrap();
+    let response = session
+        .create_permission_response(
+            requirement.credentials.clone(),
+            vec![fields.iter().map(|f| f.path.clone()).collect()],
+            Oid4vpResponseOptions::default(),
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    // A verifier on 127.0.0.1 accepts the POST; whether the wallet then
+    // follows a redirect is not what is under test.
+    let _ = session.submit_permission_response(response).await;
+    Ok((label, authentication))
 }
 
 // ---------------------------------------------------------------------------
@@ -395,13 +433,25 @@ async fn run_mdoc(
     client_id: impl Fn(&TestCert) -> String,
     cert: &TestCert,
 ) -> Outcome {
+    run_mdoc_chain(entry, roots, response_host, client_id, &[cert]).await
+}
+
+/// [`run_mdoc`] with the `x5c` chain `x5c` (leaf first).
+async fn run_mdoc_chain(
+    entry: MdocEntry,
+    roots: Option<Vec<String>>,
+    response_host: &str,
+    client_id: impl Fn(&TestCert) -> String,
+    x5c: &[&TestCert],
+) -> Outcome {
+    let cert = x5c[0];
     let verifier = Verifier::start(response_host, |base| {
         let response_uri = format!("{base}/collect");
         let claims = match entry {
             MdocEntry::FacadeDraft18 => mdoc_draft18_claims(&client_id(cert), &response_uri),
             _ => mdoc_v1_claims(&client_id(cert), &response_uri),
         };
-        signed_request(&claims, &[cert])
+        signed_request(&claims, x5c)
     })
     .await;
     let url = match entry {
@@ -416,63 +466,70 @@ async fn run_mdoc(
             verifier.request_uri()
         ),
     };
-    let (mdl, keystore) = test_mdl().await;
-    let accepted = async {
-        match entry {
-            MdocEntry::Handler => {
-                let handler = OID4VP180137::new(vec![mdl], keystore, roots).unwrap();
-                let request = handler
-                    .process_request(url.parse().unwrap())
-                    .await
-                    .map_err(|e| format!("{e:?}"))?;
-                let label = request.requested_by().unwrap_or_default();
-                let authentication = request.verifier_authentication();
-                let matched = request.matches().pop().unwrap();
-                if let Err(e) = request
-                    .respond(ApprovedResponse180137 {
-                        credential_id: matched.credential_id,
-                        approved_fields: matched
-                            .requested_fields
-                            .iter()
-                            .map(|f| f.id.clone())
-                            .collect(),
-                    })
-                    .await
-                {
-                    println!("[respond] {entry:?}: {e:?}");
-                }
-                Ok((label, authentication))
-            }
-            MdocEntry::FacadeV1 | MdocEntry::FacadeDraft18 => {
-                let facade = Oid4vp180137Facade::new(vec![mdl], keystore, roots).unwrap();
-                let session = facade
-                    .process_request(url)
-                    .await
-                    .map_err(|e| format!("{e:?}"))?;
-                let label = session.requested_by().unwrap_or_default();
-                let authentication = session.verifier_authentication();
-                let matched = session.matches().pop().unwrap();
-                if let Err(e) = session
-                    .respond(ApprovedResponse180137 {
-                        credential_id: matched.credential_id,
-                        approved_fields: matched
-                            .requested_fields
-                            .iter()
-                            .map(|f| f.id.clone())
-                            .collect(),
-                    })
-                    .await
-                {
-                    println!("[respond] {entry:?}: {e:?}");
-                }
-                Ok((label, authentication))
-            }
-        }
-    }
-    .await;
+    let accepted = present_mdoc(entry, roots, url).await;
     Outcome {
         accepted,
         posts: verifier.posts().await,
+    }
+}
+
+/// Start `request` in an ISO 18013-7 entry point (the handler takes URLs
+/// only) and, if it is accepted, approve every field and respond.
+async fn present_mdoc(
+    entry: MdocEntry,
+    roots: Option<Vec<String>>,
+    request: String,
+) -> Result<(String, VerifierAuthentication), String> {
+    let (mdl, keystore) = test_mdl().await;
+    match entry {
+        MdocEntry::Handler => {
+            let handler = OID4VP180137::new(vec![mdl], keystore, roots).unwrap();
+            let request = handler
+                .process_request(request.parse().unwrap())
+                .await
+                .map_err(|e| format!("{e:?}"))?;
+            let label = request.requested_by().unwrap_or_default();
+            let authentication = request.verifier_authentication();
+            let matched = request.matches().pop().unwrap();
+            if let Err(e) = request
+                .respond(ApprovedResponse180137 {
+                    credential_id: matched.credential_id,
+                    approved_fields: matched
+                        .requested_fields
+                        .iter()
+                        .map(|f| f.id.clone())
+                        .collect(),
+                })
+                .await
+            {
+                println!("[respond] {entry:?}: {e:?}");
+            }
+            Ok((label, authentication))
+        }
+        MdocEntry::FacadeV1 | MdocEntry::FacadeDraft18 => {
+            let facade = Oid4vp180137Facade::new(vec![mdl], keystore, roots).unwrap();
+            let session = facade
+                .process_request(request)
+                .await
+                .map_err(|e| format!("{e:?}"))?;
+            let label = session.requested_by().unwrap_or_default();
+            let authentication = session.verifier_authentication();
+            let matched = session.matches().pop().unwrap();
+            if let Err(e) = session
+                .respond(ApprovedResponse180137 {
+                    credential_id: matched.credential_id,
+                    approved_fields: matched
+                        .requested_fields
+                        .iter()
+                        .map(|f| f.id.clone())
+                        .collect(),
+                })
+                .await
+            {
+                println!("[respond] {entry:?}: {e:?}");
+            }
+            Ok((label, authentication))
+        }
     }
 }
 
@@ -486,8 +543,18 @@ async fn run_dc_api(
     client_id: impl Fn(&TestCert) -> String,
     cert: &TestCert,
 ) -> Outcome {
+    run_dc_api_chain(roots, origin, client_id, &[cert]).await
+}
+
+/// [`run_dc_api`] with the `x5c` chain `x5c` (leaf first).
+async fn run_dc_api_chain(
+    roots: Option<Vec<String>>,
+    origin: &str,
+    client_id: impl Fn(&TestCert) -> String,
+    x5c: &[&TestCert],
+) -> Outcome {
     let claims = json!({
-        "client_id": client_id(cert),
+        "client_id": client_id(x5c[0]),
         "response_type": "vp_token",
         "response_mode": "dc_api",
         "nonce": "test-nonce",
@@ -499,7 +566,7 @@ async fn run_dc_api(
         "mDL".into(),
         mdl,
         origin.into(),
-        json!({ "request": signed_request(&claims, &[cert]) }).to_string(),
+        json!({ "request": signed_request(&claims, x5c) }).to_string(),
         roots,
     )
     .await
@@ -805,5 +872,442 @@ async fn untrusted_certificate_naming_the_response_host_is_accepted_unauthentica
         .await;
         cases.accepted(&case, outcome, unverified, 0);
     }
+    cases.finish();
+}
+
+// ---------------------------------------------------------------------------
+// Chains that are not sound: refused whatever the host and the roots.
+// ---------------------------------------------------------------------------
+
+/// The Debug text of the typed error every entry point returns for a refused
+/// X.509 verifier.
+const UNTRUSTED_VERIFIER: &str = "UntrustedVerifier(";
+
+/// The host the responses go to, which every certificate below names, so the
+/// host rule alone would accept the request.
+const LOCAL_NAME: &str = "localhost";
+
+fn local_san_dns(_: &TestCert) -> String {
+    format!("x509_san_dns:{LOCAL_NAME}")
+}
+
+fn local_draft18(_: &TestCert) -> String {
+    LOCAL_NAME.to_string()
+}
+
+/// No roots, and the root that issued the chain.
+fn no_roots_and_the_issuer(pki: &TestPki) -> [Option<Vec<String>>; 2] {
+    [None, trusted_root(pki)]
+}
+
+/// Run `x5c` (leaf first) through every entry point and expect it refused
+/// with the typed error and nothing sent, with and without roots.
+async fn expect_refused_everywhere(
+    cases: &mut Cases,
+    kind: &str,
+    pki: &TestPki,
+    x5c: &[&TestCert],
+) {
+    let leaf_hash = |_: &TestCert| hash(x5c[0]);
+    for roots in no_roots_and_the_issuer(pki) {
+        let label = roots_label(&roots);
+        for (scheme, client_id) in [
+            (
+                "x509_san_dns",
+                &local_san_dns as &dyn Fn(&TestCert) -> String,
+            ),
+            ("x509_hash", &leaf_hash),
+        ] {
+            let case = format!("openid4vp:// {kind} {scheme}, {label}");
+            let outcome = run_oid4vp_chain(roots.clone(), LOCAL_NAME, client_id, x5c).await;
+            cases.refused_for(&case, outcome, UNTRUSTED_VERIFIER);
+            for entry in [MdocEntry::Handler, MdocEntry::FacadeV1] {
+                let case = format!("mdoc-openid4vp:// {entry:?} {kind} {scheme}, {label}");
+                let outcome =
+                    run_mdoc_chain(entry, roots.clone(), LOCAL_NAME, client_id, x5c).await;
+                cases.refused_for(&case, outcome, UNTRUSTED_VERIFIER);
+            }
+            let case = format!("dc_api {kind} {scheme}, {label}");
+            let outcome =
+                run_dc_api_chain(roots.clone(), "https://localhost", client_id, x5c).await;
+            cases.refused_for(&case, outcome, UNTRUSTED_VERIFIER);
+        }
+        let case = format!("mdoc-openid4vp:// FacadeDraft18 {kind} x509_san_dns, {label}");
+        let outcome = run_mdoc_chain(
+            MdocEntry::FacadeDraft18,
+            roots.clone(),
+            LOCAL_NAME,
+            local_draft18,
+            x5c,
+        )
+        .await;
+        cases.refused_for(&case, outcome, UNTRUSTED_VERIFIER);
+    }
+}
+
+#[tokio::test]
+async fn expired_certificate_is_refused() {
+    let _dev = allow_mock_verifier_http().await;
+    let pki = TestPki::new(LOCAL_NAME);
+    let leaf = pki.root.issue_expired_leaf(LOCAL_NAME);
+    let mut cases = Cases::default();
+    expect_refused_everywhere(&mut cases, "expired", &pki, &[&leaf]).await;
+    cases.finish();
+}
+
+/// The issuer is in `x5c`, so its signature can be checked with or without
+/// roots.
+#[tokio::test]
+async fn certificate_with_a_corrupted_signature_is_refused() {
+    let _dev = allow_mock_verifier_http().await;
+    let pki = TestPki::new(LOCAL_NAME);
+    let intermediate = pki.root.issue_intermediate("Verifier Intermediate CA");
+    let leaf = intermediate
+        .issue_leaf(LOCAL_NAME)
+        .with_corrupted_signature();
+    let mut cases = Cases::default();
+    expect_refused_everywhere(
+        &mut cases,
+        "corrupted signature",
+        &pki,
+        &[&leaf, &intermediate],
+    )
+    .await;
+    cases.finish();
+}
+
+/// An intermediate CA under the trusted root, constrained to `bank.example`,
+/// issues a certificate for another name.
+#[tokio::test]
+async fn certificate_outside_the_name_constraints_is_refused() {
+    let _dev = allow_mock_verifier_http().await;
+    let pki = TestPki::new(LOCAL_NAME);
+    let intermediate = pki
+        .root
+        .issue_constrained_ca("Constrained Verifier CA", VERIFIER_NAME);
+    let leaf = intermediate.issue_leaf(LOCAL_NAME);
+    let mut cases = Cases::default();
+    expect_refused_everywhere(
+        &mut cases,
+        "outside name constraints",
+        &pki,
+        &[&leaf, &intermediate],
+    )
+    .await;
+    cases.finish();
+}
+
+/// The same constrained intermediate accepts a name it permits.
+#[tokio::test]
+async fn certificate_inside_the_name_constraints_is_trusted() {
+    let _dev = allow_mock_verifier_http().await;
+    let pki = TestPki::new(LOCAL_NAME);
+    let intermediate = pki
+        .root
+        .issue_constrained_ca("Constrained Verifier CA", LOCAL_NAME);
+    let leaf = intermediate.issue_leaf(LOCAL_NAME);
+    let x5c = [&leaf, &intermediate];
+    let mut cases = Cases::default();
+    let trusted = VerifierAuthentication::X509TrustedChain;
+    let outcome = run_oid4vp_chain(trusted_root(&pki), LOCAL_NAME, local_san_dns, &x5c).await;
+    cases.accepted("openid4vp:// inside name constraints", outcome, trusted, 1);
+    for entry in [MdocEntry::Handler, MdocEntry::FacadeV1] {
+        let case = format!("mdoc-openid4vp:// {entry:?} inside name constraints");
+        let outcome =
+            run_mdoc_chain(entry, trusted_root(&pki), LOCAL_NAME, local_san_dns, &x5c).await;
+        cases.accepted(&case, outcome, trusted, 1);
+    }
+    cases.finish();
+}
+
+// ---------------------------------------------------------------------------
+// Certificate shapes that SpruceID's own verifiers use.
+// ---------------------------------------------------------------------------
+
+/// One self-signed certificate marked as a CA, with no keyUsage, signing the
+/// requests itself: accepted on its own host, as unauthenticated.
+#[tokio::test]
+async fn self_signed_ca_certificate_on_its_own_host_is_accepted_unauthenticated() {
+    let _dev = allow_mock_verifier_http().await;
+    let cert = TestCert::self_signed_ca_leaf(LOCAL_NAME);
+    let unverified = VerifierAuthentication::X509Unverified;
+    let unrelated = TestPki::new(LOCAL_NAME);
+    let mut cases = Cases::default();
+    for roots in [None, trusted_root(&unrelated)] {
+        let label = roots_label(&roots);
+        let outcome = run_oid4vp_chain(roots.clone(), LOCAL_NAME, local_san_dns, &[&cert]).await;
+        cases.accepted(&format!("openid4vp://, {label}"), outcome, unverified, 1);
+        for entry in [MdocEntry::Handler, MdocEntry::FacadeV1] {
+            let outcome =
+                run_mdoc_chain(entry, roots.clone(), LOCAL_NAME, local_san_dns, &[&cert]).await;
+            let case = format!("mdoc-openid4vp:// {entry:?}, {label}");
+            cases.accepted(&case, outcome, unverified, 1);
+        }
+        let outcome = run_mdoc_chain(
+            MdocEntry::FacadeDraft18,
+            roots.clone(),
+            LOCAL_NAME,
+            local_draft18,
+            &[&cert],
+        )
+        .await;
+        let case = format!("mdoc-openid4vp:// FacadeDraft18, {label}");
+        cases.accepted(&case, outcome, unverified, 1);
+        let outcome =
+            run_dc_api_chain(roots.clone(), "https://localhost", local_san_dns, &[&cert]).await;
+        cases.accepted(&format!("dc_api, {label}"), outcome, unverified, 0);
+    }
+    cases.finish();
+}
+
+/// An mDL document signer certificate (critical extendedKeyUsage
+/// 1.0.18013.5.1.2) used for `x509_hash`: trusted under its configured root,
+/// refused without roots.
+#[tokio::test]
+async fn x509_hash_with_a_critical_extended_key_usage() {
+    let _dev = allow_mock_verifier_http().await;
+    let pki = TestPki::new(LOCAL_NAME);
+    let document_signer = "1.0.18013.5.1.2".parse().unwrap();
+    let leaf = pki
+        .root
+        .issue_leaf_with_extended_key_usage(LOCAL_NAME, document_signer);
+    let leaf_hash = |_: &TestCert| hash(&leaf);
+    let trusted = VerifierAuthentication::X509TrustedChain;
+    let mut cases = Cases::default();
+    for roots in no_roots_and_the_issuer(&pki) {
+        let label = roots_label(&roots);
+        let outcome = run_oid4vp_chain(roots.clone(), LOCAL_NAME, leaf_hash, &[&leaf]).await;
+        let case = format!("openid4vp://, {label}");
+        match roots {
+            Some(_) => cases.accepted(&case, outcome, trusted, 1),
+            None => cases.refused_for(&case, outcome, UNTRUSTED_VERIFIER),
+        }
+        for entry in [MdocEntry::Handler, MdocEntry::FacadeV1] {
+            let outcome =
+                run_mdoc_chain(entry, roots.clone(), LOCAL_NAME, leaf_hash, &[&leaf]).await;
+            let case = format!("mdoc-openid4vp:// {entry:?}, {label}");
+            match roots {
+                Some(_) => cases.accepted(&case, outcome, trusted, 1),
+                None => cases.refused_for(&case, outcome, UNTRUSTED_VERIFIER),
+            }
+        }
+        let outcome =
+            run_dc_api_chain(roots.clone(), "https://other.example", leaf_hash, &[&leaf]).await;
+        let case = format!("dc_api, {label}");
+        match roots {
+            Some(_) => cases.accepted(&case, outcome, trusted, 0),
+            None => cases.refused_for(&case, outcome, UNTRUSTED_VERIFIER),
+        }
+    }
+    cases.finish();
+}
+
+// ---------------------------------------------------------------------------
+// Unsigned requests: no certificate, so an X.509 prefix is refused.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+enum UnsignedEntry {
+    /// `Oid4vpHolder` with a JSON request object (v1 or draft 18).
+    Oid4vpJson,
+    /// `Oid4vp180137Facade::process_request` with a JSON request object.
+    MdocFacadeJson,
+    /// `handle_dc_api_request` with an unsigned request.
+    DcApi,
+}
+
+/// Run an unsigned request through `entry` and, if it is accepted, respond
+/// as the app would.
+async fn run_unsigned(
+    entry: UnsignedEntry,
+    roots: Option<Vec<String>>,
+    claims: impl Fn(&str) -> Value,
+) -> Outcome {
+    let verifier = Verifier::start(LOCAL_NAME, |_| String::new()).await;
+    let base = verifier.server.uri().replace("127.0.0.1", LOCAL_NAME);
+    let claims = claims(&format!("{base}/collect"));
+    let accepted = match entry {
+        UnsignedEntry::Oid4vpJson => present_oid4vp(roots, claims.to_string()).await,
+        UnsignedEntry::MdocFacadeJson => {
+            present_mdoc(MdocEntry::FacadeV1, roots, claims.to_string()).await
+        }
+        UnsignedEntry::DcApi => {
+            let mut claims = claims;
+            let object = claims.as_object_mut().unwrap();
+            object.remove("response_uri");
+            object.insert("response_mode".into(), json!("dc_api"));
+            object.insert("expected_origins".into(), json!(["https://localhost"]));
+            let (mdl, _) = test_mdl().await;
+            handle_dc_api_request(
+                "mDL".into(),
+                mdl,
+                "https://localhost".into(),
+                claims.to_string(),
+                roots,
+            )
+            .await
+            .map(|request| (request.get_origin(), request.verifier_authentication()))
+            .map_err(|e| format!("{e:?}"))
+        }
+    };
+    Outcome {
+        accepted,
+        posts: verifier.posts().await,
+    }
+}
+
+#[tokio::test]
+async fn unsigned_request_with_an_x509_client_id_is_refused() {
+    let _dev = allow_mock_verifier_http().await;
+    let pki = TestPki::new(LOCAL_NAME);
+    let mut cases = Cases::default();
+    for roots in no_roots_and_the_issuer(&pki) {
+        let label = roots_label(&roots);
+        for client_id in [
+            format!("x509_san_dns:{LOCAL_NAME}"),
+            format!("x509_hash:{}", pki.leaf.x509_hash()),
+        ] {
+            for (entry, claims) in [
+                (
+                    UnsignedEntry::Oid4vpJson,
+                    &ldp_claims as &dyn Fn(&str, &str) -> Value,
+                ),
+                (UnsignedEntry::MdocFacadeJson, &mdoc_v1_claims),
+                (UnsignedEntry::DcApi, &mdoc_v1_claims),
+            ] {
+                let case = format!("{entry:?} {client_id}, {label}");
+                let outcome =
+                    run_unsigned(entry, roots.clone(), |uri| claims(&client_id, uri)).await;
+                match entry {
+                    UnsignedEntry::DcApi => cases.not_x509_authenticated(&case, outcome),
+                    _ => cases.refused_for(&case, outcome, UNTRUSTED_VERIFIER),
+                }
+            }
+        }
+        // Draft 18: the prefix travels in `client_id_scheme`.
+        for scheme in ["x509_san_dns", "x509_san_uri"] {
+            let draft18 = |uri: &str| {
+                let mut claims = mdoc_draft18_claims(LOCAL_NAME, uri);
+                claims["client_id_scheme"] = json!(scheme);
+                claims
+            };
+            let case = format!("MdocFacadeJson draft 18 {scheme}, {label}");
+            let outcome = run_unsigned(UnsignedEntry::MdocFacadeJson, roots.clone(), draft18).await;
+            cases.refused_for(&case, outcome, UNTRUSTED_VERIFIER);
+            let ldp_draft18 = |uri: &str| {
+                let mut claims = ldp_draft18_claims(LOCAL_NAME, uri);
+                claims["client_id_scheme"] = json!(scheme);
+                claims
+            };
+            let case = format!("Oid4vpJson draft 18 {scheme}, {label}");
+            let outcome = run_unsigned(UnsignedEntry::Oid4vpJson, roots.clone(), ldp_draft18).await;
+            cases.refused_for(&case, outcome, UNTRUSTED_VERIFIER);
+        }
+    }
+    cases.finish();
+}
+
+/// Unsigned requests without an X.509 prefix keep working.
+#[tokio::test]
+async fn unsigned_request_without_an_x509_client_id_is_accepted() {
+    let _dev = allow_mock_verifier_http().await;
+    let not_x509 = VerifierAuthentication::NotX509;
+    let mut cases = Cases::default();
+    let redirect_uri = |uri: &str| ldp_claims(&format!("redirect_uri:{uri}"), uri);
+    let outcome = run_unsigned(UnsignedEntry::Oid4vpJson, None, redirect_uri).await;
+    cases.accepted("Oid4vpJson redirect_uri", outcome, not_x509, 1);
+    let no_prefix = |uri: &str| ldp_claims("verifier.example", uri);
+    let outcome = run_unsigned(UnsignedEntry::Oid4vpJson, None, no_prefix).await;
+    cases.accepted("Oid4vpJson without a prefix", outcome, not_x509, 1);
+    cases.finish();
+}
+
+/// A draft 18 request object for the alumni credential, by value.
+fn ldp_draft18_claims(client_id: &str, response_uri: &str) -> Value {
+    json!({
+        "client_id": client_id,
+        "client_id_scheme": "x509_san_dns",
+        "response_uri": response_uri,
+        "response_type": "vp_token",
+        "response_mode": "direct_post",
+        "nonce": "test-nonce",
+        "client_metadata": {
+            "vp_formats": { "ldp_vc": { "proof_type": ["ecdsa-rdfc-2019"] } }
+        },
+        "presentation_definition": {
+            "id": "alumni",
+            "input_descriptors": [{
+                "id": "alumni",
+                "constraints": { "fields": [{ "path": ["$.credentialSubject.alumniOf.name"] }] }
+            }]
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// `redirect_uri` next to `response_uri` (OID4VP 1.0 §8.2).
+// ---------------------------------------------------------------------------
+
+/// The request parses, and every entry point refuses it before anything is
+/// sent: `validate` for signed requests and URL requests, a wallet check for a
+/// request object passed by value.
+#[tokio::test]
+async fn redirect_uri_with_response_uri_is_refused() {
+    let _dev = allow_mock_verifier_http().await;
+    let reason = "'redirect_uri' must not be present";
+    let pki = TestPki::new(LOCAL_NAME);
+    let with_redirect_uri = |mut claims: Value, uri: &str| {
+        claims["redirect_uri"] = json!(uri);
+        claims
+    };
+    let mut cases = Cases::default();
+
+    // Signed, with a trusted chain.
+    for entry in [None, Some(MdocEntry::Handler), Some(MdocEntry::FacadeV1)] {
+        let verifier = Verifier::start(LOCAL_NAME, |base| {
+            let uri = format!("{base}/collect");
+            let claims = match entry {
+                None => ldp_claims(&local_san_dns(&pki.leaf), &uri),
+                Some(_) => mdoc_v1_claims(&local_san_dns(&pki.leaf), &uri),
+            };
+            signed_request(&with_redirect_uri(claims, &uri), &[&pki.leaf])
+        })
+        .await;
+        let client_id = urlencoding::encode(&local_san_dns(&pki.leaf)).into_owned();
+        let accepted = match entry {
+            None => {
+                let url = format!(
+                    "openid4vp://?client_id={client_id}&request_uri={}",
+                    verifier.request_uri()
+                );
+                present_oid4vp(trusted_root(&pki), url).await
+            }
+            Some(entry) => {
+                let url = format!(
+                    "mdoc-openid4vp://?client_id={client_id}&request_uri={}",
+                    verifier.request_uri()
+                );
+                present_mdoc(entry, trusted_root(&pki), url).await
+            }
+        };
+        let outcome = Outcome {
+            accepted,
+            posts: verifier.posts().await,
+        };
+        cases.refused_for(&format!("signed {entry:?}"), outcome, reason);
+    }
+
+    // Unsigned request objects.
+    let redirect_uri =
+        |uri: &str| with_redirect_uri(ldp_claims(&format!("redirect_uri:{uri}"), uri), uri);
+    let outcome = run_unsigned(UnsignedEntry::Oid4vpJson, None, redirect_uri).await;
+    cases.refused_for("Oid4vpJson redirect_uri", outcome, reason);
+    let no_prefix = |uri: &str| with_redirect_uri(ldp_claims("verifier.example", uri), uri);
+    let outcome = run_unsigned(UnsignedEntry::Oid4vpJson, None, no_prefix).await;
+    cases.refused_for("Oid4vpJson without a prefix", outcome, reason);
+    let mdoc_redirect_uri =
+        |uri: &str| with_redirect_uri(mdoc_v1_claims(&format!("redirect_uri:{uri}"), uri), uri);
+    let outcome = run_unsigned(UnsignedEntry::MdocFacadeJson, None, mdoc_redirect_uri).await;
+    cases.refused_for("MdocFacadeJson redirect_uri", outcome, reason);
     cases.finish();
 }

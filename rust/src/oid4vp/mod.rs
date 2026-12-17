@@ -4,6 +4,7 @@ pub mod draft18;
 pub mod dynamic_credential;
 pub mod error;
 pub mod facade;
+pub(crate) mod field_path;
 pub mod holder;
 pub mod iso_18013_7;
 pub mod permission_request;

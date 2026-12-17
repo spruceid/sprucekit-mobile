@@ -1,5 +1,6 @@
 package com.spruceid.mobilesdkexample.wallet
 
+import android.util.Log
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.ParagraphStyle
@@ -64,6 +66,7 @@ import com.spruceid.mobile.sdk.rs.PresentableCredential
 import com.spruceid.mobile.sdk.rs.PresentationSigner
 import com.spruceid.mobile.sdk.rs.RequestedField
 import com.spruceid.mobile.sdk.rs.ResponseOptions
+import com.spruceid.mobile.sdk.rs.Url
 import com.spruceid.mobile.sdk.rs.getOid4vpVersion
 import com.spruceid.mobilesdkexample.DEFAULT_SIGNING_KEY_ID
 import com.spruceid.mobilesdkexample.ErrorView
@@ -88,9 +91,9 @@ import com.spruceid.mobilesdkexample.utils.removeUnderscores
 import com.spruceid.mobilesdkexample.utils.splitCamelCase
 import com.spruceid.mobilesdkexample.utils.trustedDids
 import com.spruceid.mobilesdkexample.utils.UnverifiedVerifierNote
-import com.spruceid.mobilesdkexample.utils.isUntrustedVerifierError
 import com.spruceid.mobilesdkexample.utils.isUnverifiedVerifier
 import com.spruceid.mobilesdkexample.utils.oid4vpErrorDetails
+import com.spruceid.mobilesdkexample.utils.oid4vpErrorTitle
 import com.spruceid.mobilesdkexample.viewmodels.CredentialPacksViewModel
 import com.spruceid.mobilesdkexample.viewmodels.TrustedVerifiersViewModel
 import com.spruceid.mobilesdkexample.viewmodels.WalletActivityLogsViewModel
@@ -168,6 +171,7 @@ fun HandleOID4VPView(
     val walletActivityLogsViewModel: WalletActivityLogsViewModel = activityHiltViewModel()
     val trustedVerifiersViewModel: TrustedVerifiersViewModel = activityHiltViewModel()
     val scope = rememberCoroutineScope()
+    val uriHandler = LocalUriHandler.current
     val credentialPacks by credentialPacksViewModel.credentialPacks.collectAsState()
 
     var credentialClaims by remember { mutableStateOf(mapOf<String, JSONObject>()) }
@@ -191,8 +195,19 @@ fun HandleOID4VPView(
     var currentDisclosureIndex by remember { mutableIntStateOf(0) }
     var allSelectedFields by remember { mutableStateOf<List<List<String>>>(listOf()) }
 
-    fun onBack() {
+    // OID4VP 1.0 §8.2: when the verifier answers the response with a redirect_uri,
+    // the wallet MUST send the user agent there.
+    fun onBack(redirectUri: Url? = null) {
         navController.navigate(Screen.HomeScreen.route) { popUpTo(0) }
+        if (redirectUri != null) {
+            // The presentation is already sent: a URI no app can open is logged,
+            // not shown as a failed submission.
+            try {
+                uriHandler.openUri(redirectUri)
+            } catch (e: Exception) {
+                Log.w("HandleOID4VPView", "Cannot open redirect_uri", e)
+            }
+        }
     }
 
     fun credentialTitle(parsedCredential: ParsedCredential): String {
@@ -376,7 +391,7 @@ fun HandleOID4VPView(
                 }
             } catch (e: Exception) {
                 error = OID4VPError(
-                    if (isUntrustedVerifierError(e)) "Untrusted verifier" else "No matching credential(s)",
+                    oid4vpErrorTitle(e),
                     oid4vpErrorDetails(e)
                 )
                 state = OID4VPState.Err
@@ -551,7 +566,8 @@ fun HandleOID4VPView(
                                             allSelectedFields,
                                             ResponseOptions(false)
                                         )
-                                    holder!!.submitPermissionResponse(permissionResponse!!)
+                                    val redirectUri =
+                                        holder!!.submitPermissionResponse(permissionResponse!!)
 
                                     for (credential in lSelectedCredentials.value) {
                                         val credentialPack =
@@ -578,7 +594,7 @@ fun HandleOID4VPView(
                                     }
 
                                     Toast.showSuccess("Shared successfully")
-                                    onBack()
+                                    onBack(redirectUri)
                                 } catch (e: Exception) {
                                     error =
                                         OID4VPError(

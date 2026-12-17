@@ -1,7 +1,7 @@
 use crate::credential::{Credential, Wipeable};
 use crate::crypto::KeyAlias;
 use crate::http_client::HttpClient;
-use crate::verifier::crypto::{CoseP256Verifier, Crypto, DefaultVerifier};
+use crate::verifier::crypto::{CoseEcdsaVerifier, Crypto, DefaultVerifier, EcCurve};
 use crate::verifier::helpers;
 use crate::{trusted_roots, CborKeyMapper};
 use crate::{CborValue, CredentialType};
@@ -370,8 +370,10 @@ impl Cwt {
             .to_der()
             .map_err(|_| CwtError::UnableToEncodeSignerCertificateAsDer)?;
         let signer_signature = signer_certificate.signature.raw_bytes().to_vec();
-        crypto
-            .p256_verify(
+        EcCurve::of(root_certificate)
+            .map_err(CwtError::Trust)?
+            .verify(
+                crypto,
                 root_certificate
                     .to_der()
                     .map_err(|_| CwtError::UnableToEncodeRootCertificateAsDer)?,
@@ -399,8 +401,9 @@ impl Cwt {
         }
 
         // Validate that Signer issued CWT.
-        let verifier = CoseP256Verifier {
+        let verifier = CoseEcdsaVerifier {
             crypto,
+            curve: EcCurve::of(signer_certificate).map_err(CwtError::Trust)?,
             certificate_der: signer_certificate
                 .to_der()
                 .map_err(|_| CwtError::UnableToEncodeSignerCertificateAsDer)?,
@@ -637,5 +640,135 @@ mod tests {
             parsed.into_generic_form(),
             Err(CredentialEncodingError::Wiped)
         ));
+    }
+
+    const P384_CWT_HEX: &str = include_str!("../../../tests/examples/p384_cwt.hex");
+    const P384_SELF_SIGNED_PEM: &str =
+        include_str!("../../../tests/examples/p384_cwt_signer_cert.txt");
+    const P256_ROOT_PEM: &str =
+        include_str!("../../../tests/examples/p256_root_for_p384_signer_cert.txt");
+    const P384_SIGNER_PEM: &str =
+        include_str!("../../../tests/examples/p384_signer_under_p256_root_cert.txt");
+    const P384_SIGNER_KEY_PEM: &str =
+        include_str!("../../../tests/examples/p384_signer_under_p256_root_key.txt");
+
+    fn p384_cwt_bytes() -> Vec<u8> {
+        hex::decode(P384_CWT_HEX.trim()).unwrap()
+    }
+
+    fn sign_with_p384_signer(algorithm: cose_rs::algorithm::Algorithm) -> Arc<Cwt> {
+        use p384::ecdsa::{signature::Signer, Signature, SigningKey};
+        use p384::pkcs8::DecodePrivateKey;
+
+        let source: CoseSign1 = serde_cbor::from_slice(&p384_cwt_bytes()).unwrap();
+        let payload = source.payload().unwrap().to_vec();
+        let signer_der = Certificate::from_pem(P384_SIGNER_PEM)
+            .unwrap()
+            .to_der()
+            .unwrap();
+
+        let mut protected = cose_rs::header_map::HeaderMap::default();
+        protected.insert_i(33, serde_cbor::Value::Bytes(signer_der));
+        let prepared = CoseSign1::builder()
+            .protected(protected)
+            .signature_algorithm(algorithm)
+            .payload(payload)
+            .prepare()
+            .unwrap();
+
+        let key = SigningKey::from_pkcs8_pem(P384_SIGNER_KEY_PEM).unwrap();
+        let signature: Signature = key.sign(prepared.signature_payload());
+        let cose = prepared.finalize(signature.to_vec());
+        Cwt::new_from_bytes(serde_cbor::to_vec(&cose).unwrap()).unwrap()
+    }
+
+    struct HostRejectsP384;
+
+    impl Crypto for HostRejectsP384 {
+        fn p256_verify(
+            &self,
+            certificate_der: Vec<u8>,
+            payload: Vec<u8>,
+            signature: Vec<u8>,
+        ) -> crate::verifier::crypto::VerificationResult {
+            DefaultVerifier.p256_verify(certificate_der, payload, signature)
+        }
+
+        fn p384_verify(
+            &self,
+            _certificate_der: Vec<u8>,
+            _payload: Vec<u8>,
+            _signature: Vec<u8>,
+        ) -> crate::verifier::crypto::VerificationResult {
+            crate::verifier::crypto::VerificationResult::Failure {
+                cause: "host rejected p384".to_string(),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn p384_root_and_p384_signer_verify() {
+        let cwt = Cwt::new_from_bytes(p384_cwt_bytes()).unwrap();
+        cwt.verify_with_certs(vec![P384_SELF_SIGNED_PEM.to_string()])
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn tampered_p384_cwt_is_rejected() {
+        let mut bytes = p384_cwt_bytes();
+        let source: CoseSign1 = serde_cbor::from_slice(&bytes).unwrap();
+        let payload = source.payload().unwrap().to_vec();
+        let start = bytes
+            .windows(payload.len())
+            .position(|w| w == payload.as_slice())
+            .unwrap();
+        bytes[start + payload.len() - 1] ^= 0x01;
+
+        let cwt = Cwt::new_from_bytes(bytes).unwrap();
+        let result = cwt
+            .verify_with_certs(vec![P384_SELF_SIGNED_PEM.to_string()])
+            .await;
+        match result {
+            Err(CwtError::Trust(cause)) => {
+                assert!(cause.contains("signature is not authentic"), "{cause}")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn p256_root_and_p384_signer_verify() {
+        let cwt = sign_with_p384_signer(cose_rs::algorithm::Algorithm::ES384);
+        cwt.verify_with_certs(vec![P256_ROOT_PEM.to_string()])
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn es256_header_with_p384_signer_is_rejected() {
+        let cwt = sign_with_p384_signer(cose_rs::algorithm::Algorithm::ES256);
+        let result = cwt.verify_with_certs(vec![P256_ROOT_PEM.to_string()]).await;
+        match result {
+            Err(CwtError::Trust(cause)) => assert!(
+                cause.contains("did not match verifier's algorithm"),
+                "{cause}"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn p384_signature_check_uses_the_host_crypto() {
+        let cwt = sign_with_p384_signer(cose_rs::algorithm::Algorithm::ES384);
+        let result = cwt
+            .validate_with_certs(&HostRejectsP384, vec![P256_ROOT_PEM.to_string()])
+            .await;
+        match result {
+            Err(CwtError::Trust(cause)) => {
+                assert!(cause.contains("host rejected p384"), "{cause}")
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }
