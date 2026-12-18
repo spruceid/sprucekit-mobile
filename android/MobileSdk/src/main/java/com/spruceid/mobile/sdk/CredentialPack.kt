@@ -703,7 +703,7 @@ class CredentialPack {
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            Log.w("sprucekit", "failed to remove Credential '$credential': $e")
+                            Log.w("sprucekit", "failed to remove a credential: ${e.javaClass.name}")
                         }
                     }
                 }

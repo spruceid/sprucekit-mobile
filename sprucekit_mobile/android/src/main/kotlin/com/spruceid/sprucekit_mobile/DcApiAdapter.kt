@@ -117,7 +117,7 @@ internal class DcApiAdapter(
             try {
                 pack.save(storageManager, scope)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to save pack ${pack.id()} to StorageManager", e)
+                Log.e(TAG, "Failed to save pack ${pack.id()} to StorageManager (${e.javaClass.simpleName})")
             }
         }
 

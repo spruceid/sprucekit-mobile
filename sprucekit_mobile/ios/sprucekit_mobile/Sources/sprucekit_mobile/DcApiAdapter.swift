@@ -111,7 +111,7 @@ class DcApiAdapter: DcApi {
                     do {
                         try await pack.save(storageManager: storageManager, scope: scope)
                     } catch {
-                        print("DcApiAdapter: failed to save pack \(pack.id): \(error)")
+                        print("DcApiAdapter: failed to save pack \(pack.id): \(type(of: error))")
                     }
                 }
             }
@@ -129,7 +129,7 @@ class DcApiAdapter: DcApi {
                 do {
                     try await pack.registerUnregisteredIDProviderDocuments()
                 } catch {
-                    print("DcApiAdapter: failed to register pack \(pack.id): \(error)")
+                    print("DcApiAdapter: failed to register pack \(pack.id): \(type(of: error))")
                 }
             }
 
@@ -285,7 +285,7 @@ class DcApiAdapter: DcApi {
                 keep: keep
             )
         } catch {
-            print("DcApiAdapter: failed to remove the copies: \(error)")
+            print("DcApiAdapter: failed to remove the copies: \(type(of: error))")
         }
     }
 }
