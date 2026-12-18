@@ -33,6 +33,26 @@ bool _deepEquals(Object? a, Object? b) {
   return a == b;
 }
 
+/// How the holder authenticated the verifier of a request.
+///
+/// - [x509TrustedChain] The verifier uses an X.509 Client Identifier Prefix
+///   (`x509_san_dns`, `x509_hash`) and its certificate chain leads to one of
+///   the `trustedVerifierRoots` given to `initialize`. Only in this case may
+///   [Oid4vpMdocRequestInfo.requestedBy] be shown as the verifier's
+///   authenticated name.
+/// - [x509Unverified] The verifier uses an X.509 prefix, but its chain does
+///   not lead to a trusted root (or no roots were given). The request was
+///   accepted only because the response goes to the host its certificate
+///   names (OID4VP 1.0 §5.9.3). Treat the verifier as unauthenticated: name
+///   it by the host its response goes to.
+/// - [notX509] Any other Client Identifier Prefix, which this value does not
+///   judge.
+enum Oid4vpMdocVerifierAuthentication {
+  x509TrustedChain,
+  x509Unverified,
+  notX509,
+}
+
 /// A field requested by the verifier for mDoc presentation
 class RequestedField180137Data {
   RequestedField180137Data({
@@ -167,16 +187,32 @@ class RequestMatch180137Data {
 
 /// Information about the OID4VP request
 class Oid4vpMdocRequestInfo {
-  Oid4vpMdocRequestInfo({this.requestedBy, required this.matches});
+  Oid4vpMdocRequestInfo({
+    this.requestedBy,
+    required this.matches,
+    required this.verifierAuthentication,
+  });
 
-  /// Name of the verifier requesting the credential
+  /// The verifier's Client Identifier as the request gives it, prefix
+  /// included (for example `x509_san_dns:verifier.example`).
+  ///
+  /// Show it as the verifier's authenticated name only for
+  /// [Oid4vpMdocVerifierAuthentication.x509TrustedChain]. For
+  /// [Oid4vpMdocVerifierAuthentication.x509Unverified], name the verifier by
+  /// the host after the `x509_san_dns:` prefix: the response goes to that
+  /// host.
   String? requestedBy;
 
   /// List of matching credentials
   List<RequestMatch180137Data> matches;
 
+  /// How the verifier was authenticated. Show [requestedBy] as the verifier's
+  /// authenticated name only for
+  /// [Oid4vpMdocVerifierAuthentication.x509TrustedChain].
+  Oid4vpMdocVerifierAuthentication verifierAuthentication;
+
   List<Object?> _toList() {
-    return <Object?>[requestedBy, matches];
+    return <Object?>[requestedBy, matches, verifierAuthentication];
   }
 
   Object encode() {
@@ -188,6 +224,7 @@ class Oid4vpMdocRequestInfo {
     return Oid4vpMdocRequestInfo(
       requestedBy: result[0] as String?,
       matches: (result[1] as List<Object?>?)!.cast<RequestMatch180137Data>(),
+      verifierAuthentication: result[2]! as Oid4vpMdocVerifierAuthentication,
     );
   }
 
@@ -371,26 +408,29 @@ class _PigeonCodec extends StandardMessageCodec {
     if (value is int) {
       buffer.putUint8(4);
       buffer.putInt64(value);
-    } else if (value is RequestedField180137Data) {
+    } else if (value is Oid4vpMdocVerifierAuthentication) {
       buffer.putUint8(129);
-      writeValue(buffer, value.encode());
-    } else if (value is RequestMatch180137Data) {
+      writeValue(buffer, value.index);
+    } else if (value is RequestedField180137Data) {
       buffer.putUint8(130);
       writeValue(buffer, value.encode());
-    } else if (value is Oid4vpMdocRequestInfo) {
+    } else if (value is RequestMatch180137Data) {
       buffer.putUint8(131);
       writeValue(buffer, value.encode());
-    } else if (value is Oid4vpMdocSuccess) {
+    } else if (value is Oid4vpMdocRequestInfo) {
       buffer.putUint8(132);
       writeValue(buffer, value.encode());
-    } else if (value is Oid4vpMdocError) {
+    } else if (value is Oid4vpMdocSuccess) {
       buffer.putUint8(133);
       writeValue(buffer, value.encode());
-    } else if (value is ProcessRequestSuccess) {
+    } else if (value is Oid4vpMdocError) {
       buffer.putUint8(134);
       writeValue(buffer, value.encode());
-    } else if (value is ProcessRequestError) {
+    } else if (value is ProcessRequestSuccess) {
       buffer.putUint8(135);
+      writeValue(buffer, value.encode());
+    } else if (value is ProcessRequestError) {
+      buffer.putUint8(136);
       writeValue(buffer, value.encode());
     } else {
       super.writeValue(buffer, value);
@@ -401,18 +441,23 @@ class _PigeonCodec extends StandardMessageCodec {
   Object? readValueOfType(int type, ReadBuffer buffer) {
     switch (type) {
       case 129:
-        return RequestedField180137Data.decode(readValue(buffer)!);
+        final value = readValue(buffer) as int?;
+        return value == null
+            ? null
+            : Oid4vpMdocVerifierAuthentication.values[value];
       case 130:
-        return RequestMatch180137Data.decode(readValue(buffer)!);
+        return RequestedField180137Data.decode(readValue(buffer)!);
       case 131:
-        return Oid4vpMdocRequestInfo.decode(readValue(buffer)!);
+        return RequestMatch180137Data.decode(readValue(buffer)!);
       case 132:
-        return Oid4vpMdocSuccess.decode(readValue(buffer)!);
+        return Oid4vpMdocRequestInfo.decode(readValue(buffer)!);
       case 133:
-        return Oid4vpMdocError.decode(readValue(buffer)!);
+        return Oid4vpMdocSuccess.decode(readValue(buffer)!);
       case 134:
-        return ProcessRequestSuccess.decode(readValue(buffer)!);
+        return Oid4vpMdocError.decode(readValue(buffer)!);
       case 135:
+        return ProcessRequestSuccess.decode(readValue(buffer)!);
+      case 136:
         return ProcessRequestError.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
@@ -444,8 +489,23 @@ class Oid4vpMdoc {
   /// Initialize the handler with mDoc credentials from credential packs
   ///
   /// @param credentialPackIds List of credential pack IDs containing mDocs
+  /// @param trustedVerifierRoots PEM CA certificates of the verifiers to
+  ///   trust for requests signed with X.509 (`x509_san_dns`, `x509_hash`).
+  ///   An entry may hold several certificates. Null or empty means that no
+  ///   certificate is trusted: an `x509_san_dns` request is then accepted only
+  ///   when its response goes to the host its certificate names, and is
+  ///   reported as [Oid4vpMdocVerifierAuthentication.x509Unverified]; an
+  ///   `x509_hash` request is refused. An entry that is empty or is not a PEM
+  ///   certificate fails with an [Oid4vpMdocError], and no handler is left set
+  ///   up.
   /// @return Result indicating success or error
-  Future<Oid4vpMdocResult> initialize(List<String> credentialPackIds) async {
+  ///
+  /// Each call replaces the handler and ends the current request, also when
+  /// it fails.
+  Future<Oid4vpMdocResult> initialize(
+    List<String> credentialPackIds, {
+    List<String>? trustedVerifierRoots,
+  }) async {
     final pigeonVar_channelName =
         'dev.flutter.pigeon.sprucekit_mobile.Oid4vpMdoc.initialize$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
@@ -454,7 +514,7 @@ class Oid4vpMdoc {
       binaryMessenger: pigeonVar_binaryMessenger,
     );
     final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[credentialPackIds],
+      <Object?>[credentialPackIds, trustedVerifierRoots],
     );
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     if (pigeonVar_replyList == null) {
@@ -478,7 +538,11 @@ class Oid4vpMdoc {
   /// Process an authorization request URL
   ///
   /// @param url The authorization request URL (mdoc-openid4vp://...)
-  /// @return ProcessRequestResult with matching credentials on success
+  /// @return ProcessRequestResult with matching credentials on success. A
+  ///   request the handler refuses, for example an X.509 verifier whose
+  ///   certificate is not trusted, is a [ProcessRequestError] and nothing is
+  ///   sent to the verifier. So is a request that is still being processed
+  ///   when a newer one, `initialize` or `cancel` is called.
   Future<ProcessRequestResult> processRequest(String url) async {
     final pigeonVar_channelName =
         'dev.flutter.pigeon.sprucekit_mobile.Oid4vpMdoc.processRequest$pigeonVar_messageChannelSuffix';

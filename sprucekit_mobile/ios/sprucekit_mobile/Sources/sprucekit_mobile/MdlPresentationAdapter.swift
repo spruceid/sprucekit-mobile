@@ -25,6 +25,7 @@ class MdlPresentationAdapter: NSObject, MdlPresentation {
     func initializeQrPresentation(
         packId: String,
         credentialId: String,
+        readerTrustAnchors: [String]?,
         completion: @escaping (Result<MdlPresentationResult, Error>) -> Void
     ) {
         // Cancel any existing session
@@ -58,7 +59,8 @@ class MdlPresentationAdapter: NSObject, MdlPresentation {
             transmissionModes: [
                 .bleMdocCentralMode(.disableL2CAP),
                 .bleMdocPeripheralMode(.disableL2CAP)
-            ]
+            ],
+            readerTrustAnchors: readerTrustAnchors
         )
 
         updateState(MdlPresentationStateUpdate(state: .initializing))
@@ -78,6 +80,7 @@ class MdlPresentationAdapter: NSObject, MdlPresentation {
     func initializeNfcPresentation(
         packId: String,
         credentialId: String,
+        readerTrustAnchors: [String]?,
         completion: @escaping (Result<MdlPresentationResult, Error>) -> Void
     ) {
         completion(.success(MdlPresentationError(message: "NFC presentation is not supported on iOS")))
@@ -152,9 +155,23 @@ class MdlPresentationAdapter: NSObject, MdlPresentation {
             return MdlItemsRequest(docType: itemsRequest.docType, namespaces: namespaceRequests)
         }
 
+        let status: MdlReaderAuthenticationStatus
+        switch request.readerAuthentication?.status {
+        case .valid:
+            status = .valid
+        case .invalid:
+            status = .invalid
+        case .unchecked, nil:
+            status = .unchecked
+        }
+
         updateState(MdlPresentationStateUpdate(
             state: .selectingNamespaces,
-            itemsRequests: mdlItemsRequests
+            itemsRequests: mdlItemsRequests,
+            // `readerName` falls back to "Unknown Reader", which is not a name to pass on.
+            readerName: status == .valid ? request.readerName : nil,
+            readerAuthentication: status,
+            readerAuthenticationErrors: request.readerAuthentication?.errors
         ))
     }
 }

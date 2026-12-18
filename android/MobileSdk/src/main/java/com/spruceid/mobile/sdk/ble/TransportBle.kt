@@ -17,6 +17,14 @@ class TransportBle {
     internal lateinit var transportBlePeripheralServerHolder: TransportBlePeripheralServerHolder
     internal lateinit var transportBlePeripheralServerReader: TransportBlePeripheralServerReader
 
+    /** Builds the Holder peripheral server's GATT server and advertiser. */
+    internal var peripheralServerParts: PeripheralServerParts = PeripheralServerParts.Android
+
+    // Held while a transport starts and while the transports are terminated, so that a terminate
+    // during initialize releases what initialize started, and nothing starts after a terminate.
+    private val lifecycleLock = Any()
+    private var terminated = false
+
     /**
      * Initializes one of the transport modes (Central Client/Peripheral Server).
      */
@@ -28,7 +36,37 @@ class TransportBle {
         ident: ByteArray,
         updateRequestData: ((data: ByteArray) -> Boolean)? = null,
         callback: BLESessionStateDelegate?,
-        encodedEDeviceKeyBytes: ByteArray
+        encodedEDeviceKeyBytes: ByteArray,
+        peripheralCentralListener: PeripheralCentralListener? = null,
+    ) {
+        synchronized(lifecycleLock) {
+            if (terminated) {
+                logger.w("Not starting a BLE transport that was already terminated")
+                return
+            }
+            start(
+                application,
+                serviceUUID,
+                deviceRetrievalOption,
+                ident,
+                updateRequestData,
+                callback,
+                encodedEDeviceKeyBytes,
+                peripheralCentralListener,
+            )
+        }
+    }
+
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    private fun start(
+        application: String,
+        serviceUUID: UUID,
+        deviceRetrievalOption: String,
+        ident: ByteArray,
+        updateRequestData: ((data: ByteArray) -> Boolean)?,
+        callback: BLESessionStateDelegate?,
+        encodedEDeviceKeyBytes: ByteArray,
+        peripheralCentralListener: PeripheralCentralListener?,
     ) {
 
         /**
@@ -76,7 +114,8 @@ class TransportBle {
             logger.d("Selecting Peripheral Server Holder")
 
             transportBlePeripheralServerHolder = TransportBlePeripheralServerHolder(
-                application, serviceUUID, updateRequestData, callback
+                application, serviceUUID, updateRequestData, callback, peripheralCentralListener,
+                peripheralServerParts,
             )
             transportBlePeripheralServerHolder.start()
         }
@@ -110,10 +149,20 @@ class TransportBle {
     }
 
     /**
+     * Holder in peripheral server mode: drop the current central and keep advertising.
+     */
+    fun dropCentral() {
+        if (this::transportBlePeripheralServerHolder.isInitialized) {
+            transportBlePeripheralServerHolder.dropCentral()
+        }
+    }
+
+    /**
      * Terminates BLE transports based on what is initialized.
      */
-    fun terminate() {
+    fun terminate() = synchronized(lifecycleLock) {
         logger.i("Terminating BLE transport")
+        terminated = true
 
         try {
             if (this::transportBleCentralClient.isInitialized) {

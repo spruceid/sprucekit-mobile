@@ -39,6 +39,14 @@ class BleSessionUpdatesTest {
     }
 
     @Test
+    fun centralDroppedCarriesCountAndReason() {
+        assertEquals(
+            mapOf("centralDropped" to mapOf("count" to 2, "reason" to "bad request")),
+            BleSessionUpdates.centralDropped(2, "bad request")
+        )
+    }
+
+    @Test
     fun isCompleteWhenProgressEqualsMax() {
         assertTrue(BleSessionUpdates.isComplete(100, 100))
     }

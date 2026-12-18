@@ -11,7 +11,6 @@ import android.os.Looper
 import android.os.ParcelUuid
 import androidx.annotation.RequiresPermission
 import com.spruceid.mobile.sdk.BLESessionStateDelegate
-import com.spruceid.mobile.sdk.byteArrayToHex
 import com.spruceid.mobile.sdk.rs.RequestException
 import java.util.*
 import java.util.concurrent.atomic.AtomicLong
@@ -155,9 +154,7 @@ class TransportBleCentralClient(
 
             override fun onMessageReceived(data: ByteArray) {
                 super.onMessageReceived(data)
-                logger.d(
-                    "Message received ${byteArrayToHex(data)}"
-                )
+                logger.d("Message received: ${data.size} bytes")
 
                 try {
                     if (isReader) {
@@ -178,12 +175,13 @@ class TransportBleCentralClient(
                         }
                     }
                 } catch (e: Error) {
-                    logger.e("${e.message}")
+                    // The class only: the app's delegate runs in this block too
+                    logger.e("Error handling message: ${e.javaClass.name}")
                     // Transition to error state on exception
                     stateMachine.transitionTo(BleConnectionStateMachine.State.ERROR, e.message)
                     emitter.error(e)
                 } catch (e: RequestException) {
-                    logger.e("${e.message}")
+                    logger.e("Error handling request: ${e.javaClass.name}")
                     // this is a workaround for now investigate eReaderDevice key missing on last message
                     disconnect()
                 }

@@ -39,6 +39,13 @@ class Transport(
 
     private var callback: BLESessionStateDelegate? = null
 
+    // Guards [terminated] and [generation], so that initialize and terminate see each other.
+    private val lifecycleLock = Any()
+    private var terminated = false
+
+    /** The state machine generation this transport started, or null before [initialize]. */
+    private var generation: Long? = null
+
     /**
      * Initialize BLE Transport according to ISO 18013-5 Section 8.3.3.1.1
      *
@@ -55,6 +62,8 @@ class Transport(
      * @param updateRequestData Callback for processing incoming data requests
      * @param callback Delegate for BLE session state updates
      * @param encodedEDeviceKeyBytes Encoded device key for reader authentication
+     * @param peripheralCentralListener Holder in peripheral server mode: decides whether a central
+     *   that goes away before a session is established is dropped (see [PreSessionGuard])
      */
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     fun initialize(
@@ -65,7 +74,8 @@ class Transport(
         ident: ByteArray,
         updateRequestData: ((data: ByteArray) -> Boolean)? = null,
         callback: BLESessionStateDelegate?,
-        encodedEDeviceKeyBytes: ByteArray = ByteArray(0)
+        encodedEDeviceKeyBytes: ByteArray = ByteArray(0),
+        peripheralCentralListener: PeripheralCentralListener? = null,
     ) {
         logger.i("Initializing transport: $deviceRetrieval/$deviceRetrievalOption")
         this.callback = callback
@@ -84,7 +94,13 @@ class Transport(
         if (deviceRetrieval == "BLE") {
             logger.d("Selecting BLE Retrieval per ISO 18013-5 Section 8.3.3")
 
-            stateMachine.start(bluetoothManager, context)
+            synchronized(lifecycleLock) {
+                if (terminated) {
+                    logger.w("Not initializing a transport that was already terminated")
+                    return
+                }
+                generation = stateMachine.startGeneration(bluetoothManager, context)
+            }
             // Use thread pool for initialization with retry manager
             threadPool.launchIO {
                 val result = retryManager.executeWithRetryAndTimeout(
@@ -98,7 +114,8 @@ class Transport(
                         ident,
                         updateRequestData,
                         callback,
-                        encodedEDeviceKeyBytes
+                        encodedEDeviceKeyBytes,
+                        peripheralCentralListener
                     )
                 }
 
@@ -145,6 +162,16 @@ class Transport(
     }
 
     /**
+     * Holder in peripheral server mode: drop the current central and keep advertising, for a
+     * central that failed before a session was established (see [PreSessionGuard]).
+     */
+    fun dropCentral() {
+        if (synchronized(lifecycleLock) { terminated }) return
+        logger.i("Dropping the current central")
+        transportBLE.dropCentral()
+    }
+
+    /**
      * Terminate BLE Transport Session - ISO 18013-5 Section 8.3.3.1.1.7
      *
      * Performs orderly session termination as specified in Section 8.3.3.1.1.7:
@@ -152,18 +179,30 @@ class Transport(
      * - Properly disconnects BLE GATT connections
      * - Transitions state machine to DISCONNECTED state
      *
-     * This ensures compliance with the protocol's session management requirements.
+     * Releases the transport in every state: while advertising or scanning, after a central was
+     * dropped, after an error, and while [initialize] is still running (the transport is then
+     * released as soon as it started). Only the first call does anything.
+     *
+     * The state machine is shared by every transport of the same type. It is changed, and the
+     * adapter name restored, only if no other transport started on it since this one.
      */
     fun terminate() {
+        val started = synchronized(lifecycleLock) {
+            if (terminated) {
+                logger.d("Transport already terminated")
+                return
+            }
+            terminated = true
+            generation
+        }
         logger.i("Terminating transport")
 
-        if (stateMachine.transitionTo(BleConnectionStateMachine.State.DISCONNECTING)) {
-            try {
-                transportBLE.terminate()
-                stateMachine.transitionTo(BleConnectionStateMachine.State.DISCONNECTED)
-            } catch (e: Exception) {
-                logger.e("Error during termination", e)
-                stateMachine.transitionTo(BleConnectionStateMachine.State.ERROR, e.message)
+        // Also restores the adapter name, from any state.
+        started?.let { stateMachine.transitionToIf(it, BleConnectionStateMachine.State.DISCONNECTING) }
+        transportBLE.terminate()
+        started?.let {
+            if (!stateMachine.transitionToIf(it, BleConnectionStateMachine.State.DISCONNECTED)) {
+                stateMachine.forceTransitionToIf(it, BleConnectionStateMachine.State.DISCONNECTED)
             }
         }
     }

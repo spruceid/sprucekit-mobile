@@ -433,6 +433,33 @@ protocol DcApi {
   ///
   /// @return DcApiResult indicating success or error
   func removeUnscopedCopies(completion: @escaping (Result<DcApiResult, Error>) -> Void)
+  /// Set the PEM CA certificates of the verifiers that the Android DC API
+  /// activity (`GetCredentialActivity`) trusts for requests signed with X.509
+  /// (`x509_san_dns`, `x509_hash`).
+  ///
+  /// The activity is started by the system without Flutter, so it reads the
+  /// list this call stores in the app's private storage (not backed up).
+  ///
+  /// - Each call replaces the whole stored list. An empty list clears it.
+  /// - The certificates are checked first. An entry that is empty or not a
+  ///   PEM certificate returns [DcApiError] and keeps the stored list as it
+  ///   was. An entry may hold several certificates.
+  /// - [DcApiSuccess] means the list is stored.
+  /// - Call it on every app start, before the rest of the DC API setup, with
+  ///   the same roots as `Oid4vp.createHolder` and `Oid4vpMdoc.initialize`.
+  ///   A root removed in an app update stays trusted by the activity until
+  ///   the app has run this call once.
+  /// - Without a stored list, no certificate is trusted: an `x509_san_dns`
+  ///   verifier is shown as unverified, and an X.509 request that needs a
+  ///   trusted chain is refused.
+  ///
+  /// On iOS: checks the certificates in the same way, stores nothing, and
+  /// returns [DcApiSuccess] or [DcApiError]. The iOS extension handles
+  /// ISO 18013-7 Annex C requests, which don't use these roots.
+  ///
+  /// @param trustedVerifierRoots PEM CA certificates
+  /// @return DcApiResult indicating success or error
+  func setTrustedVerifierRoots(trustedVerifierRoots: [String], completion: @escaping (Result<DcApiResult, Error>) -> Void)
   /// Get information about registered credentials
   ///
   /// @return List of registered credential info
@@ -607,6 +634,49 @@ class DcApiSetup {
       }
     } else {
       removeUnscopedCopiesChannel.setMessageHandler(nil)
+    }
+    /// Set the PEM CA certificates of the verifiers that the Android DC API
+    /// activity (`GetCredentialActivity`) trusts for requests signed with X.509
+    /// (`x509_san_dns`, `x509_hash`).
+    ///
+    /// The activity is started by the system without Flutter, so it reads the
+    /// list this call stores in the app's private storage (not backed up).
+    ///
+    /// - Each call replaces the whole stored list. An empty list clears it.
+    /// - The certificates are checked first. An entry that is empty or not a
+    ///   PEM certificate returns [DcApiError] and keeps the stored list as it
+    ///   was. An entry may hold several certificates.
+    /// - [DcApiSuccess] means the list is stored.
+    /// - Call it on every app start, before the rest of the DC API setup, with
+    ///   the same roots as `Oid4vp.createHolder` and `Oid4vpMdoc.initialize`.
+    ///   A root removed in an app update stays trusted by the activity until
+    ///   the app has run this call once.
+    /// - Without a stored list, no certificate is trusted: an `x509_san_dns`
+    ///   verifier is shown as unverified, and an X.509 request that needs a
+    ///   trusted chain is refused.
+    ///
+    /// On iOS: checks the certificates in the same way, stores nothing, and
+    /// returns [DcApiSuccess] or [DcApiError]. The iOS extension handles
+    /// ISO 18013-7 Annex C requests, which don't use these roots.
+    ///
+    /// @param trustedVerifierRoots PEM CA certificates
+    /// @return DcApiResult indicating success or error
+    let setTrustedVerifierRootsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.sprucekit_mobile.DcApi.setTrustedVerifierRoots\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      setTrustedVerifierRootsChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let trustedVerifierRootsArg = args[0] as! [String]
+        api.setTrustedVerifierRoots(trustedVerifierRoots: trustedVerifierRootsArg) { result in
+          switch result {
+          case .success(let res):
+            reply(wrapResult(res))
+          case .failure(let error):
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      setTrustedVerifierRootsChannel.setMessageHandler(nil)
     }
     /// Get information about registered credentials
     ///

@@ -15,6 +15,13 @@ import com.spruceid.mobile.sdk.rs.configureLogger
 import org.json.JSONArray
 import org.json.JSONObject
 
+/**
+ * Writes the Rust layer's log to logcat, at debug level.
+ *
+ * Off unless the app calls [enable]. For debugging with test data only: the Rust layer's debug
+ * log includes requests, credential values and the payloads it signs, so never enable it in a
+ * release build.
+ */
 class RustLogger : LogWriter {
     var buffer: ByteArray = ByteArray(0)
 
