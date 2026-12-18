@@ -829,6 +829,48 @@ mod tests {
         assert_refused_by_client_auth(&refused(&holder, url).await, "does not match");
     }
 
+    /// The DC API Response Modes are refused, in a URL and as a request object.
+    /// They have no response URI, and the crate's placeholder is
+    /// `https://example.com/`, so a request with that Client Identifier gets as
+    /// far as the Response Mode check.
+    #[tokio::test]
+    async fn dc_api_response_modes_are_refused() {
+        let holder = holder().await;
+        for response_mode in ["dc_api", "dc_api.jwt"] {
+            let mut claims = redirect_uri_claims("");
+            claims.as_object_mut().unwrap().remove("response_uri");
+            claims["client_id"] = json!("https://example.com");
+            claims["response_mode"] = json!(response_mode);
+            claims["client_metadata"] = json!({
+                "vp_formats": { "jwt_vp_json": { "alg": ["ES256"] } },
+                "authorization_encrypted_response_alg": "ECDH-ES",
+                "authorization_encrypted_response_enc": "A256GCM"
+            });
+            let by_value = jwt(
+                json!({ "alg": "none", "typ": "oauth-authz-req+jwt" }),
+                &claims,
+            );
+            let url = request_url(&[
+                ("client_id", "https://example.com"),
+                ("request", by_value.as_str()),
+            ]);
+
+            for request in [
+                Draft18AuthRequest::Url(url),
+                Draft18AuthRequest::Request(Box::new(request(&claims))),
+            ] {
+                let err = holder
+                    .authorization_request(request)
+                    .await
+                    .expect_err("a DC API response mode was accepted");
+                assert!(
+                    matches!(&err, Draft18OID4VPError::UnsupportedResponseMode(mode) if mode == response_mode),
+                    "{err:?}"
+                );
+            }
+        }
+    }
+
     /// The crate compares the URL's `client_id` with the Request Object's
     /// after client authentication (`AuthorizationRequest::validate`).
     #[tokio::test]

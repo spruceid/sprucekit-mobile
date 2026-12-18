@@ -74,7 +74,10 @@ use super::{
 };
 use crate::http_client::HttpClient;
 use crate::https::{require_https, require_https_request_uri, require_https_str};
-use crate::oid4vp::verifier_trust::{self, Draft18X509Scheme, VerifierAuthentication};
+use crate::oid4vp::{
+    client_auth,
+    verifier_trust::{self, Draft18X509Scheme, VerifierAuthentication},
+};
 use crate::{credential::mdoc::Mdoc, crypto::KeyStore};
 
 #[deprecated(
@@ -632,14 +635,15 @@ impl OpenId4vpWallet for Oid4vp180137Facade {
 impl RequestVerifier for Oid4vp180137Facade {
     async fn redirect_uri(
         &self,
-        _decoded_request: &AuthorizationRequestObject,
+        decoded_request: &AuthorizationRequestObject,
         request_jwt: Option<String>,
     ) -> Result<()> {
         if request_jwt.is_some() {
             bail!("redirect_uri requests must not use a signed request object")
         }
 
-        Ok(())
+        // The Client Identifier is the Response URI (OID4VP 1.0 §5.9.3).
+        client_auth::verify_redirect_uri(decoded_request, None)
     }
 
     async fn x509_san_dns(
@@ -699,14 +703,15 @@ impl Draft18Wallet for Oid4vp180137Facade {
 impl draft18_verification::RequestVerifier for Oid4vp180137Facade {
     async fn redirect_uri(
         &self,
-        _decoded_request: &Draft18AuthorizationRequestObject,
+        decoded_request: &Draft18AuthorizationRequestObject,
         request_jwt: Option<String>,
     ) -> Result<()> {
         if request_jwt.is_some() {
             bail!("redirect_uri requests must not use a signed request object")
         }
 
-        Ok(())
+        // The Client Identifier is the Response URI (draft 18 §5.7).
+        client_auth::verify_redirect_uri_draft18(decoded_request, None)
     }
 
     async fn x509_san_dns(
