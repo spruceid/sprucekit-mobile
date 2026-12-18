@@ -215,10 +215,27 @@ impl CredentialPresentation for JwtVc {
         options: &'a PresentationOptions<'a>,
         _selected_fields: Option<Vec<String>>,
     ) -> Result<VpTokenItem, OID4VPError> {
+        // The presented VC's `alg`, and the VP's when Holder Binding wraps
+        // the VC in one, must be in `alg_values` (OID4VP 1.0 Appendix
+        // B.1.3.1.3).
+        let vc_alg = self
+            .header_json_string
+            .with(|header| serde_json::from_str::<serde_json::Value>(header))
+            .ok()
+            .and_then(|header| header.get("alg").cloned())
+            .ok_or_else(|| OID4VPError::VpTokenCreate("JWT VC header has no 'alg'".into()))?;
+        options.ensure_alg_accepted(&ClaimFormatDesignation::JwtVcJson, "alg_values", vc_alg)?;
+
         // OID4VP 1.0 Appendix B.1: without Holder Binding, return the VC.
         if !options.require_holder_binding {
             return Ok(VpTokenItem::String(self.jws.as_str().to_owned()));
         }
+
+        options.ensure_alg_accepted(
+            &ClaimFormatDesignation::JwtVcJson,
+            "alg_values",
+            options.signer_jose_alg(),
+        )?;
 
         let vm = options.verification_method_id().await?.to_string();
         let holder_id = options.subject();

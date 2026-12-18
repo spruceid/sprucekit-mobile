@@ -476,6 +476,8 @@ impl Oid4vp180137Facade {
 
         warn_about_unapproved_required_fields(request_match, &approved_response.approved_fields);
 
+        super::prepare_response::ensure_mdoc_algs_accepted(&request.request, credential)?;
+
         let handover = handover_from_components(
             request
                 .request
@@ -490,7 +492,7 @@ impl Oid4vp180137Facade {
                 .parsing_error()
                 .context("missing response_uri")?
                 .0,
-            openid4vp::core::iso_18013_7::get_encryption_jwk_thumbprint(&request.request).as_ref(),
+            super::prepare_response::response_encryption_jwk_thumbprint(&request.request).as_ref(),
         )
         .context("failed to generate handover")?;
 

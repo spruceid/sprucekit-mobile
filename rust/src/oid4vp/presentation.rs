@@ -298,12 +298,15 @@ fn curve_utils_for(algorithm: Algorithm) -> Result<CryptoCurveUtils, Presentatio
 /// the suite, still list cryptosuite names under `proof_type_values`. Both
 /// shapes are honored:
 ///
-/// - `cryptosuite_values` present: the suite must be listed there.
-/// - Otherwise, a `proof_type_values` naming any cryptosuite (lowercase,
-///   hyphenated identifiers such as `ecdsa-rdfc-2019`) is read as a
-///   cryptosuite list, and the suite must be listed.
-/// - Otherwise `proof_type_values` holds proof types only, and any Data
-///   Integrity suite is accepted when `DataIntegrityProof` is listed.
+/// - `cryptosuite_values` present: a Data Integrity suite must be listed
+///   there.
+/// - A `proof_type_values` naming any cryptosuite (lowercase, hyphenated
+///   identifiers such as `ecdsa-rdfc-2019`) is read as a cryptosuite list,
+///   and the suite must be listed.
+/// - Otherwise `proof_type_values` holds proof types only, and must list the
+///   suite's proof type: `DataIntegrityProof` for a Data Integrity suite,
+///   the suite name itself for a legacy suite such as
+///   `JsonWebSignature2020`.
 /// - No entry for the format, or no list at all: no restriction.
 fn vp_formats_accept_credential_suite(
     vp_formats: &ClaimFormatMap,
@@ -321,13 +324,14 @@ fn vp_formats_accept_credential_suite(
         }
         // The spec's two-list shape deserializes untyped.
         ClaimFormatPayload::Other(value) => {
-            if let Some(cryptosuites) = string_list(value, "cryptosuite_values") {
-                cryptosuites.contains(&suite)
-            } else if let Some(proof_types) = string_list(value, "proof_type_values") {
-                proof_type_values_accept_suite(&proof_types, suite)
-            } else {
-                true
-            }
+            let cryptosuite_accepted = match string_list(value, "cryptosuite_values") {
+                Some(cryptosuites) if is_cryptosuite(suite) => cryptosuites.contains(&suite),
+                // Legacy suites have no `cryptosuite`.
+                Some(_) | None => true,
+            };
+            let proof_type_accepted = string_list(value, "proof_type_values")
+                .is_none_or(|proof_types| proof_type_values_accept_suite(&proof_types, suite));
+            cryptosuite_accepted && proof_type_accepted
         }
         // The JWT shape; it declares nothing about Data Integrity suites.
         ClaimFormatPayload::AlgValues(_) => false,
@@ -337,16 +341,55 @@ fn vp_formats_accept_credential_suite(
 /// Data Integrity proof `type` shared by every current cryptosuite.
 const DATA_INTEGRITY_PROOF_TYPE: &str = "DataIntegrityProof";
 
-/// Whether a `proof_type_values` list with no `cryptosuite_values` beside it
-/// accepts `suite`. See [`vp_formats_accept_credential_suite`].
+/// Whether `suite` is a Data Integrity cryptosuite identifier (lowercase and
+/// hyphenated, such as `ecdsa-rdfc-2019`), rather than a legacy proof type
+/// (a CamelCase term such as `JsonWebSignature2020`).
+fn is_cryptosuite(suite: &str) -> bool {
+    suite.contains('-')
+}
+
+/// Whether a `proof_type_values` list accepts `suite`. See
+/// [`vp_formats_accept_credential_suite`].
 fn proof_type_values_accept_suite(values: &[&str], suite: &str) -> bool {
-    // Cryptosuite identifiers are lowercase and hyphenated; proof types are
-    // CamelCase terms. A list naming any cryptosuite is a cryptosuite list.
-    if values.iter().any(|value| value.contains('-')) {
-        values.contains(&suite)
-    } else {
-        values.contains(&DATA_INTEGRITY_PROOF_TYPE)
+    // A list naming any cryptosuite is a cryptosuite list.
+    if values.iter().any(|value| is_cryptosuite(value)) {
+        return values.contains(&suite);
     }
+
+    let proof_type = if is_cryptosuite(suite) {
+        DATA_INTEGRITY_PROOF_TYPE
+    } else {
+        suite
+    };
+    values.contains(&proof_type)
+}
+
+/// Whether the verifier's `vp_formats_supported` entry for `format` lists
+/// the algorithm `alg` under `key` (`alg_values`, `sd-jwt_alg_values`,
+/// `kb-jwt_alg_values`, `issuerauth_alg_values`, `deviceauth_alg_values`).
+/// No entry for the format, or no such list, imposes no restriction
+/// (OID4VP 1.0 Appendix B.1.3.1.3, B.2.4, B.3.4).
+pub(crate) fn vp_formats_accept_alg(
+    vp_formats: &ClaimFormatMap,
+    format: &ClaimFormatDesignation,
+    key: &str,
+    alg: &serde_json::Value,
+) -> bool {
+    let listed = match vp_formats.get(format) {
+        Some(ClaimFormatPayload::AlgValues(values)) if key == "alg_values" => Some(
+            values
+                .iter()
+                .map(|value| serde_json::Value::String(value.clone()))
+                .collect::<Vec<_>>(),
+        ),
+        Some(ClaimFormatPayload::Other(value)) => value
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .cloned(),
+        _ => None,
+    };
+
+    listed.is_none_or(|values| values.contains(alg))
 }
 
 /// The string members of the array at `key`, if `value` has one.
@@ -427,7 +470,12 @@ impl PresentationOptions<'_> {
             return Ok(());
         }
 
-        if !vp_formats.supports_security_method(&format, &suite.to_string()) {
+        // OID4VP 1.0 Appendix B.1.3.2.3 lists proof types
+        // (`DataIntegrityProof`) and cryptosuites (`ecdsa-rdfc-2019`) apart,
+        // while openid4vp's `VpFormats::supports_security_method` looks for
+        // the suite name among the proof types. It can replace this check
+        // once it reads the two lists as the Appendix defines them.
+        if !vp_formats_accept_credential_suite(&vp_formats.0, &format, suite.as_ref()) {
             let err_msg = format!("Cryptographic Suite not supported for this request format: {format:?} and suite: {suite:?}. Supported Cryptographic Suites: {vp_formats:?}");
             return Err(PresentationError::CryptographicSuite(err_msg));
         }
@@ -466,6 +514,34 @@ impl PresentationOptions<'_> {
             format,
             suite,
         ))
+    }
+
+    /// Refuse a presentation whose algorithm `alg`, a JOSE `alg` string or
+    /// a COSE algorithm number, is not listed under `key` in the verifier's
+    /// `vp_formats_supported` for `format` (OID4VP 1.0 Appendix B.1.3.1.3,
+    /// B.2.4, B.3.4). Without `vp_formats_supported`, nothing is restricted.
+    pub(crate) fn ensure_alg_accepted(
+        &self,
+        format: &ClaimFormatDesignation,
+        key: &str,
+        alg: serde_json::Value,
+    ) -> Result<(), PresentationError> {
+        let Ok(vp_formats) = self.request.vp_formats() else {
+            return Ok(());
+        };
+
+        if !vp_formats_accept_alg(&vp_formats.0, format, key, &alg) {
+            return Err(PresentationError::CryptographicSuite(format!(
+                "algorithm {alg} is not in the verifier's {key} for {format:?}"
+            )));
+        }
+
+        Ok(())
+    }
+
+    /// The JOSE `alg` of the presentation signer, as listed in `alg_values`.
+    pub(crate) fn signer_jose_alg(&self) -> serde_json::Value {
+        serde_json::Value::String(self.signer.algorithm().to_string())
     }
 
     /// Sign a JSON presentation type for a v1 OR v2 credential.
@@ -720,6 +796,116 @@ mod tests {
             &legacy_type,
             &LDP_VC,
             SD
+        ));
+    }
+
+    #[test]
+    fn spec_shaped_metadata_accepts_the_presentation_suite() {
+        // The wallet signs VPs with `ecdsa-rdfc-2019`, and the spec's
+        // `["DataIntegrityProof"]` must accept it.
+        let data_integrity = ldp_vc(ClaimFormatPayload::ProofTypeValues(vec![
+            "DataIntegrityProof".into(),
+        ]));
+        assert!(vp_formats_accept_credential_suite(
+            &data_integrity,
+            &LDP_VC,
+            "ecdsa-rdfc-2019"
+        ));
+        // A legacy suite is its own proof type, not a `DataIntegrityProof`.
+        assert!(!vp_formats_accept_credential_suite(
+            &data_integrity,
+            &LDP_VC,
+            "JsonWebSignature2020"
+        ));
+
+        let both: ClaimFormatPayload = serde_json::from_value(json!({
+            "proof_type_values": ["DataIntegrityProof"],
+            "cryptosuite_values": ["ecdsa-rdfc-2019"],
+        }))
+        .unwrap();
+        assert!(vp_formats_accept_credential_suite(
+            &ldp_vc(both.clone()),
+            &LDP_VC,
+            "ecdsa-rdfc-2019"
+        ));
+        assert!(!vp_formats_accept_credential_suite(
+            &ldp_vc(both),
+            &LDP_VC,
+            "JsonWebSignature2020"
+        ));
+
+        let legacy = ldp_vc(ClaimFormatPayload::ProofTypeValues(vec![
+            "JsonWebSignature2020".into(),
+        ]));
+        assert!(vp_formats_accept_credential_suite(
+            &legacy,
+            &LDP_VC,
+            "JsonWebSignature2020"
+        ));
+
+        // A legacy proof type listed beside `cryptosuite_values`, which only
+        // restricts Data Integrity suites.
+        let legacy_and_cryptosuites: ClaimFormatPayload = serde_json::from_value(json!({
+            "proof_type_values": ["DataIntegrityProof", "JsonWebSignature2020"],
+            "cryptosuite_values": ["ecdsa-rdfc-2019"],
+        }))
+        .unwrap();
+        assert!(vp_formats_accept_credential_suite(
+            &ldp_vc(legacy_and_cryptosuites),
+            &LDP_VC,
+            "JsonWebSignature2020"
+        ));
+    }
+
+    #[test]
+    fn alg_values_restrict_only_when_listed() {
+        let jwt_vc = ClaimFormatDesignation::JwtVcJson;
+        let jwt = ClaimFormatMap::from([(
+            jwt_vc.clone(),
+            ClaimFormatPayload::AlgValues(vec!["ES256".into()]),
+        )]);
+        assert!(vp_formats_accept_alg(
+            &jwt,
+            &jwt_vc,
+            "alg_values",
+            &json!("ES256")
+        ));
+        assert!(!vp_formats_accept_alg(
+            &jwt,
+            &jwt_vc,
+            "alg_values",
+            &json!("EdDSA")
+        ));
+
+        let mso_mdoc = ClaimFormatDesignation::MsoMDoc;
+        let mdoc = ClaimFormatMap::from([(
+            mso_mdoc.clone(),
+            ClaimFormatPayload::Other(json!({ "deviceauth_alg_values": [-7] })),
+        )]);
+        assert!(vp_formats_accept_alg(
+            &mdoc,
+            &mso_mdoc,
+            "deviceauth_alg_values",
+            &json!(-7)
+        ));
+        assert!(!vp_formats_accept_alg(
+            &mdoc,
+            &mso_mdoc,
+            "deviceauth_alg_values",
+            &json!(-35)
+        ));
+        // Not listed: no restriction.
+        assert!(vp_formats_accept_alg(
+            &mdoc,
+            &mso_mdoc,
+            "issuerauth_alg_values",
+            &json!(-35)
+        ));
+        assert!(vp_formats_accept_alg(
+            &mdoc,
+            &jwt_vc,
+            "alg_values",
+            &json!("EdDSA")
         ));
     }
 

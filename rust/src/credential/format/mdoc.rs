@@ -18,7 +18,7 @@ use isomdl::{
 };
 use openid4vp::core::{
     credential_format::ClaimFormatDesignation, dcql_query::DcqlCredentialQuery,
-    iso_18013_7::get_encryption_jwk_thumbprint, response::parameters::VpTokenItem,
+    response::parameters::VpTokenItem,
 };
 use ssi::claims::cose::coset;
 use time::{format_description::well_known::Iso8601, OffsetDateTime};
@@ -33,7 +33,10 @@ use crate::{
     crypto::KeyAlias,
     oid4vp::{
         error::OID4VPError,
-        iso_18013_7::prepare_response::{build_device_response, handover_from_request},
+        iso_18013_7::prepare_response::{
+            build_device_response, ensure_mdoc_algs_accepted, handover_from_request,
+            response_encryption_jwk_thumbprint,
+        },
         permission_request::RequestedField,
         presentation::PresentationOptions,
     },
@@ -279,6 +282,17 @@ impl Mdoc {
         ))
     }
 
+    /// The COSE algorithm of the IssuerAuth signature.
+    pub(crate) fn issuer_auth_alg(&self) -> Option<i64> {
+        use ssi::claims::cose::coset::{iana::EnumI64, RegisteredLabelWithPrivate};
+
+        match self.inner.issuer_auth.inner.protected.header.alg.as_ref()? {
+            RegisteredLabelWithPrivate::Assigned(alg) => Some(alg.to_i64()),
+            RegisteredLabelWithPrivate::PrivateUse(alg) => Some(*alg),
+            RegisteredLabelWithPrivate::Text(_) => None,
+        }
+    }
+
     pub(crate) fn new_from_parts(inner: Document, key_alias: KeyAlias) -> Self {
         Self { inner, key_alias }
     }
@@ -435,8 +449,11 @@ impl Mdoc {
             ));
         }
 
+        ensure_mdoc_algs_accepted(options.request, self)
+            .map_err(|e| CredentialEncodingError::VpToken(e.to_string()))?;
+
         // Create Handover per OID4VP 1.0 §B.2.6.1 (Invocation via Redirects)
-        let jwk_thumbprint = get_encryption_jwk_thumbprint(options.request);
+        let jwk_thumbprint = response_encryption_jwk_thumbprint(options.request);
         let handover =
             handover_from_request(options.request, jwk_thumbprint.as_ref()).map_err(|e| {
                 CredentialEncodingError::VpToken(format!("Failed to create Handover: {e}"))

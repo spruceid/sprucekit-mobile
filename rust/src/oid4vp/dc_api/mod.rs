@@ -12,11 +12,11 @@ use build_response::Responder;
 use openid4vp::{
     core::{
         authorization_request::{
-            parameters::{ExpectedOrigins, ResponseMode},
+            parameters::{ClientId, ExpectedOrigins, ResponseMode},
             verification::{
                 verifier::P256Verifier, x509::X509Trust, x509_hash, x509_san, RequestVerifier,
             },
-            AuthorizationRequest, AuthorizationRequestObject,
+            AuthorizationRequest, AuthorizationRequestObject, RequestIndirection,
         },
         dcql_query::DcqlQuery,
         iso_18013_7::DcApiHandover,
@@ -131,8 +131,15 @@ impl RequestVerifier for WalletActivity {
     async fn preregistered(
         &self,
         decoded_request: &AuthorizationRequestObject,
-        _request_jwt: Option<String>,
+        request_jwt: Option<String>,
     ) -> Result<()> {
+        // A signed request needs a Client Identifier Prefix that says how to
+        // verify its signature, and its `expected_origins` checked (OID4VP
+        // 1.0 Appendix A.2). The DC API has no pre-registered verifiers.
+        if request_jwt.is_some() {
+            bail!("signed DC API requests need a supported Client Identifier Prefix")
+        }
+
         // Unsigned DC API request: no request signature and no client_id to verify.
         // Trust in the Verifier comes from the platform-supplied browser origin, which
         // is bound into the response transcript via the DC API handover (see `respond`).
@@ -182,6 +189,7 @@ pub async fn handle_dc_api_request(
         .context(request_json)
         .context("failed to parse the request")
         .map_err(DcApiError::invalid_request)?;
+    let request = ignore_unsigned_client_id(request);
 
     let (request_object, x509_trust) =
         verifier_trust::with_x509_trust(request.clone().validate(&wallet_activity)).await;
@@ -224,6 +232,20 @@ pub async fn handle_dc_api_request(
         request_match,
         verifier_authentication,
     })
+}
+
+/// "The Wallet MUST ignore any client_id parameter that is present in an
+/// unsigned request" (OID4VP 1.0 Appendix A.2). Dropping it makes the request
+/// one without a Client Identifier, trusted through the calling origin, and
+/// keeps a prefix that needs a signature (`x509_san_dns:…`) from refusing it.
+fn ignore_unsigned_client_id(mut request: AuthorizationRequest) -> AuthorizationRequest {
+    if let RequestIndirection::Direct(object) = &mut request.request_indirection {
+        if object.remove::<ClientId>().is_some() || request.client_id.is_some() {
+            log::debug!("ignoring the client_id of an unsigned DC API request");
+        }
+        request.client_id = None;
+    }
+    request
 }
 
 #[uniffi::export]
@@ -389,6 +411,88 @@ fn default_metadata() -> WalletMetadata {
 mod test {
     use super::*;
     use crate::crypto::{KeyAlias, RustTestKeyManager};
+
+    const VERIFIER_ORIGIN: &str = "https://verifier.example";
+
+    async fn test_mdl() -> Arc<Mdoc> {
+        let key_manager = Arc::new(RustTestKeyManager::default());
+        let alias = KeyAlias("dc_api".to_string());
+        key_manager
+            .generate_p256_signing_key(alias.clone())
+            .await
+            .unwrap();
+        Arc::new(crate::mdl::util::generate_test_mdl(key_manager, alias).unwrap())
+    }
+
+    fn request_claims() -> serde_json::Value {
+        json!({
+            "response_type": "vp_token",
+            "response_mode": "dc_api",
+            "nonce": "n",
+            "dcql_query": { "credentials": [{
+                "id": "mdl",
+                "format": "mso_mdoc",
+                "meta": { "doctype_value": "org.iso.18013.5.1.mDL" },
+                "claims": [{ "path": ["org.iso.18013.5.1", "given_name"] }]
+            }] }
+        })
+    }
+
+    async fn handle_request(
+        request: serde_json::Value,
+    ) -> Result<InProgressRequestDcApi, DcApiError> {
+        handle_dc_api_request(
+            "mdl".into(),
+            test_mdl().await,
+            VERIFIER_ORIGIN.into(),
+            request.to_string(),
+            None,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn unsigned_requests_ignore_the_client_id() {
+        // OID4VP 1.0 Appendix A.2: the Wallet MUST ignore any `client_id`
+        // in an unsigned request. A prefixed one must not route the request
+        // to a prefix that needs a signature.
+        let mut request = request_claims();
+        request["client_id"] = json!("x509_san_dns:verifier.example");
+        let in_progress = handle_request(request)
+            .await
+            .expect("an unsigned request with a client_id was refused");
+        assert!(in_progress.request_object.client_id().is_none());
+
+        // Control: without a `client_id`.
+        handle_request(request_claims())
+            .await
+            .expect("an unsigned request was refused");
+    }
+
+    #[tokio::test]
+    async fn signed_requests_need_a_client_identifier_prefix() {
+        // A signed request without a prefix names no way to verify its
+        // signature or its `expected_origins`.
+        use base64::prelude::{Engine as _, BASE64_URL_SAFE_NO_PAD};
+
+        let header = BASE64_URL_SAFE_NO_PAD
+            .encode(json!({ "alg": "ES256", "typ": "oauth-authz-req+jwt" }).to_string());
+        let mut claims = request_claims();
+        claims["client_id"] = json!("verifier.example");
+        claims["expected_origins"] = json!([VERIFIER_ORIGIN]);
+        let claims = BASE64_URL_SAFE_NO_PAD.encode(claims.to_string());
+
+        let Err(error) =
+            handle_request(json!({ "request": format!("{header}.{claims}.c2ln") })).await
+        else {
+            panic!("a signed request without a prefix was accepted unverified");
+        };
+        assert!(
+            format!("{error:?}").contains("need a supported Client Identifier Prefix"),
+            "{error:?}"
+        );
+    }
+
     use crate::oid4vp::test_x509::{assert_untrusted_chain, signed_request, TestCert, TestPki};
 
     /// The calling origin, not the certificates' host (`bank.example`).

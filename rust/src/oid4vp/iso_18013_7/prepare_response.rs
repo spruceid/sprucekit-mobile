@@ -90,6 +90,86 @@ pub fn handover_from_request(
     handover_from_components(&client_id, &nonce, &response_uri, jwk_thumbprint)
 }
 
+/// COSE algorithm of the DeviceAuth signature: ES256, as device keys are
+/// P-256.
+const DEVICE_AUTH_ALG: i64 = -7;
+
+/// Refuse an mdoc presentation whose IssuerAuth or DeviceAuth algorithm is
+/// not in the verifier's `issuerauth_alg_values` or `deviceauth_alg_values`
+/// (OID4VP 1.0 Appendix B.2.4). Lists left out restrict nothing.
+pub fn ensure_mdoc_algs_accepted(request: &AuthorizationRequestObject, mdoc: &Mdoc) -> Result<()> {
+    use crate::oid4vp::presentation::vp_formats_accept_alg;
+    use openid4vp::core::credential_format::ClaimFormatDesignation;
+
+    let Ok(vp_formats) = request.vp_formats() else {
+        return Ok(());
+    };
+    let format = ClaimFormatDesignation::MsoMDoc;
+
+    // An IssuerAuth without a numeric COSE `alg` passes only when the
+    // verifier lists no `issuerauth_alg_values`.
+    let issuer_auth_alg = mdoc.issuer_auth_alg().map_or(Json::Null, Json::from);
+    if !vp_formats_accept_alg(
+        &vp_formats.0,
+        &format,
+        "issuerauth_alg_values",
+        &issuer_auth_alg,
+    ) {
+        bail!(
+            "IssuerAuth algorithm {issuer_auth_alg} is not in the verifier's issuerauth_alg_values"
+        )
+    }
+
+    if !vp_formats_accept_alg(
+        &vp_formats.0,
+        &format,
+        "deviceauth_alg_values",
+        &DEVICE_AUTH_ALG.into(),
+    ) {
+        bail!("DeviceAuth algorithm {DEVICE_AUTH_ALG} (ES256) is not in the verifier's deviceauth_alg_values")
+    }
+
+    Ok(())
+}
+
+/// The Handover's `jwkThumbprint` (OID4VP 1.0 Appendix B.2.6.1): the
+/// SHA-256 JWK Thumbprint of the key the response is encrypted to, and
+/// `None` ("MUST be `null`") when the response is not encrypted.
+///
+/// The key is picked with `find_encryption_jwk`, as
+/// `openid4vp::core::jwe::build_encrypted_response` picks it. With any other
+/// key the SessionTranscript differs from the verifier's, and DeviceAuth
+/// fails.
+///
+/// openid4vp's `get_encryption_jwk_thumbprint` picks the same key from
+/// <https://github.com/spruceid/openid4vp/pull/93> on. With that in the
+/// `openid4vp` dependency, this function only has to check for
+/// `direct_post.jwt` and call it.
+pub fn response_encryption_jwk_thumbprint(
+    request: &AuthorizationRequestObject,
+) -> Option<[u8; 32]> {
+    use openid4vp::core::{
+        authorization_request::parameters::ResponseMode, iso_18013_7::compute_jwk_thumbprint,
+        jwe::find_encryption_jwk,
+    };
+
+    if !matches!(request.response_mode(), ResponseMode::DirectPostJwt) {
+        return None;
+    }
+
+    let jwks = request
+        .client_metadata()
+        .ok()?
+        .jwks()
+        .parsing_error()
+        .ok()?;
+    let jwk = find_encryption_jwk(jwks.keys.iter()).ok()?.jwk;
+    let jwk = serde_json::to_value(&jwk).ok()?;
+    compute_jwk_thumbprint(&jwk)
+        .inspect_err(|e| tracing::warn!("cannot compute the encryption key thumbprint: {e}"))
+        .ok()
+}
+
 pub fn handover_from_components(
     client_id: &str,
     nonce: &str,
@@ -397,6 +477,75 @@ mod tests {
         assert_eq!(
             errors[NAMESPACE]["method"],
             DocumentErrorCode::DataNotReturned
+        );
+    }
+}
+
+#[cfg(test)]
+mod thumbprint_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn p256_enc_key() -> Json {
+        json!({
+            "kty": "EC", "crv": "P-256", "use": "enc", "alg": "ECDH-ES", "kid": "enc-1",
+            "x": "DxiH5Q4Yx3UrukE2lWCErq8N8bqC9CHLLrAwLz5BmE0",
+            "y": "XtLM4-3h5o3HUH0MHVJV0kyq0iBlrBwlh8qEDMZ4-Pc"
+        })
+    }
+
+    fn request(response_mode: &str, keys: Json) -> AuthorizationRequestObject {
+        serde_json::from_value(json!({
+            "client_id": "x509_san_dns:verifier.example",
+            "response_uri": "https://verifier.example/post",
+            "response_type": "vp_token",
+            "response_mode": response_mode,
+            "nonce": "n",
+            "client_metadata": { "jwks": { "keys": keys } },
+            "dcql_query": { "credentials": [] }
+        }))
+        .unwrap()
+    }
+
+    fn thumbprint(key: &Json) -> [u8; 32] {
+        openid4vp::core::iso_18013_7::compute_jwk_thumbprint(key).unwrap()
+    }
+
+    #[test]
+    fn thumbprint_is_of_the_key_used_to_encrypt() {
+        // The response is encrypted to the P-256 ECDH-ES key, not to the
+        // RSA key listed before it.
+        let rsa_first = json!([
+            { "kty": "RSA", "use": "enc", "alg": "RSA-OAEP-256", "e": "AQAB", "n": "sXch" },
+            p256_enc_key()
+        ]);
+        assert_eq!(
+            response_encryption_jwk_thumbprint(&request("direct_post.jwt", rsa_first)),
+            Some(thumbprint(&p256_enc_key()))
+        );
+
+        // Nor to a signing key without `use` listed before it.
+        let signing_first = json!([
+            {
+                "kty": "EC", "crv": "P-256", "alg": "ES256", "kid": "sig-1",
+                "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+                "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
+            },
+            p256_enc_key()
+        ]);
+        assert_eq!(
+            response_encryption_jwk_thumbprint(&request("direct_post.jwt", signing_first)),
+            Some(thumbprint(&p256_enc_key()))
+        );
+    }
+
+    #[test]
+    fn thumbprint_is_null_without_encryption() {
+        // Appendix B.2.6.1: `null` when the response is not encrypted, even
+        // if `client_metadata` lists an encryption key.
+        assert_eq!(
+            response_encryption_jwk_thumbprint(&request("direct_post", json!([p256_enc_key()]))),
+            None
         );
     }
 }
