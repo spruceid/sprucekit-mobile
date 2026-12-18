@@ -2,6 +2,8 @@ package com.spruceid.mobile.sdk.dcapi
 
 
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.compose.setContent
@@ -61,6 +63,10 @@ import kotlin.coroutines.cancellation.CancellationException
  *             </intent-filter>
  *         </activity>
  *
+ * The activity is exported, so any app can start it. Only the system credential selector may:
+ * [isTrustedCaller] refuses every other caller before the request is read, since a request built
+ * by another app can carry a forged calling app and origin.
+ *
  * @param allowedAuthenticators set the allowed authenticators for approving the transaction. By
  * default, `BIOMETRIC_STRONG` or `DEVICE_CREDENTIAL` are allowed. Consider using only
  * `BIOMETRIC_STRONG` for high-assurance use-cases.
@@ -108,6 +114,28 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
      */
     open suspend fun deviceSignedElements(match: RequestMatch180137, origin: String): ByteArray? =
         null
+
+    /**
+     * Whether [callingPackage], the app that started this activity as the system reports it, may
+     * send it a request.
+     *
+     * By default only the system credential selector of Google Play services qualifies: the
+     * package must be in [trustedCallerPackages] and installed as a system app, so an app that
+     * takes one of those names on a device without them is still refused.
+     *
+     * Override to accept another selector. [isSystemApp] is available to keep the system app
+     * requirement.
+     */
+    open fun isTrustedCaller(callingPackage: String?): Boolean =
+        isTrustedCaller(callingPackage, trustedCallerPackages, ::isSystemApp)
+
+    /** Whether [packageName] is installed as a system app. */
+    protected fun isSystemApp(packageName: String): Boolean = try {
+        val info = packageManager.getApplicationInfo(packageName, 0)
+        (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+    } catch (_: PackageManager.NameNotFoundException) {
+        false
+    }
 
     /**
      * The consent view, with how the verifier was authenticated.
@@ -158,6 +186,13 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        if (!isTrustedCaller(callingPackage)) {
+            Log.w(TAG, "refusing a request from an untrusted caller: $callingPackage")
+            setResult(RESULT_CANCELED)
+            finish()
+            return
+        }
 
         activityState = MutableStateFlow(ActivityState.Processing())
 
@@ -417,6 +452,24 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
     }
 
     companion object {
+        /** The package of the system credential selector on devices with Google Play services. */
+        const val GOOGLE_PLAY_SERVICES = "com.google.android.gms"
+
+        /** The callers [isTrustedCaller] accepts by default. */
+        val trustedCallerPackages: Set<String> = setOf(GOOGLE_PLAY_SERVICES)
+
+        /**
+         * Whether [callingPackage] is one of [trusted] and a system app according to
+         * [isSystemApp]. A caller the system does not report, as when the activity was started
+         * without asking for a result, is refused.
+         */
+        internal fun isTrustedCaller(
+            callingPackage: String?,
+            trusted: Set<String>,
+            isSystemApp: (String) -> Boolean,
+        ): Boolean = callingPackage != null && callingPackage in trusted &&
+            isSystemApp(callingPackage)
+
         // Supported OpenID4VP v1.0 protocols
         private val SUPPORTED_PROTOCOLS = setOf(
             "openid4vp-v1-unsigned",    // v1.0 unsigned
