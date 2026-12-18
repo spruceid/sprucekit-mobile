@@ -85,7 +85,7 @@ class CredentialsViewModel(application: Application) : AndroidViewModel(applicat
         }
 
         override fun error(error: Exception) {
-            Log.e("CredentialsViewModel", "Presentation error: ${error.message}", error)
+            Log.e("CredentialsViewModel", "Presentation error: ${error.javaClass.name}")
             _currState.value = PresentmentState.ERROR
             _error.value = Error(error.message ?: "Unknown error")
         }
@@ -136,8 +136,6 @@ class CredentialsViewModel(application: Application) : AndroidViewModel(applicat
 
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     suspend fun present(bluetoothManager: BluetoothManager, mdoc: Mdoc, presentData: CredentialPresentData) {
-        Log.d("CredentialsViewModel.present", "Credentials: ${_credentials.value}")
-
         // Create IsoMdlPresentation with callback to handle state changes
         presentation = IsoMdlPresentation(
             callback = presentationCallback,
@@ -165,7 +163,7 @@ class CredentialsViewModel(application: Application) : AndroidViewModel(applicat
 
         if (!hasSelectedFields) {
             val e = Error("Select at least one attribute to share")
-            Log.e("CredentialsViewModel.submitNamespaces", e.toString())
+            Log.e("CredentialsViewModel.submitNamespaces", "no attribute selected")
             _currState.value = PresentmentState.ERROR
             _error.value = e
             throw e
@@ -174,14 +172,14 @@ class CredentialsViewModel(application: Application) : AndroidViewModel(applicat
         try {
             presentation?.submitNamespaces(allowedNamespaces)
         } catch (e: Error) {
-            Log.e("CredentialsViewModel.submitNamespaces", e.toString())
+            Log.e("CredentialsViewModel.submitNamespaces", e.javaClass.name)
             _currState.value = PresentmentState.ERROR
             _error.value = e
             throw e
         } catch (e: Exception) {
             // For example UserAuthenticationRequiredException from a protected device key.
             // `error` holds an Error, so wrap it, keeping the message and the cause.
-            Log.e("CredentialsViewModel.submitNamespaces", e.toString())
+            Log.e("CredentialsViewModel.submitNamespaces", e.javaClass.name)
             _currState.value = PresentmentState.ERROR
             _error.value = Error(e.message, e)
             throw e

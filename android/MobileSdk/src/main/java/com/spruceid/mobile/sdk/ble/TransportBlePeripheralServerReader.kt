@@ -114,14 +114,9 @@ class TransportBlePeripheralServerReader(
 
             override fun onMessageSendProgress(progress: Int, max: Int) {}
             override fun onMessageReceived(data: ByteArray) {
-                // Diagnostic: byte[] .toString() only yields an object hash.
-                // Log size + a short hex prefix so a capture can distinguish
-                // "no/short response over BLE" from "full response that failed
-                // to decrypt/parse downstream".
-                logger.d(
-                    "onMessageReceived: ${data.size} bytes, prefix=" +
-                        data.take(16).joinToString("") { "%02x".format(it) }
-                )
+                // Diagnostic: the size tells "no/short response over BLE" from
+                // "full response that failed to decrypt/parse downstream".
+                logger.d("onMessageReceived: ${data.size} bytes")
 
                 // Before stopping the server, so the disconnect it causes is not reported as the
                 // holder ending the session.
@@ -198,18 +193,15 @@ class TransportBlePeripheralServerReader(
         }
     }
 
+    /**
+     * Stop advertising and close the GATT server, whatever the state, also if [start] did not
+     * complete. The caller ([Transport.terminate]) updates the state machine.
+     */
     fun stop() {
-        // Transition to disconnecting state
-        if (stateMachine.transitionTo(BleConnectionStateMachine.State.DISCONNECTING)) {
-            blePeripheral.stopAdvertise()
-            gattServer.stop()
-
-            // Transition to disconnected state
-            stateMachine.transitionTo(BleConnectionStateMachine.State.DISCONNECTED)
-        } else {
-            logger.w(
-                "Failed to transition to DISCONNECTING state"
-            )
+        try {
+            if (this::blePeripheral.isInitialized) blePeripheral.stopAdvertise()
+        } finally {
+            if (this::gattServer.isInitialized) gattServer.stop()
         }
     }
 

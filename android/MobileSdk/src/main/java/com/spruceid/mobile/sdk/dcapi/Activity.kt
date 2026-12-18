@@ -229,7 +229,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "an error occurred while processing the intent", e)
+                Log.w(TAG, "an error occurred while processing the intent: ${describe(e)}")
                 val resultData = Intent()
                 PendingIntentHandler.setGetCredentialException(
                     resultData, GetCredentialUnknownException()
@@ -244,7 +244,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
                     respond(request)
                     return@launch
                 } catch (e: Exception) {
-                    Log.w(TAG, "an error occurred while responding to a request", e)
+                    Log.w(TAG, "an error occurred while responding to a request: ${describe(e)}")
                     onRequestFailed(e)
                     Log.i(TAG, "attempting to respond to the next request")
                 }
@@ -263,22 +263,18 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
     @OptIn(ExperimentalDigitalCredentialApi::class)
     private fun processIntent(): List<OpenID4VPRequest> {
         val request = PendingIntentHandler.retrieveProviderGetCredentialRequest(intent)
-            ?: throw Exception("missing request")
+            ?: throw StepException("missing request")
 
         val selectedCredentialSet = request.selectedCredentialSet
-            ?: throw Exception("selectedCredentialSet not available")
-
-        Log.d(TAG, "credentialSetId: ${selectedCredentialSet.credentialSetId}")
+            ?: throw StepException("selectedCredentialSet not available")
 
         val credentials = selectedCredentialSet.credentials
         if (credentials.isEmpty()) {
-            throw Exception("selectedCredentialSet has no credentials")
+            throw StepException("selectedCredentialSet has no credentials")
         }
 
         // Use the first credential (for now we support single credential selection)
         val selectedCred = credentials.first()
-        Log.d(TAG, "credentialId: ${selectedCred.credentialId}")
-        Log.d(TAG, "metadata: ${selectedCred.metadata}")
 
         // credentialId is our combo ID (packId~credId)
         val comboId = Registry.idsFromComboId(selectedCred.credentialId)
@@ -292,31 +288,28 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
                 val metadataJson = JSONObject(metadata)
                 metadataJson.optString("dcql_cred_id", "")
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to parse metadata as JSON: $metadata")
+                Log.w(TAG, "failed to parse the credential metadata as JSON")
                 ""
             }
         } else {
             ""
         }
-        Log.d(TAG, "dcqlCredId from metadata: $dcqlCredId")
 
         // TODO: Support requests originating from apps.
         val origin =
             request.callingAppInfo.getOrigin(Registry.defaultTrustedApps)?.substringBefore(":443")
-                ?: throw Exception("unknown origin")
-        Log.d(TAG, "origin: $origin")
+                ?: throw StepException("unknown origin")
 
         return request.credentialOptions.mapNotNull { option ->
             if (option is GetDigitalCredentialOption) {
                 option
             } else {
-                Log.d(TAG, "unsupported option: $option")
+                Log.d(TAG, "unsupported option: ${option.javaClass.name}")
                 null
             }
         }.map { option -> option.requestJson }
             .flatMap { requestJson -> parseOid4vpRequestJson(requestJson) }
             .map { parsed ->
-                Log.d(TAG, "openid4vp request: ${JSONObject(parsed.requestData)}")
                 // Use the extracted dcql_cred_id if we don't have one from the entry metadata
                 val effectiveDcqlCredId = if (dcqlCredId.isEmpty() && parsed.dcqlCredId != null) {
                     parsed.dcqlCredId
@@ -337,26 +330,13 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
 
     @OptIn(ExperimentalDigitalCredentialApi::class)
     private suspend fun respond(request: OpenID4VPRequest) {
-        Log.i(TAG, "  Looking for packId: ${request.credentialPackId}")
-        Log.i(TAG, "  Looking for credentialId: ${request.credentialId}")
-
         val allPacks = CredentialPack.loadPacks(storageManager)
-        Log.i(TAG, "  Found ${allPacks.size} packs in storage:")
-        allPacks.forEach { p ->
-            Log.i(TAG, "    Pack ID: ${p.id()}")
-            p.list().forEach { c ->
-                val m = c.asMsoMdoc()
-                val adminNum = m?.details()?.get("org.iso.18013.5.1")?.find { it.identifier == "administrative_number" }?.value
-                Log.i(TAG, "      Cred ID: ${c.id()}, admin_num: $adminNum")
-            }
-        }
-
         val pack = allPacks.firstOrNull { it.id().toString() == request.credentialPackId }
-        Log.i(TAG, "  Pack found: ${pack != null}")
+        Log.i(TAG, "selected pack found among ${allPacks.size} in storage: ${pack != null}")
 
         val credential = pack?.getCredentialById(request.credentialId)
 
-        val mdoc = credential?.asMsoMdoc() ?: throw Exception("selected credential not found")
+        val mdoc = credential?.asMsoMdoc() ?: throw StepException("selected credential not found")
 
         val responder =
             handleDcApiRequest(
@@ -378,7 +358,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
 
         val consentOutcome = consent.filterNotNull().first()
         val approvedFields = when (consentOutcome) {
-            is ConsentOutcome.Cancelled -> throw Exception("user cancelled on the consent screen")
+            is ConsentOutcome.Cancelled -> throw StepException("user cancelled on the consent screen")
             is ConsentOutcome.Approved -> consentOutcome.approvedFields
         }
         val deviceSigned = deviceSignedElements(responder.getMatch(), origin)
@@ -394,7 +374,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
             allowedAuthenticators = allowedAuthenticators,
         )
         if (!authenticated) {
-            throw Exception("biometric authentication failed")
+            throw StepException("biometric authentication failed")
         }
 
         val openid4vpResponse = responder.respond(KeyManager(), approvedFields, deviceSigned)
@@ -408,8 +388,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
         }
         val response = JSONObject().put("protocol", request.protocol).put("data", data).toString()
 
-        Log.d(TAG, "Legacy: $data")
-        Log.d(TAG, "Modern: $response")
+        Log.d(TAG, "returning the ${request.protocol} response")
 
         val resultData = Intent()
 
@@ -433,6 +412,9 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
         setResult(RESULT_OK, resultData)
         finish()
     }
+
+    /** A failed step of this activity. The [message] is fixed text, so it can be logged. */
+    internal class StepException(message: String) : Exception(message)
 
     private data class OpenID4VPRequest(
         val credentialPackId: String,
@@ -497,7 +479,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
         /**
          * Parsed OID4VP request data from DC API.
          */
-        private data class ParsedOid4vpRequest(
+        internal data class ParsedOid4vpRequest(
             val requestData: String,
             val dcqlCredId: String?,
             val protocol: String
@@ -506,14 +488,13 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
         /**
          * Parse OID4VP request JSON and extract request data.
          */
-        private fun parseOid4vpRequestJson(requestJson: String): List<ParsedOid4vpRequest> {
+        internal fun parseOid4vpRequestJson(requestJson: String): List<ParsedOid4vpRequest> {
             try {
                 val request = JSONObject(requestJson)
-                Log.d(TAG, "request: $request")
-
                 val requests = request.optJSONArray("requests")
 
                 if (requests != null) {
+                    Log.d(TAG, "received ${requests.length()} request(s)")
                     return List(requests.length()) { requests[it] as JSONObject }.mapNotNull {
                         val protocol = it.getString("protocol")
                         if (protocol in SUPPORTED_PROTOCOLS) {
@@ -531,7 +512,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
                                 null
                             }
                         } else {
-                            Log.d(TAG, "unsupported protocol: $protocol")
+                            Log.d(TAG, "skipping a request with an unsupported protocol")
                             null
                         }
                     }
@@ -540,7 +521,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
                 Log.d(TAG, "failed to match request to an expected format")
                 return emptyList()
             } catch (e: Exception) {
-                Log.e(TAG, "an error occurred while parsing the DC-API request", e)
+                Log.e(TAG, "an error occurred while parsing the DC-API request: ${describe(e)}")
                 return emptyList()
             }
         }
@@ -560,10 +541,18 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
                     null
                 }
             } catch (e: Exception) {
-                Log.d(TAG, "could not extract dcql_credential_id: ${e.message}")
+                Log.d(TAG, "could not extract dcql_credential_id: ${describe(e)}")
                 null
             }
         }
+
+        /**
+         * The text to log for [e]: its class, and its message only for a [StepException]. Other
+         * messages can quote the request or the credential (a JSON error contains the parsed
+         * text).
+         */
+        internal fun describe(e: Exception): String =
+            if (e is StepException) "${e.message}" else e.javaClass.name
 
         private const val TAG = "dcapi.Activity"
     }

@@ -1,5 +1,7 @@
 package com.spruceid.sprucekit_mobile
 
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,11 +27,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.spruceid.mobile.sdk.dcapi.Activity as DcApiActivity
+import com.spruceid.mobile.sdk.rs.DcApiException
 import com.spruceid.mobile.sdk.rs.FieldId180137
 import com.spruceid.mobile.sdk.rs.RequestMatch180137
+import com.spruceid.mobile.sdk.rs.VerifierAuthentication
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Activity that handles DC API credential requests from browsers.
@@ -52,13 +59,35 @@ import com.spruceid.mobile.sdk.rs.RequestMatch180137
  *     </intent-filter>
  * </activity>
  * ```
+ *
+ * The trusted verifier roots are the ones the app last stored with
+ * `DcApi.setTrustedVerifierRoots`, read on each request. A verifier that signs its requests with
+ * X.509 (`x509_san_dns`) and does not chain to one of them is shown as unverified, and one that
+ * can't be accepted without a trusted certificate is refused. The texts are the
+ * `sprucekit_dc_api_*` string resources, which an app can override.
  */
 class GetCredentialActivity : DcApiActivity() {
+
+    /** The roots stored by `DcApi.setTrustedVerifierRoots`; needs neither Flutter nor the plugin. */
+    override suspend fun trustedVerifierRoots(): List<String> =
+        storedTrustedVerifierRoots(applicationContext)
+
+    /** The website only gets an unknown error, so tell the user when the verifier was refused. */
+    override fun onRequestFailed(error: Exception) {
+        if (isUntrustedVerifierError(error)) {
+            Toast.makeText(
+                applicationContext,
+                getString(R.string.sprucekit_dc_api_untrusted_verifier),
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
 
     @Composable
     override fun ConsentView(
         match: RequestMatch180137,
         origin: String,
+        verifierAuthentication: VerifierAuthentication,
         onContinue: (List<FieldId180137>) -> Unit,
         onCancel: () -> Unit
     ) {
@@ -89,6 +118,19 @@ class GetCredentialActivity : DcApiActivity() {
                 style = MaterialTheme.typography.bodyMedium,
                 color = Color.Gray
             )
+
+            val unverified = when (verifierAuthentication) {
+                VerifierAuthentication.X509_UNVERIFIED -> true
+                VerifierAuthentication.X509_TRUSTED_CHAIN, VerifierAuthentication.NOT_X509 -> false
+            }
+            if (unverified) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.sprucekit_dc_api_unverified_verifier),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFB45309)
+                )
+            }
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -188,3 +230,15 @@ class GetCredentialActivity : DcApiActivity() {
         }
     }
 }
+
+/**
+ * Whether [error] is the SDK refusing the verifier of an X.509 request: the request is not
+ * signed, its certificate chain is not valid, or the chain does not lead to a trusted root where
+ * one is needed. Cancelling on the consent screen and other failures do not match.
+ */
+internal fun isUntrustedVerifierError(error: Throwable): Boolean =
+    error is DcApiException.UntrustedVerifier
+
+/** Reads the roots in [TrustedVerifierRootsStore] off the main thread. Never throws. */
+internal suspend fun storedTrustedVerifierRoots(context: Context): List<String> =
+    withContext(Dispatchers.IO) { TrustedVerifierRootsStore(context).read() }

@@ -8,9 +8,24 @@ import com.spruceid.mobile.sdk.rs.InProgressRequest180137
 import com.spruceid.mobile.sdk.rs.Mdoc
 import com.spruceid.mobile.sdk.rs.Oid4vp180137
 import com.spruceid.mobile.sdk.rs.RequestMatch180137
+import com.spruceid.mobile.sdk.rs.VerifierAuthentication
+import com.spruceid.mobile.toolkit.KeyStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+
+/** The error for a request overtaken by `initialize`, `cancel` or a newer request. */
+internal const val HANDLER_ENDED_MESSAGE =
+    "The request was cancelled or replaced by a later call"
+
+/** Maps the SDK's verifier authentication to the Pigeon enum. */
+internal fun pigeonMdocVerifierAuthentication(
+    authentication: VerifierAuthentication
+): Oid4vpMdocVerifierAuthentication = when (authentication) {
+    VerifierAuthentication.X509_TRUSTED_CHAIN -> Oid4vpMdocVerifierAuthentication.X509TRUSTED_CHAIN
+    VerifierAuthentication.X509_UNVERIFIED -> Oid4vpMdocVerifierAuthentication.X509UNVERIFIED
+    VerifierAuthentication.NOT_X509 -> Oid4vpMdocVerifierAuthentication.NOT_X509
+}
 
 /**
  * OID4VP mDoc (ISO 18013-7) Pigeon Adapter for Android
@@ -19,7 +34,10 @@ import kotlinx.coroutines.launch
  */
 internal class Oid4vpMdocAdapter(
     private val context: Context,
-    private val credentialPackAdapter: CredentialPackAdapter
+    private val credentialPackAdapter: CredentialPackAdapter,
+    /** Creates the SDK handler from the mDocs, key store and trusted verifier roots. */
+    private val newHandler: (List<Mdoc>, KeyStore, List<String>?) -> Oid4vp180137 =
+        { mdocs, keyStore, trustedVerifierRoots -> Oid4vp180137(mdocs, keyStore, trustedVerifierRoots) }
 ) : Oid4vpMdoc {
 
     // Session state
@@ -28,10 +46,24 @@ internal class Oid4vpMdocAdapter(
     private var matches: List<RequestMatch180137> = emptyList()
     private var keyManager: KeyManager? = null
 
+    /**
+     * Moves on with every `initialize` and `cancel`, and every request on a handler. Work that
+     * started at an earlier value must not install its handler or request. A request without a
+     * handler fails and leaves an `initialize` in progress alone.
+     */
+    private var generation = 0L
+
     override fun initialize(
         credentialPackIds: List<String>,
+        trustedVerifierRoots: List<String>?,
         callback: (Result<Oid4vpMdocResult>) -> Unit
     ) {
+        // Drop the old handler first, so a failed call leaves no handler (with other trusted
+        // verifier roots) in use, and an earlier call that ends later can't install its own.
+        val started = synchronized(this) {
+            cancel()
+            generation
+        }
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 // Get mDoc credentials from packs
@@ -55,17 +87,25 @@ internal class Oid4vpMdocAdapter(
                 val keyMgr = KeyManager()
 
                 // Create the handler
-                val newHandler = Oid4vp180137(mdocs, keyMgr)
+                val newHandler = newHandler(mdocs, keyMgr, trustedVerifierRoots)
 
-                synchronized(this@Oid4vpMdocAdapter) {
-                    this@Oid4vpMdocAdapter.handler = newHandler
-                    this@Oid4vpMdocAdapter.keyManager = keyMgr
+                val current = synchronized(this@Oid4vpMdocAdapter) {
+                    (started == generation).also {
+                        if (it) {
+                            this@Oid4vpMdocAdapter.handler = newHandler
+                            this@Oid4vpMdocAdapter.keyManager = keyMgr
+                        }
+                    }
+                }
+                if (!current) {
+                    callback(Result.success(Oid4vpMdocError("Cancelled or replaced by a later initialize call")))
+                    return@launch
                 }
 
                 callback(Result.success(Oid4vpMdocSuccess("Handler initialized with ${mdocs.size} mDoc(s)")))
             } catch (e: Exception) {
                 Log.e("Oid4vpMdocAdapter", "Failed to initialize handler", e)
-                callback(Result.success(Oid4vpMdocError(e.localizedMessage ?: "Failed to initialize handler")))
+                callback(Result.success(Oid4vpMdocError(oid4vpErrorMessage(e, "Failed to initialize handler"))))
             }
         }
     }
@@ -74,9 +114,13 @@ internal class Oid4vpMdocAdapter(
         url: String,
         callback: (Result<ProcessRequestResult>) -> Unit
     ) {
+        // Taken here, not in the coroutine, so the last call from Dart is the newest request.
+        val (currentHandler, started) = synchronized(this) {
+            if (handler != null) generation++
+            handler to generation
+        }
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val currentHandler = synchronized(this@Oid4vpMdocAdapter) { handler }
                 if (currentHandler == null) {
                     callback(Result.success(ProcessRequestError("Handler not initialized. Call initialize first.")))
                     return@launch
@@ -86,9 +130,19 @@ internal class Oid4vpMdocAdapter(
                 val inProgressRequest = currentHandler.processRequest(url)
                 val requestMatches = inProgressRequest.matches()
 
-                synchronized(this@Oid4vpMdocAdapter) {
-                    this@Oid4vpMdocAdapter.request = inProgressRequest
-                    this@Oid4vpMdocAdapter.matches = requestMatches
+                // A request that was overtaken must not become the active one: the app would
+                // submit to another verifier than the one it shows.
+                val current = synchronized(this@Oid4vpMdocAdapter) {
+                    (started == generation).also {
+                        if (it) {
+                            this@Oid4vpMdocAdapter.request = inProgressRequest
+                            this@Oid4vpMdocAdapter.matches = requestMatches
+                        }
+                    }
+                }
+                if (!current) {
+                    callback(Result.success(ProcessRequestError(HANDLER_ENDED_MESSAGE)))
+                    return@launch
                 }
 
                 if (requestMatches.isEmpty()) {
@@ -120,13 +174,16 @@ internal class Oid4vpMdocAdapter(
 
                 val info = Oid4vpMdocRequestInfo(
                     requestedBy = inProgressRequest.requestedBy(),
-                    matches = matchesData
+                    matches = matchesData,
+                    verifierAuthentication = pigeonMdocVerifierAuthentication(
+                        inProgressRequest.verifierAuthentication()
+                    )
                 )
 
                 callback(Result.success(ProcessRequestSuccess(info)))
             } catch (e: Exception) {
                 Log.e("Oid4vpMdocAdapter", "Failed to process request", e)
-                callback(Result.success(ProcessRequestError(e.localizedMessage ?: "Failed to process request")))
+                callback(Result.success(ProcessRequestError(oid4vpErrorMessage(e, "Failed to process request"))))
             }
         }
     }
@@ -168,13 +225,14 @@ internal class Oid4vpMdocAdapter(
                 )))
             } catch (e: Exception) {
                 Log.e("Oid4vpMdocAdapter", "Failed to submit response", e)
-                callback(Result.success(Oid4vpMdocError(e.localizedMessage ?: "Failed to submit response")))
+                callback(Result.success(Oid4vpMdocError(oid4vpErrorMessage(e, "Failed to submit response"))))
             }
         }
     }
 
     override fun cancel() {
         synchronized(this) {
+            generation++
             handler = null
             request = null
             matches = emptyList()

@@ -157,9 +157,10 @@ class TrustedCertificatesDataStore {
     /// PEM certificates to pass as `trustedVerifierRoots`. `nil` when the
     /// store was read and is empty. If the store can't be read, this returns
     /// `[]` (`getAllCertificates()` returns `[]` on errors). The SDK treats
-    /// both as "no certificate is trusted": an X.509 verifier is then accepted
-    /// only when its response goes to the host its certificate names, and is
-    /// reported as unverified.
+    /// both as "no certificate is trusted": an `x509_san_dns` verifier with a
+    /// valid chain is then accepted only when its response goes to the host its
+    /// certificate names, and is reported as unverified. An `x509_hash`
+    /// verifier and an invalid chain are refused.
     func trustedVerifierRoots() -> [String]? {
         guard let database = getDatabase() else {
             print("\(tableName): database unavailable, trusting no X.509 verifier")

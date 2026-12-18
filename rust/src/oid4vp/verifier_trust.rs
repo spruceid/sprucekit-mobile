@@ -214,7 +214,7 @@ pub(crate) fn parse_trusted_verifier_roots(
 pub(crate) fn check_unverified_x509_request(client_id_scheme: Option<&str>) -> Result<()> {
     match client_id_scheme.filter(|s| is_x509_client_id_scheme(Some(s))) {
         Some(scheme) => Err(UntrustedVerifier(format!(
-            "an {scheme} request must be a signed Request Object that the SDK verifies, and the signature of this request is not checked, so its verifier is not trusted"
+            "an {scheme} request must be a signed Request Object that the SDK verifies, and this request is not signed or its signature is not checked, so its verifier is not trusted"
         ))
         .into()),
         None => Ok(()),

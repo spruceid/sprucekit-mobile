@@ -3,6 +3,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:sprucekit_mobile/sprucekit_mobile.dart';
 
 import '../widgets/selective_disclosure_fields.dart';
+import '../widgets/verifier_roots.dart';
 
 /// Demo screen for the OID4VP mDoc (ISO 18013-7) presentation flow
 class Oid4vpMdocDemo extends StatefulWidget {
@@ -113,7 +114,9 @@ class _Oid4vpMdocDemoState extends State<Oid4vpMdocDemo> {
 
     try {
       // Initialize with the mDL pack
-      final initResult = await _oid4vpMdoc.initialize([_packId!]);
+      final initResult = await _oid4vpMdoc.initialize([
+        _packId!,
+      ], trustedVerifierRoots: await VerifierRootsStore.load());
 
       if (initResult is Oid4vpMdocError) {
         setState(() {
@@ -242,6 +245,7 @@ class _Oid4vpMdocDemoState extends State<Oid4vpMdocDemo> {
       appBar: AppBar(
         title: const Text('OID4VP mDoc Demo'),
         actions: [
+          const VerifierRootsAction(),
           if (_requestInfo != null)
             IconButton(
               icon: const Icon(Icons.refresh),
@@ -388,23 +392,22 @@ class _Oid4vpMdocDemoState extends State<Oid4vpMdocDemo> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        if (_requestInfo!.requestedBy != null)
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Verifier Request',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 8),
-                  Text('Requested by: ${_requestInfo!.requestedBy}'),
-                ],
-              ),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Verifier Request',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 8),
+                _buildVerifierHeader(),
+              ],
             ),
           ),
+        ),
         const SizedBox(height: 16),
         Text(
           'Select a credential to present:',
@@ -429,6 +432,23 @@ class _Oid4vpMdocDemoState extends State<Oid4vpMdocDemo> {
     );
   }
 
+  /// The verifier's name and how it was authenticated. The banner says whether
+  /// the name is verified; an unverified one is the host the response goes to.
+  Widget _buildVerifierHeader() {
+    final info = _requestInfo!;
+    final state = mdocVerifierState(info.verifierAuthentication);
+    final requestedBy = info.requestedBy;
+    final name = requestedBy == null ? null : verifierName(requestedBy);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (name != null) Text('Requested by: $name'),
+        const SizedBox(height: 8),
+        VerifierAuthenticationBanner(state: state),
+      ],
+    );
+  }
+
   Widget _buildFieldSelector() {
     final match = _requestInfo!.matches[_selectedMatchIndex!];
     final genericFields = match.requestedFields
@@ -438,13 +458,15 @@ class _Oid4vpMdocDemoState extends State<Oid4vpMdocDemo> {
     return SafeArea(
       child: Column(
         children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            child: _buildVerifierHeader(),
+          ),
           Expanded(
             child: SelectiveDisclosureFieldsList(
               fields: genericFields,
               selectedIds: _selectedFieldIds,
-              title: _requestInfo!.requestedBy != null
-                  ? 'From: ${_requestInfo!.requestedBy}'
-                  : 'Select fields to share:',
+              title: 'Select fields to share:',
               onFieldToggled: (id, isSelected) {
                 setState(() {
                   if (isSelected) {

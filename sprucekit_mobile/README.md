@@ -96,6 +96,38 @@ flutter:
     enable-swift-package-manager: false
 ```
 
+## Reader authentication (mDL presentation)
+
+A reader can sign its request with a reader certificate (ISO 18013-5 9.1.4).
+To check that signature, pass the reader CA certificates you trust, PEM
+encoded, when you start the presentation:
+
+```dart
+await MdlPresentation().initializeQrPresentation(
+  packId,
+  credentialId,
+  readerTrustAnchors: [readerCaPem],
+);
+```
+
+`initializeNfcPresentation` takes the same parameter. The SDK ships no reader
+CA certificates: per ISO 18013-5 9.3.3 they come from the issuing authority.
+A certificate that does not parse makes the presentation fail to start.
+
+The `selectingNamespaces` update carries the result next to `itemsRequests`:
+
+| Field | Meaning |
+|---|---|
+| `readerAuthentication` | `valid`: the request is signed by a reader certificate that chains to one of your trust anchors. `invalid`: the request is signed, but the signature or the chain did not verify. `unchecked`: the reader did not sign the request, or you gave no trust anchors. |
+| `readerName` | The common name of the reader certificate. Null unless `readerAuthentication` is `valid`. |
+| `readerAuthenticationErrors` | Why the result is not `valid`, for logs and support. Do not show it as the reader's identity. |
+
+The result is informational. The SDK does not remove requested items when the
+reader is not authenticated, because ISO 18013-5 7.2.1 does not allow an mDL
+to require reader authentication for mandatory data elements. The wallet
+decides what to show, for example a warning for an `invalid` or `unchecked`
+reader.
+
 ## NFC tap-to-share (Android)
 
 `MdlPresentation.initializeNfcPresentation` presents an mDL after a reader
@@ -143,7 +175,8 @@ the same AID make Android show a chooser on every tap.
 ### Service description strings
 
 Android shows the service description in the AID chooser. The plugin ships
-English defaults. Override them in your app's `res/values-xx/strings.xml`:
+English defaults. Override them in your app's `res/values/strings.xml`, and
+add `res/values-xx/strings.xml` for other languages:
 
 ```xml
 <string name="sprucekit_nfc_hce_service_desc">Share a mobile document with a tap</string>
@@ -180,3 +213,80 @@ the same as `available`. `initializeNfcPresentation` returns an error with the
 reason in words when the value is not `available`.
 A phone that leaves the reader before the handover finishes stays armed, so
 the user taps again without a restart.
+
+## Verifier authentication
+
+A verifier that signs its requests with an X.509 certificate (the
+`x509_san_dns` and `x509_hash` Client Identifier Prefixes) is authenticated
+only when its certificate chains to a CA certificate the wallet trusts. Pass
+those CA certificates as PEM strings when you set up the holder:
+
+```dart
+final roots = [caPem]; // '-----BEGIN CERTIFICATE-----…'
+
+await Oid4vp().createHolder(packIds, trustedDids, keyId, null,
+    trustedVerifierRoots: roots);
+await Oid4vpMdoc().initialize(packIds, trustedVerifierRoots: roots);
+```
+
+- An entry may hold several certificates.
+- Null or an empty list means that no certificate is trusted.
+- An entry that is empty or is not a PEM certificate fails the call with an
+  `Oid4vpError` or `Oid4vpMdocError`, and no holder or handler is left set
+  up. Each call replaces the previous holder or handler, also when it fails.
+
+Each accepted request reports how the verifier was authenticated, in
+`PermissionRequestInfo.verifierAuthentication` (`handleAuthorizationRequest`)
+and `Oid4vpMdocRequestInfo.verifierAuthentication` (`processRequest`):
+
+| Value | Meaning | What the wallet shows |
+|---|---|---|
+| `x509TrustedChain` | The certificate chains to one of the trusted roots. | The verifier's name as authenticated. |
+| `x509Unverified` | X.509, but the certificate does not chain to a trusted root, or no roots were given. The request was accepted only because the response goes to the host the certificate names. | The verifier as unverified, named by the host its response goes to, not by its client ID: `domain`, or for `Oid4vpMdoc` the host after the prefix in `requestedBy`. |
+| `notX509` | Another Client Identifier Prefix. This value does not judge it. | What the wallet shows for that prefix. |
+
+A request the wallet refuses is an error result
+(`HandleAuthRequestError`, `ProcessRequestError`), and nothing is sent to
+the verifier. An `x509_hash` request is refused without a trusted chain;
+with one, it may send its response to any `response_uri`. An `x509_san_dns`
+request is refused when its `response_uri` host is not the host its client ID
+names, whether or not its chain is trusted.
+
+### Digital Credentials API (Android)
+
+The system starts `GetCredentialActivity` without Flutter, so it can't get
+the roots from Dart when a website calls. Store them with
+`DcApi.setTrustedVerifierRoots` on every app start, before the rest of the
+DC API setup, with the same list:
+
+```dart
+final result = await DcApi().setTrustedVerifierRoots(roots);
+if (result is DcApiError) {
+  // Not stored; the activity keeps the list it had.
+}
+```
+
+- Each call replaces the whole stored list. An empty list clears it.
+- The certificates are checked first. An entry that is empty or not a PEM
+  certificate returns `DcApiError`, and the stored list stays as it was.
+- `DcApiSuccess` means the list is stored, in the app's private storage,
+  outside Android backups.
+- The activity reads the list on each request. A root removed in an app
+  update stays trusted there until the app has run this call once.
+- On iOS the call checks the list in the same way and stores nothing: the
+  iOS extension handles ISO 18013-7 Annex C requests, which don't use these
+  roots.
+
+Over the DC API the response goes to the calling website. An `x509_san_dns`
+request with a trusted chain is accepted from any of its `expected_origins`;
+without one, every expected origin must be on the host its client ID names.
+
+Without stored roots, `GetCredentialActivity` trusts no verifier
+certificate. Its consent screen notes an unverified verifier, and a toast
+tells the user when the SDK refused the verifier of an X.509 request. Override the texts in your app's `res/values/strings.xml`, and add
+`res/values-xx/strings.xml` for other languages:
+
+```xml
+<string name="sprucekit_dc_api_unverified_verifier">Unverified verifier: its certificate does not chain to a trusted root.</string>
+<string name="sprucekit_dc_api_untrusted_verifier">Nothing was shared: the verifier\'s certificate is not trusted.</string>
+```

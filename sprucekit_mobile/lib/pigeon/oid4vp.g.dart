@@ -112,6 +112,26 @@ enum Oid4vpVersion {
   draft13,
 }
 
+/// How the holder authenticated the verifier of a request.
+///
+/// - [x509TrustedChain] The verifier uses an X.509 Client Identifier Prefix
+///   (`x509_san_dns`, `x509_hash`; draft 18 `x509_san_dns`, `x509_san_uri`)
+///   and its certificate chain leads to one of the `trustedVerifierRoots`
+///   given to `createHolder`. Only in this case may the verifier's name be
+///   shown as authenticated.
+/// - [x509Unverified] The verifier uses an X.509 prefix, but its chain does
+///   not lead to a trusted root (or no roots were given). The request was
+///   accepted only because the response goes to the host its certificate
+///   names (OID4VP 1.0 §5.9.3). Treat the verifier as unauthenticated: name
+///   it by the host its response goes to, not by its `clientId`.
+/// - [notX509] Any other Client Identifier Prefix, which this value does not
+///   judge.
+enum Oid4vpVerifierAuthentication {
+  x509TrustedChain,
+  x509Unverified,
+  notX509,
+}
+
 /// Options for creating the permission response
 class ResponseOptions {
   ResponseOptions({
@@ -344,6 +364,7 @@ class PermissionRequestInfo {
     this.purpose,
     required this.isMultiCredentialSelection,
     required this.isMultiCredentialMatching,
+    required this.verifierAuthentication,
   });
 
   String? clientId;
@@ -356,6 +377,11 @@ class PermissionRequestInfo {
 
   bool isMultiCredentialMatching;
 
+  /// How the verifier was authenticated. Show [clientId] as the verifier's
+  /// authenticated name only for
+  /// [Oid4vpVerifierAuthentication.x509TrustedChain].
+  Oid4vpVerifierAuthentication verifierAuthentication;
+
   List<Object?> _toList() {
     return <Object?>[
       clientId,
@@ -363,6 +389,7 @@ class PermissionRequestInfo {
       purpose,
       isMultiCredentialSelection,
       isMultiCredentialMatching,
+      verifierAuthentication,
     ];
   }
 
@@ -377,6 +404,7 @@ class PermissionRequestInfo {
       purpose: result[2] as String?,
       isMultiCredentialSelection: result[3]! as bool,
       isMultiCredentialMatching: result[4]! as bool,
+      verifierAuthentication: result[5]! as Oid4vpVerifierAuthentication,
     );
   }
 
@@ -389,7 +417,7 @@ class PermissionRequestInfo {
     if (identical(this, other)) {
       return true;
     }
-    return _deepEquals(clientId, other.clientId) && _deepEquals(domain, other.domain) && _deepEquals(purpose, other.purpose) && _deepEquals(isMultiCredentialSelection, other.isMultiCredentialSelection) && _deepEquals(isMultiCredentialMatching, other.isMultiCredentialMatching);
+    return _deepEquals(clientId, other.clientId) && _deepEquals(domain, other.domain) && _deepEquals(purpose, other.purpose) && _deepEquals(isMultiCredentialSelection, other.isMultiCredentialSelection) && _deepEquals(isMultiCredentialMatching, other.isMultiCredentialMatching) && _deepEquals(verifierAuthentication, other.verifierAuthentication);
   }
 
   @override
@@ -753,41 +781,44 @@ class _PigeonCodec extends StandardMessageCodec {
     }    else if (value is Oid4vpVersion) {
       buffer.putUint8(129);
       writeValue(buffer, value.index);
-    }    else if (value is ResponseOptions) {
+    }    else if (value is Oid4vpVerifierAuthentication) {
       buffer.putUint8(130);
-      writeValue(buffer, value.encode());
-    }    else if (value is RequestedFieldData) {
+      writeValue(buffer, value.index);
+    }    else if (value is ResponseOptions) {
       buffer.putUint8(131);
       writeValue(buffer, value.encode());
-    }    else if (value is PresentableCredentialKey) {
+    }    else if (value is RequestedFieldData) {
       buffer.putUint8(132);
       writeValue(buffer, value.encode());
-    }    else if (value is PresentableCredentialData) {
+    }    else if (value is PresentableCredentialKey) {
       buffer.putUint8(133);
       writeValue(buffer, value.encode());
-    }    else if (value is PermissionRequestInfo) {
+    }    else if (value is PresentableCredentialData) {
       buffer.putUint8(134);
       writeValue(buffer, value.encode());
-    }    else if (value is Oid4vpSuccess) {
+    }    else if (value is PermissionRequestInfo) {
       buffer.putUint8(135);
       writeValue(buffer, value.encode());
-    }    else if (value is Oid4vpError) {
+    }    else if (value is Oid4vpSuccess) {
       buffer.putUint8(136);
       writeValue(buffer, value.encode());
-    }    else if (value is HandleAuthRequestSuccess) {
+    }    else if (value is Oid4vpError) {
       buffer.putUint8(137);
       writeValue(buffer, value.encode());
-    }    else if (value is HandleAuthRequestError) {
+    }    else if (value is HandleAuthRequestSuccess) {
       buffer.putUint8(138);
       writeValue(buffer, value.encode());
-    }    else if (value is CredentialQueryGroupData) {
+    }    else if (value is HandleAuthRequestError) {
       buffer.putUint8(139);
       writeValue(buffer, value.encode());
-    }    else if (value is CredentialRequirementData) {
+    }    else if (value is CredentialQueryGroupData) {
       buffer.putUint8(140);
       writeValue(buffer, value.encode());
-    }    else if (value is DynamicOfferData) {
+    }    else if (value is CredentialRequirementData) {
       buffer.putUint8(141);
+      writeValue(buffer, value.encode());
+    }    else if (value is DynamicOfferData) {
+      buffer.putUint8(142);
       writeValue(buffer, value.encode());
     } else {
       super.writeValue(buffer, value);
@@ -801,28 +832,31 @@ class _PigeonCodec extends StandardMessageCodec {
         final value = readValue(buffer) as int?;
         return value == null ? null : Oid4vpVersion.values[value];
       case 130:
-        return ResponseOptions.decode(readValue(buffer)!);
+        final value = readValue(buffer) as int?;
+        return value == null ? null : Oid4vpVerifierAuthentication.values[value];
       case 131:
-        return RequestedFieldData.decode(readValue(buffer)!);
+        return ResponseOptions.decode(readValue(buffer)!);
       case 132:
-        return PresentableCredentialKey.decode(readValue(buffer)!);
+        return RequestedFieldData.decode(readValue(buffer)!);
       case 133:
-        return PresentableCredentialData.decode(readValue(buffer)!);
+        return PresentableCredentialKey.decode(readValue(buffer)!);
       case 134:
-        return PermissionRequestInfo.decode(readValue(buffer)!);
+        return PresentableCredentialData.decode(readValue(buffer)!);
       case 135:
-        return Oid4vpSuccess.decode(readValue(buffer)!);
+        return PermissionRequestInfo.decode(readValue(buffer)!);
       case 136:
-        return Oid4vpError.decode(readValue(buffer)!);
+        return Oid4vpSuccess.decode(readValue(buffer)!);
       case 137:
-        return HandleAuthRequestSuccess.decode(readValue(buffer)!);
+        return Oid4vpError.decode(readValue(buffer)!);
       case 138:
-        return HandleAuthRequestError.decode(readValue(buffer)!);
+        return HandleAuthRequestSuccess.decode(readValue(buffer)!);
       case 139:
-        return CredentialQueryGroupData.decode(readValue(buffer)!);
+        return HandleAuthRequestError.decode(readValue(buffer)!);
       case 140:
-        return CredentialRequirementData.decode(readValue(buffer)!);
+        return CredentialQueryGroupData.decode(readValue(buffer)!);
       case 141:
+        return CredentialRequirementData.decode(readValue(buffer)!);
+      case 142:
         return DynamicOfferData.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
@@ -852,14 +886,25 @@ class Oid4vp {
   /// @param trustedDids List of trusted DIDs for verification
   /// @param keyId The key identifier for signing (will create if doesn't exist)
   /// @param contextMap Optional JSON-LD context map
-  Future<Oid4vpResult> createHolder(List<String> credentialPackIds, List<String> trustedDids, String keyId, Map<String, String>? contextMap) async {
+  /// @param trustedVerifierRoots PEM CA certificates of the verifiers to
+  ///   trust for requests signed with X.509 (`x509_san_dns`, `x509_hash`).
+  ///   An entry may hold several certificates. Null or empty means that no
+  ///   certificate is trusted: an `x509_san_dns` request is then accepted only
+  ///   when its response goes to the host its certificate names, and is
+  ///   reported as [Oid4vpVerifierAuthentication.x509Unverified]; an
+  ///   `x509_hash` request is refused. An entry that is empty or is not a PEM
+  ///   certificate fails with an [Oid4vpError], and no holder is left set up.
+  ///
+  /// Each call replaces the holder and ends the current session, also when it
+  /// fails.
+  Future<Oid4vpResult> createHolder(List<String> credentialPackIds, List<String> trustedDids, String keyId, Map<String, String>? contextMap, {List<String>? trustedVerifierRoots, }) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.sprucekit_mobile.Oid4vp.createHolder$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[credentialPackIds, trustedDids, keyId, contextMap]);
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[credentialPackIds, trustedDids, keyId, contextMap, trustedVerifierRoots]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
 
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
@@ -880,7 +925,12 @@ class Oid4vp {
   ///   selected — and never consumes a single-use `request_uri` on a wrong-version
   ///   fetch. Supplying both [Oid4vpVersion.draft13] and [Oid4vpVersion.draft18]
   ///   is rejected.
-  /// @return HandleAuthRequestResult with matching credentials on success
+  /// @return HandleAuthRequestResult with matching credentials on success. A
+  ///   request the holder refuses, for example an X.509 verifier whose
+  ///   certificate is not trusted, is a [HandleAuthRequestError] and nothing
+  ///   is sent to the verifier. So is a request that is still being handled
+  ///   when a newer one, `createHolder`, `cancel` or `denyPermission` is
+  ///   called.
   Future<HandleAuthRequestResult> handleAuthorizationRequest(String url, List<Oid4vpVersion> supportedVersions) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.sprucekit_mobile.Oid4vp.handleAuthorizationRequest$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(

@@ -6,6 +6,7 @@ import android.content.Context
 import android.util.Log
 import androidx.annotation.RequiresPermission
 import com.spruceid.mobile.sdk.ble.BleConnectionStateMachineInstanceType
+import com.spruceid.mobile.sdk.ble.PreSessionController
 import com.spruceid.mobile.sdk.ble.Transport
 import com.spruceid.mobile.sdk.rs.CentralClientDetails
 import com.spruceid.mobile.sdk.rs.CryptoCurveUtils
@@ -52,6 +53,9 @@ class IsoMdlPresentation(
     val context: Context,
     /// If null, defaults to Dual for QR and Central for NFC
     val mode: PresentationMode? = null,
+    /// PEM-encoded reader CA certificates to authenticate the reader's request against
+    /// (ISO/IEC 18013-5 9.1.4). If null or empty, reader authentication is reported as unchecked.
+    val readerTrustAnchors: List<String>? = null,
 ) {
     private var uuidCentral: UUID = UUID.randomUUID()
     private var uuidPeripheral: UUID = UUID.randomUUID()
@@ -65,10 +69,28 @@ class IsoMdlPresentation(
 
     lateinit var deviceEngagementData: DeviceEngagementData
 
-    // Track which mode successfully connected first
+    // Track which mode established the session
     @Volatile
     private var connectedMode: String? = null
     private val connectionLock = Any()
+
+    /**
+     * Peripheral server mode: a central that fails before the session is established is dropped
+     * and the holder keeps advertising, with an engagement timeout and a cap on failed attempts.
+     * Each drop is reported as a `centralDropped` update (`count`, `reason`).
+     */
+    private val preSession = PreSessionController(
+        transport = { peripheralTransport?.dropCentral() },
+        events = object : PreSessionController.Events {
+            override fun update(state: Map<String, Any>) {
+                callback.update(state)
+            }
+
+            override fun end(error: Exception) {
+                endSession(error)
+            }
+        },
+    )
 
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     fun initialize(presentationData: CredentialPresentData = CredentialPresentData.Qr()) {
@@ -84,7 +106,7 @@ class IsoMdlPresentation(
             }
             is CredentialPresentData.Nfc -> {
                 this.uuidCentral = UUID.fromString(presentationData.negotiatedCarrierInfo.getUuid())
-                Log.d("IsoMdlPresentation", "Negotiated BLE via NFC. (UUID: ${presentationData.negotiatedCarrierInfo.getUuid()})")
+                Log.d("IsoMdlPresentation", "Negotiated BLE via NFC")
                 deviceEngagementData = DeviceEngagementData.Nfc(presentationData.negotiatedCarrierInfo)
                 if(finalizedMode == null) {
                     finalizedMode = PresentationMode.CENTRAL_ONLY
@@ -100,16 +122,16 @@ class IsoMdlPresentation(
             var psd: PeripheralServerDetails? = null
             when (finalizedMode) {
                 PresentationMode.CENTRAL_ONLY -> {
-                    Log.d("IsoMdlPresentation", "Initializing Central-only mode (UUID: $uuidCentral)")
+                    Log.d("IsoMdlPresentation", "Initializing Central-only mode")
                     ccd = CentralClientDetails(uuidCentral.toString())
                 }
                 PresentationMode.PERIPHERAL_ONLY -> {
-                    Log.d("IsoMdlPresentation", "Initializing Peripheral-only mode (UUID: $uuidPeripheral)")
+                    Log.d("IsoMdlPresentation", "Initializing Peripheral-only mode")
                     psd = PeripheralServerDetails(uuidPeripheral.toString(), null)
                 }
                 PresentationMode.DUAL_MODE -> {
                     // Per ISO 18013-5: Advertise both modes in QR code for maximum compatibility
-                    Log.d("IsoMdlPresentation", "Initializing dual-mode presentation (Central UUID: $uuidCentral, Peripheral UUID: $uuidPeripheral)")
+                    Log.d("IsoMdlPresentation", "Initializing dual-mode presentation")
                     ccd = CentralClientDetails(uuidCentral.toString())
                     psd = PeripheralServerDetails(uuidPeripheral.toString(), null)
                 }
@@ -120,6 +142,7 @@ class IsoMdlPresentation(
                 ccd,
                 psd,
                 deviceEngagementData,
+                readerTrustAnchors,
             )
 
             // Only trigger the `engagingQRCode` state for QR - NFC stays at default state, waiting for BT connection
@@ -142,14 +165,14 @@ class IsoMdlPresentation(
             }
 
         } catch (e: Error) {
-            Log.e("IsoMdlPresentation.initialize", e.toString())
+            Log.e("IsoMdlPresentation.initialize", e.javaClass.name)
             this.callback.error(Exception(e.message, e))
         }
     }
 
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     private fun startPeripheralTransport() {
-        Log.d("IsoMdlPresentation", "Starting Peripheral transport (advertising with UUID: $uuidPeripheral)")
+        Log.d("IsoMdlPresentation", "Starting Peripheral transport (advertising)")
         // Use "server" type for peripheral to get separate state machine instance
         peripheralTransport = Transport(this.bluetoothManager, context, stateMachineType = BleConnectionStateMachineInstanceType.SERVER)
         peripheralTransport!!.initialize(
@@ -159,13 +182,14 @@ class IsoMdlPresentation(
             "Peripheral",
             session!!.getBleIdent(),
             { data -> onDataReceived("Peripheral", data) },
-            callback
+            callback,
+            peripheralCentralListener = preSession,
         )
     }
 
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     private fun startCentralTransport() {
-        Log.d("IsoMdlPresentation", "Starting Central transport (scanning for UUID: $uuidCentral)")
+        Log.d("IsoMdlPresentation", "Starting Central transport (scanning)")
         // Use "default" type for central to get separate state machine instance
         centralTransport = Transport(this.bluetoothManager, context, stateMachineType = BleConnectionStateMachineInstanceType.CLIENT)
         centralTransport!!.initialize(
@@ -180,47 +204,52 @@ class IsoMdlPresentation(
     }
 
     private fun onDataReceived(mode: String, data: ByteArray): Boolean {
-        val shouldProcess = synchronized(connectionLock) {
-            // First data received wins - terminate the other mode (if in DUAL_MODE)
-            if (connectedMode == null) {
-                connectedMode = mode
-                Log.d("IsoMdlPresentation", "Connection established via $mode mode")
-
-                // Terminate the unused transport
-                try {
-                    when (mode) {
-                        "Central" -> {
-                            Log.d("IsoMdlPresentation", "Terminating unused Peripheral transport")
-                            peripheralTransport?.terminate()
-                            peripheralTransport = null
-                        }
-                        "Peripheral" -> {
-                            Log.d("IsoMdlPresentation", "Terminating unused Central transport")
-                            centralTransport?.terminate()
-                            centralTransport = null
-                        }
-                        else -> {
-                            Log.w("IsoMdlPresentation", "Unknown mode: $mode")
-                        }
-                    }
-                } catch (e: Exception) {
-                    Log.w("IsoMdlPresentation", "Error terminating unused transport: ${e.message}")
-                }
-                true // Process this data
-            } else if (connectedMode == mode) {
-                true // Already connected via this mode, process data
-            } else {
-                // This shouldn't happen, but log it if it does
+        // Serialized, so that in DUAL_MODE only one request is handled at a time.
+        synchronized(connectionLock) {
+            if (connectedMode != null && connectedMode != mode) {
                 Log.w("IsoMdlPresentation", "Received data from $mode but already connected via $connectedMode - ignoring")
-                false // Don't process
+                return false
             }
+            return handleRequest(mode, data)
         }
+    }
 
-        // Forward data to the handler if we should process it
-        if (shouldProcess) {
-            return updateRequestData(data)
+    /**
+     * The session is established via [mode]: terminate the other transport. This waits for
+     * establishment rather than the first data, so that a central that fails before the session
+     * is established does not take the other mode down with it.
+     */
+    private fun establishedVia(mode: String) {
+        if (connectedMode != null) return
+        connectedMode = mode
+        Log.d("IsoMdlPresentation", "Connection established via $mode mode")
+        try {
+            when (mode) {
+                "Central" -> {
+                    Log.d("IsoMdlPresentation", "Terminating unused Peripheral transport")
+                    peripheralTransport?.terminate()
+                    peripheralTransport = null
+                }
+                "Peripheral" -> {
+                    Log.d("IsoMdlPresentation", "Terminating unused Central transport")
+                    centralTransport?.terminate()
+                    centralTransport = null
+                }
+                else -> {
+                    Log.w("IsoMdlPresentation", "Unknown mode: $mode")
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("IsoMdlPresentation", "Error terminating unused transport: ${e.javaClass.name}")
         }
-        return true;
+    }
+
+    /** End the session: terminate both transports and report [error]. */
+    private fun endSession(error: Exception) {
+        preSession.stop()
+        this.centralTransport?.terminate()
+        this.peripheralTransport?.terminate()
+        this.callback.error(error)
     }
 
     /**
@@ -251,32 +280,35 @@ class IsoMdlPresentation(
             activeTransport?.send(response)
                 ?: throw IllegalStateException("Active transport is null")
         } catch (e: Error) {
-            Log.e("CredentialsViewModel.submitNamespaces", e.toString())
+            Log.e("IsoMdlPresentation.submitNamespaces", e.javaClass.name)
             this.callback.update(mapOf(Pair("error", e.toString())))
             throw e
         }
     }
 
     fun terminate() {
+        preSession.stop()
         // Terminate both transports
         try {
             centralTransport?.terminate()
             centralTransport = null
         } catch (e: Exception) {
-            Log.w("IsoMdlPresentation", "Error terminating central transport: ${e.message}")
+            Log.w("IsoMdlPresentation", "Error terminating central transport: ${e.javaClass.name}")
         }
 
         try {
             peripheralTransport?.terminate()
             peripheralTransport = null
         } catch (e: Exception) {
-            Log.w("IsoMdlPresentation", "Error terminating peripheral transport: ${e.message}")
+            Log.w("IsoMdlPresentation", "Error terminating peripheral transport: ${e.javaClass.name}")
         }
 
         connectedMode = null
     }
 
-    fun updateRequestData(data: ByteArray): Boolean {
+    fun updateRequestData(data: ByteArray): Boolean = handleRequest(connectedMode, data)
+
+    private fun handleRequest(mode: String?, data: ByteArray): Boolean {
         // TODO: Assuming a termination code after receiving items feels like a hack
         if (this.itemsRequests.isNotEmpty()) {
             Log.d("IsoMdlPresentation", "Ignoring subsequent message (${data.size} bytes) - request already processed")
@@ -288,18 +320,38 @@ class IsoMdlPresentation(
             return false;
         }
 
-        try {
-            this.itemsRequests = session!!.handleRequest(data)
-            this.callback.update(mapOf(Pair("selectNamespaces", this.itemsRequests)))
-            // Return a callback providing the verifier / reader's common name requesting the data
-            this.callback.update(mapOf(Pair("readerName", session!!.readerName())))
+        // The engagement timeout and a disconnect can end the session or drop this central while
+        // the request is processed. The attempt lets the guard discard such a result.
+        val attempt = if (mode == "Peripheral") preSession.currentAttempt else null
+        val requests = try {
+            session!!.handleRequest(data)
         } catch (e: RequestException) {
-            Log.e("IsoMdlPresentation", "Error handling request: ${e.message}", e)
-            // Close connection on error
-            this.centralTransport?.terminate()
-            this.peripheralTransport?.terminate()
-            this.callback.error(e)
+            Log.e("IsoMdlPresentation", "Error handling request: ${e.javaClass.name}")
+            if (mode == "Peripheral") {
+                // Drops the central and keeps advertising, or ends the session.
+                preSession.requestFailed(e, attempt)
+            } else {
+                endSession(e)
+            }
+            return true;
         }
+
+        if (!preSession.established(attempt)) {
+            Log.w("IsoMdlPresentation", "Discarding a request: its central was dropped or the session ended")
+            return true;
+        }
+        this.itemsRequests = requests
+        mode?.let { establishedVia(it) }
+        // One update, so a consumer never sees the request without the reader's identity.
+        // `readerName` is the verified common name, or "Unknown Reader" unless
+        // `readerAuthentication.status` is VALID.
+        this.callback.update(
+            mapOf(
+                Pair("selectNamespaces", this.itemsRequests),
+                Pair("readerName", session!!.readerName()),
+                Pair("readerAuthentication", session!!.readerAuthentication()),
+            )
+        )
         return true;
     }
 }

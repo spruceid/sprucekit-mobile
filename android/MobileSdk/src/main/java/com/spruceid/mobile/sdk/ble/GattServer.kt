@@ -6,7 +6,6 @@ import android.annotation.SuppressLint
 import android.bluetooth.*
 import android.content.Context
 import android.os.Build
-import com.spruceid.mobile.sdk.byteArrayToHex
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.*
@@ -81,11 +80,13 @@ class GattServer(
 
     private var characteristicState: BluetoothGattCharacteristic? = null
     private var characteristicClient2Server: BluetoothGattCharacteristic? = null
-    private var characteristicServer2Client: BluetoothGattCharacteristic? = null
+    internal var characteristicServer2Client: BluetoothGattCharacteristic? = null
     private var characteristicIdent: BluetoothGattCharacteristic? = null
     private var characteristicL2CAP: BluetoothGattCharacteristic? = null
 
-    private var mtu = 0
+    // Negotiated ATT MTU per device address, guarded by queueLock. Several devices can be
+    // connected at once; the current central's MTU applies (see [currentMtu]).
+    private val mtus = mutableMapOf<String, Int>()
     private var usingL2CAP = config.useL2CAP != BleConfiguration.L2CAPMode.NEVER
 
     @Volatile
@@ -130,6 +131,7 @@ class GattServer(
 
                 if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     synchronized(heldLinks) { heldLinks.remove(device.address) }
+                    synchronized(queueLock) { mtus.remove(device.address) }
                 }
 
                 if (newState == BluetoothProfile.STATE_DISCONNECTED
@@ -158,13 +160,7 @@ class GattServer(
                             characteristic.uuid.equals(characteristicIdentUuid))
                 ) {
 
-                    logger.d(
-                        "Sending value: ${
-                            byteArrayToHex(
-                                identValue!!
-                            )
-                        }"
-                    )
+                    logger.d("Sending the ident value: ${identValue?.size} bytes")
                     try {
                         gattServer!!.sendResponse(
                             device,
@@ -267,6 +263,11 @@ class GattServer(
                             callback.onPeerConnected()
                         }
                     } else if (value[0].toInt() == 0x02) {
+                        if (currentConnection == null && !isReaderServer) {
+                            // No central started, so there is no session to end.
+                            logger.i("Ignoring END (0x02) from ${device.address}: no central started")
+                            return
+                        }
                         callback.onTransportSpecificSessionTermination()
                     } else {
                         callback.onError(Error("Invalid byte ${value[0]} for state characteristic"))
@@ -343,7 +344,7 @@ class GattServer(
                     // The final chunk's message was already assembled and delivered above; a
                     // within-MTU intermediate chunk simply proceeds. Only a malformed chunk is an
                     // error. See [classifyClient2ServerChunk] for the framing rules (unit-tested).
-                    when (val chunk = classifyClient2ServerChunk(value[0].toInt(), value.size, mtu)) {
+                    when (val chunk = classifyClient2ServerChunk(value[0].toInt(), value.size, currentMtu())) {
                         Client2ServerChunk.Final, Client2ServerChunk.Intermediate -> {}
                         is Client2ServerChunk.Invalid -> {
                             callback.onError(Error(chunk.message))
@@ -417,7 +418,7 @@ class GattServer(
             }
 
             override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
-                this@GattServer.setMtu(mtu)
+                this@GattServer.setMtu(device, mtu)
                 logger.i("Negotiated MTU changed to $mtu for ${device.address}.")
             }
 
@@ -541,6 +542,7 @@ class GattServer(
 
         // GATT-based chunked transfer
         synchronized(queueLock) {
+            var mtu = currentMtu()
             if (mtu == 0) {
                 logger.w("MTU not negotiated, defaulting to ${config.defaultMtu}. Performance will suffer.")
                 mtu = config.defaultMtu
@@ -809,6 +811,70 @@ class GattServer(
         }
     }
 
+    /**
+     * Drop the current central but keep the server and its service, so that another central can
+     * connect and write State `0x01`. Used in the Holder role for a central that failed before a
+     * session was established (see [PreSessionGuard]).
+     *
+     * The link is released, the receive and send buffers are cleared, and an L2CAP channel from
+     * that central is closed. The L2CAP server keeps listening.
+     */
+    fun dropCurrentCentral() {
+        val device = currentConnection ?: return
+        currentConnection = null
+        logger.i("Dropping central ${device.address}")
+
+        clearCentralState()
+
+        synchronized(heldLinks) { heldLinks.remove(device.address) }
+        try {
+            gattServer?.cancelConnection(device)
+        } catch (error: SecurityException) {
+            logger.w("Could not release the link to ${device.address}: ${error.message}")
+        }
+    }
+
+    /**
+     * Get ready for another central after the current one disconnected, so that the server and
+     * its service stay up. Used in the Holder role when the disconnect came before a session was
+     * established (see [PreSessionGuard]).
+     *
+     * Clears what the disconnected central left behind, as [dropCurrentCentral] does: a partial
+     * message in the receive buffer, the send queue, and its L2CAP channel. The L2CAP server
+     * keeps listening. Does nothing if another central already wrote State `0x01`.
+     */
+    fun clearAfterPeerDisconnected() {
+        if (currentConnection != null) return
+        logger.i("Clearing the disconnected central's state")
+        clearCentralState()
+    }
+
+    /**
+     * Clear the receive and send buffers and close the current L2CAP channel, then accept the
+     * next L2CAP connection. Called once the central they belong to is gone.
+     */
+    private fun clearCentralState() {
+        clearBuffers()
+        synchronized(queueLock) {
+            writeIsOutstanding = false
+        }
+
+        val socket = l2capSocket
+        if (socket != null) {
+            l2capSocket = null
+            try {
+                socket.close()
+            } catch (e: IOException) {
+                logger.i("Error closing the previous central's L2CAP socket: ${e.message}")
+            }
+            if (usingL2CAP && l2capServerSocket != null) {
+                threadPool.launchIO {
+                    acceptL2CAPConnection()
+                }
+            }
+        }
+    }
+
     /** Hold the link to [device] once. See [heldLinks]. */
     private fun holdLink(device: BluetoothDevice) {
         val server = gattServer ?: return
@@ -832,8 +898,13 @@ class GattServer(
     }
 
     fun reset() {
+        synchronized(queueLock) { mtus.clear() }
+        clearBuffers()
+    }
+
+    /** Clear the receive and send buffers. The negotiated MTUs stay. */
+    private fun clearBuffers() {
         synchronized(queueLock) {
-            mtu = 0
             writingQueueTotalChunks = 0
             writingQueue.clear()
         }
@@ -845,11 +916,17 @@ class GattServer(
         transferStartTime = 0
     }
 
-    private fun setMtu(mtu: Int) {
+    private fun setMtu(device: BluetoothDevice, mtu: Int) {
         synchronized(queueLock) {
-            this.mtu = min(mtu, config.preferredMtu)
-            logger.d("MTU set to ${this.mtu} (requested: $mtu, max: ${config.preferredMtu})")
+            val effective = min(mtu, config.preferredMtu)
+            mtus[device.address] = effective
+            logger.d("MTU set to $effective (requested: $mtu, max: ${config.preferredMtu})")
         }
+    }
+
+    /** The current central's negotiated MTU, or 0 if it has not negotiated one. */
+    private fun currentMtu(): Int = synchronized(queueLock) {
+        currentConnection?.let { mtus[it.address] } ?: 0
     }
 
     /**
@@ -1007,8 +1084,11 @@ class GattServer(
     @SuppressLint("DefaultLocale")
     private fun readL2CAPData() {
         val buffer = ByteArray(L2CAP_BUFFER_SIZE)
+        // The socket this thread reads. If its central is dropped, [l2capSocket] changes and
+        // nothing more from it is delivered.
+        val socket = l2capSocket
         val inputStream = try {
-            l2capSocket?.inputStream
+            socket?.inputStream
         } catch (e: IOException) {
             callback.onError(Error("Failed to get L2CAP input stream: ${e.message}"))
             return
@@ -1026,7 +1106,7 @@ class GattServer(
         var firstDataTime: Long = 0  // Track when first data arrived for accurate timing
 
         try {
-            while (!Thread.currentThread().isInterrupted && l2capSocket?.isConnected == true) {
+            while (!Thread.currentThread().isInterrupted && socket?.isConnected == true && l2capSocket === socket) {
                 // Use available() to check if data is ready without blocking indefinitely
                 if (inputStream.available() > 0) {
                     val bytesRead =
@@ -1079,7 +1159,7 @@ class GattServer(
                             }
 
                             logger.i("L2CAP message complete: ${message.size} bytes")
-                            callback.onMessageReceived(message)
+                            if (l2capSocket === socket) callback.onMessageReceived(message)
                             messageBuffer.reset()
                         }
                     }
@@ -1098,7 +1178,7 @@ class GattServer(
             Thread.currentThread().interrupt()
             logger.i("L2CAP read thread interrupted")
         } catch (e: IOException) {
-            if (!Thread.currentThread().isInterrupted) {
+            if (!Thread.currentThread().isInterrupted && l2capSocket === socket) {
                 callback.onError(Error("L2CAP read error: ${e.message}"))
             }
         } finally {
@@ -1124,7 +1204,7 @@ class GattServer(
                 }
 
                 logger.i("L2CAP final message: ${message.size} bytes")
-                callback.onMessageReceived(message)
+                if (l2capSocket === socket) callback.onMessageReceived(message)
             }
             logger.i("L2CAP read thread ending")
         }

@@ -2,6 +2,20 @@ import Foundation
 import SpruceIDMobileSdk
 import SpruceIDMobileSdkRs
 
+/// The error for a request overtaken by `initialize`, `cancel` or a newer request.
+let handlerEndedMessage = "The request was cancelled or replaced by a later call"
+
+/// Maps the SDK's verifier authentication to the Pigeon enum.
+func pigeonMdocVerifierAuthentication(
+    _ authentication: VerifierAuthentication
+) -> Oid4vpMdocVerifierAuthentication {
+    switch authentication {
+    case .x509TrustedChain: return .x509TrustedChain
+    case .x509Unverified: return .x509Unverified
+    case .notX509: return .notX509
+    }
+}
+
 /// OID4VP mDoc (ISO 18013-7) Pigeon Adapter for iOS
 ///
 /// Handles OpenID for Verifiable Presentation with mDoc credentials
@@ -15,6 +29,13 @@ class Oid4vpMdocAdapter: Oid4vpMdoc {
     private var request: InProgressRequest180137?
     private var matches: [RequestMatch180137] = []
     private var keyManager: DeviceKeyStore?
+    /// Moves on with every `initialize` and `cancel`, and every request on a handler. Work that
+    /// started at an earlier value must not install its handler or request. A request without a
+    /// handler fails and leaves an `initialize` in progress alone.
+    private var generation = 0
+    /// Called in `processRequest` after the request was processed and before it is stored.
+    /// Tests use it to end the handler at that point.
+    var requestStartedHook: (() -> Void)?
 
     init(credentialPackAdapter: CredentialPackAdapter) {
         self.credentialPackAdapter = credentialPackAdapter
@@ -22,8 +43,12 @@ class Oid4vpMdocAdapter: Oid4vpMdoc {
 
     func initialize(
         credentialPackIds: [String],
+        trustedVerifierRoots: [String]?,
         completion: @escaping (Result<Oid4vpMdocResult, any Error>) -> Void
     ) {
+        // Drop the old handler first, so a failed call leaves no handler (with other trusted
+        // verifier roots) in use, and an earlier call that ends later can't install its own.
+        let started = clearHandler()
         Task {
             do {
                 // Get mDoc credentials from packs
@@ -48,17 +73,25 @@ class Oid4vpMdocAdapter: Oid4vpMdoc {
                 // Create the handler
                 let newHandler = try Oid4vp180137(
                     credentials: mdocs,
-                    keystore: keyMgr
+                    keystore: keyMgr,
+                    trustedVerifierRoots: trustedVerifierRoots
                 )
 
                 lock.lock()
-                self.handler = newHandler
-                self.keyManager = keyMgr
+                let current = started == generation
+                if current {
+                    self.handler = newHandler
+                    self.keyManager = keyMgr
+                }
                 lock.unlock()
+                guard current else {
+                    completion(.success(Oid4vpMdocError(message: "Cancelled or replaced by a later initialize call")))
+                    return
+                }
 
                 completion(.success(Oid4vpMdocSuccess(message: "Handler initialized with \(mdocs.count) mDoc(s)")))
             } catch {
-                completion(.success(Oid4vpMdocError(message: error.localizedDescription)))
+                completion(.success(Oid4vpMdocError(message: oid4vpErrorMessage(error))))
             }
         }
     }
@@ -67,21 +100,35 @@ class Oid4vpMdocAdapter: Oid4vpMdoc {
         url: String,
         completion: @escaping (Result<ProcessRequestResult, any Error>) -> Void
     ) {
+        // Taken here, not in the task, so the last call from Dart is the newest request.
+        lock.lock()
+        let currentHandler = self.handler
+        if currentHandler != nil {
+            generation += 1
+        }
+        let started = generation
+        lock.unlock()
         Task {
             do {
-                lock.lock()
-                guard let handler = self.handler else {
-                    lock.unlock()
+                guard let handler = currentHandler else {
                     completion(.success(ProcessRequestError(message: "Handler not initialized. Call initialize first.")))
                     return
                 }
-                lock.unlock()
 
                 // Process the request
                 let inProgressRequest = try await handler.processRequest(url: url)
                 let requestMatches = inProgressRequest.matches()
 
+                requestStartedHook?()
+
+                // A request that was overtaken must not become the active one: the app would
+                // submit to another verifier than the one it shows.
                 lock.lock()
+                guard started == generation else {
+                    lock.unlock()
+                    completion(.success(ProcessRequestError(message: handlerEndedMessage)))
+                    return
+                }
                 self.request = inProgressRequest
                 self.matches = requestMatches
                 lock.unlock()
@@ -115,12 +162,14 @@ class Oid4vpMdocAdapter: Oid4vpMdoc {
 
                 let info = Oid4vpMdocRequestInfo(
                     requestedBy: inProgressRequest.requestedBy(),
-                    matches: matchesData
+                    matches: matchesData,
+                    verifierAuthentication: pigeonMdocVerifierAuthentication(
+                        inProgressRequest.verifierAuthentication())
                 )
 
                 completion(.success(ProcessRequestSuccess(info: info)))
             } catch {
-                completion(.success(ProcessRequestError(message: error.localizedDescription)))
+                completion(.success(ProcessRequestError(message: oid4vpErrorMessage(error))))
             }
         }
     }
@@ -162,17 +211,26 @@ class Oid4vpMdocAdapter: Oid4vpMdoc {
                     redirectUrl: redirectUrl
                 )))
             } catch {
-                completion(.success(Oid4vpMdocError(message: error.localizedDescription)))
+                completion(.success(Oid4vpMdocError(message: oid4vpErrorMessage(error))))
             }
         }
     }
 
     func cancel() throws {
+        clearHandler()
+    }
+
+    /// Clears the handler and its state, and ends the setup or request in progress. Returns the
+    /// new generation.
+    @discardableResult
+    private func clearHandler() -> Int {
         lock.lock()
+        defer { lock.unlock() }
+        generation += 1
         handler = nil
         request = nil
         matches = []
         keyManager = nil
-        lock.unlock()
+        return generation
     }
 }
