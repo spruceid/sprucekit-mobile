@@ -46,6 +46,16 @@ internal class DcApiAdapter(
         // Icon file name in the app's assets folder (e.g., "icon.ico")
         // Apps must provide this file in: android/app/src/main/assets/
         private const val DEFAULT_ICON = "icon.ico"
+
+        /**
+         * Prefix of the scope that holds the DC API copies, and that [ActiveScope] holds. The
+         * app's own packs are never under it, so removing a copy never removes one of them.
+         */
+        private const val COPY_SCOPE_PREFIX = "dcapi-"
+
+        private fun copyScope(scope: String): String = "$COPY_SCOPE_PREFIX$scope"
+
+        private fun isCopyScope(scope: String): Boolean = scope.startsWith(COPY_SCOPE_PREFIX)
     }
 
     override fun syncCredentialsToAppGroup(
@@ -70,7 +80,7 @@ internal class DcApiAdapter(
         this@DcApiAdapter.registry = registry
 
         // The DC API activity loads the packs from StorageManager, under the active scope, so it
-        // only ever sees the signed in user's packs. Once the app uses a scope, a missing one
+        // only ever sees the signed in user's copies. Once the app uses a scope, a missing one
         // means no user: clear the picker and copy nothing.
         val scope = ActiveScope.get(context)
         if (scope == null && ActiveScope.isRequired(context)) {
@@ -88,9 +98,10 @@ internal class DcApiAdapter(
             Log.w(TAG, "${packIds.size - nativePacks.size} packs were not found")
         }
 
-        // Copies under the scope that are not in the new set go first, since a removal also
-        // removes the credentials that a new copy then saves again.
-        if (scope != null) removeCopies(scope, keep = nativePacks.map { it.id() }.toSet())
+        // Copies that are not in the new set go first.
+        if (scope != null && isCopyScope(scope)) {
+            removeCopies(scope, keep = nativePacks.map { it.id() }.toSet())
+        }
         for (pack in nativePacks) {
             try {
                 pack.save(storageManager, scope)
@@ -155,16 +166,17 @@ internal class DcApiAdapter(
         // A scope change takes the previous user's credentials out of the picker and removes
         // their copies, in the same step, so no register can run in between.
         val previous = ActiveScope.get(context)
-        if (previous != null && previous != scope) {
+        val next = scope?.let(::copyScope)
+        if (previous != null && previous != next) {
             val registry = registry
                 ?: Registry(application, DEFAULT_ICON, walletName = "Wallet").also {
                     this@DcApiAdapter.registry = it
                 }
             registry.register(emptyList())
             registeredCredentials.clear()
-            removeCopies(previous, keep = emptySet())
+            if (isCopyScope(previous)) removeCopies(previous, keep = emptySet())
         }
-        ActiveScope.set(context, scope)
+        ActiveScope.set(context, next)
         DcApiSuccess(message = null)
     }
 
@@ -192,16 +204,10 @@ internal class DcApiAdapter(
         }
     }
 
-    /** Removes the copies under [scope] whose pack is not in [keep]. */
+    /** Removes the copies under [scope] not in [keep]. Credentials another pack lists stay. */
     private suspend fun removeCopies(scope: String, keep: Set<java.util.UUID>) {
-        for (stale in CredentialPack.loadPacks(storageManager, scope)) {
-            if (stale.id() in keep) continue
-            try {
-                stale.remove(storageManager, scope)
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to remove the copy of pack ${stale.id()}", e)
-            }
-        }
+        val removed = CredentialPack.removeKeepingSharedCredentials(storageManager, scope, keep)
+        Log.d(TAG, "Removed $removed DC API copies")
     }
 
     override fun getRegisteredCredentials(): List<RegisteredCredentialInfo> {

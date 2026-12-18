@@ -24,6 +24,14 @@ class DcApiAdapter: DcApi {
 
     private static let appGroupIdKey = "com.spruceid.sprucekit_mobile.dcapi.appGroupId"
 
+    /// Prefix of the scope that holds the DC API copies, and that `DcApiActiveScope` holds. The
+    /// app's own packs are never under it, so removing a copy never removes one of them.
+    private static let copyScopePrefix = "dcapi-"
+
+    private static func copyScope(_ scope: String) -> String { "\(copyScopePrefix)\(scope)" }
+
+    private static func isCopyScope(_ scope: String) -> Bool { scope.hasPrefix(copyScopePrefix) }
+
     init(credentialPackAdapter: CredentialPackAdapter) {
         self.credentialPackAdapter = credentialPackAdapter
     }
@@ -48,7 +56,7 @@ class DcApiAdapter: DcApi {
         // Info.plist.
         serial(completion, failure: "Failed to register credentials") { [self] in
             // The DC API extension loads the packs from the App Group, under the active scope, so
-            // it only ever sees the signed in user's packs. Once the app uses a scope, a missing
+            // it only ever sees the signed in user's copies. Once the app uses a scope, a missing
             // one means no user: clear the picker and copy nothing.
             let appGroupId = activeAppGroupId()
             let scope = DcApiActiveScope.get(appGroupId: appGroupId)
@@ -63,15 +71,16 @@ class DcApiAdapter: DcApi {
                 print("DcApiAdapter: \(packIds.count - packs.count) packs were not found")
             }
 
-            // Copies under the scope that are not in the new set go first, since a removal also
-            // removes the credentials that a new copy then saves again.
+            // Copies that are not in the new set go first.
             if let appGroupId, let scope {
                 let storageManager = StorageManager(appGroupId: appGroupId)
-                await removeCopies(
-                    storageManager: storageManager,
-                    scope: scope,
-                    keep: Set(packs.map { $0.id })
-                )
+                if Self.isCopyScope(scope) {
+                    await removeCopies(
+                        storageManager: storageManager,
+                        scope: scope,
+                        keep: Set(packs.map { $0.id })
+                    )
+                }
                 for pack in packs {
                     do {
                         try await pack.save(storageManager: storageManager, scope: scope)
@@ -136,16 +145,19 @@ class DcApiAdapter: DcApi {
             }
             // A scope change takes the previous user's credentials out of the picker and removes
             // their copies, in the same step, so no register can run in between.
-            if let previous = DcApiActiveScope.get(appGroupId: appGroupId), previous != scope {
+            let next = scope.map(Self.copyScope)
+            if let previous = DcApiActiveScope.get(appGroupId: appGroupId), previous != next {
                 try await replaceRegistrations(keeping: [])
                 setRegistered([])
-                await removeCopies(
-                    storageManager: StorageManager(appGroupId: appGroupId),
-                    scope: previous,
-                    keep: []
-                )
+                if Self.isCopyScope(previous) {
+                    await removeCopies(
+                        storageManager: StorageManager(appGroupId: appGroupId),
+                        scope: previous,
+                        keep: []
+                    )
+                }
             }
-            guard DcApiActiveScope.set(scope, appGroupId: appGroupId) else {
+            guard DcApiActiveScope.set(next, appGroupId: appGroupId) else {
                 return DcApiError(message: "Cannot open the defaults of App Group \(appGroupId)")
             }
             // registerCredentials copies the packs to this App Group.
@@ -234,28 +246,20 @@ class DcApiAdapter: DcApi {
         #endif
     }
 
-    /// Removes the copies under scope whose pack is not in keep.
+    /// Removes the copies under scope not in keep. Credentials another pack lists stay.
     private func removeCopies(
         storageManager: StorageManager,
         scope: String,
         keep: Set<UUID>
     ) async {
-        let stored: [SpruceIDMobileSdk.CredentialPack]
         do {
-            stored = try await SpruceIDMobileSdk.CredentialPack.loadAll(
+            try await SpruceIDMobileSdk.CredentialPack.removeKeepingSharedCredentials(
                 storageManager: storageManager,
-                scope: scope
+                scope: scope,
+                keep: keep
             )
         } catch {
-            print("DcApiAdapter: failed to load the copies: \(error)")
-            return
-        }
-        for pack in stored where !keep.contains(pack.id) {
-            do {
-                try await pack.remove(storageManager: storageManager, scope: scope)
-            } catch {
-                print("DcApiAdapter: failed to remove the copy of pack \(pack.id): \(error)")
-            }
+            print("DcApiAdapter: failed to remove the copies: \(error)")
         }
     }
 }

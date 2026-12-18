@@ -5,9 +5,9 @@ import android.content.Context
 /**
  * The storage scope that DC API presentations read credential packs from.
  *
- * The app sets it to the scope it saves the signed in user's packs under, and clears it when no
- * user is signed in. [Activity] loads packs only under this scope, so a presentation can never
- * offer the credentials of another account on the device.
+ * The app sets it to the scope of the signed in user's packs, or of their DC API copies, and
+ * clears it when no user is signed in. [Activity] loads packs only under this scope, so a
+ * presentation can never offer the credentials of another account on the device.
  *
  * The first [set] call makes the scope required: from then on, [Activity] refuses every request
  * while no scope is set. An app that never calls [set] keeps loading the packs saved without a

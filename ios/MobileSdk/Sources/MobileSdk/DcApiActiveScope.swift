@@ -2,10 +2,11 @@ import Foundation
 
 /// The storage scope that DC API presentations read credential packs from.
 ///
-/// The app sets it to the scope it saves the signed in user's packs under, and clears it when no
-/// user is signed in. The DC API extension runs in its own process, so the value lives in the
-/// App Group shared with the app. An extension that loads only `CredentialPack.loadAll(storageManager:scope:)`
-/// under this scope never offers the credentials of another account on the device.
+/// The app sets it to the scope of the signed in user's packs, or of their DC API copies, and
+/// clears it when no user is signed in. The DC API extension runs in its own process, so the value
+/// lives in the App Group shared with the app. An extension that loads only
+/// `CredentialPack.loadAll(storageManager:scope:)` under this scope never offers the credentials of
+/// another account on the device.
 ///
 /// The first `set` call makes the scope required: from then on, no scope means that no user is
 /// signed in, and the extension should refuse every request. An app that never calls `set` keeps

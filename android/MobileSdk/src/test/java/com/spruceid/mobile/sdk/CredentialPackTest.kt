@@ -318,4 +318,80 @@ class CredentialPackTest {
         assertEquals(1, removed)
         assertTrue(storage.entries.isEmpty())
     }
+
+    @Test
+    fun removeKeepingSharedCredentialsKeepsTheCredentialsOfThePacksOfTheApp() {
+        // DC API copies that share their credentials with the app's packs.
+        val unscopedCopy = UUID.randomUUID()
+        val scopedCopy = UUID.randomUUID()
+        val unscoped = UUID.randomUUID()
+        val scoped = UUID.randomUUID()
+        val storage = FakeStorage(
+            mutableMapOf(
+                "user-dcapi-a-CredentialPack:$unscopedCopy" to
+                    packBytes(unscopedCopy, listOf("unscoped", "orphan")),
+                "user-dcapi-a-CredentialPack:$scopedCopy" to packBytes(scopedCopy, listOf("scoped")),
+                "CredentialPack:$unscoped" to packBytes(unscoped, listOf("unscoped")),
+                "user-a-CredentialPack:$scoped" to packBytes(scoped, listOf("scoped")),
+            )
+        )
+        val deleted = mutableListOf<String>()
+
+        val removed = runBlocking {
+            CredentialPack.removeKeepingSharedCredentials(storage, "dcapi-a", emptySet()) {
+                deleted += it
+            }
+        }
+
+        assertEquals(2, removed)
+        assertEquals(listOf("orphan"), deleted)
+        assertEquals(
+            setOf("CredentialPack:$unscoped", "user-a-CredentialPack:$scoped"),
+            storage.entries.keys,
+        )
+    }
+
+    @Test
+    fun removeKeepingSharedCredentialsKeepsThePacksToKeep() {
+        val kept = UUID.randomUUID()
+        val stale = UUID.randomUUID()
+        val storage = FakeStorage(
+            mutableMapOf(
+                "user-dcapi-a-CredentialPack:$kept" to packBytes(kept, listOf("shared", "kept")),
+                "user-dcapi-a-CredentialPack:$stale" to packBytes(stale, listOf("shared", "stale")),
+            )
+        )
+        val deleted = mutableListOf<String>()
+
+        val removed = runBlocking {
+            CredentialPack.removeKeepingSharedCredentials(storage, "dcapi-a", setOf(kept)) {
+                deleted += it
+            }
+        }
+
+        assertEquals(1, removed)
+        assertEquals(listOf("stale"), deleted)
+        assertEquals(setOf("user-dcapi-a-CredentialPack:$kept"), storage.entries.keys)
+    }
+
+    @Test
+    fun removeKeepingSharedCredentialsKeepsEveryCredentialWhenAnotherPackCannotBeRead() {
+        val copy = UUID.randomUUID()
+        val unscoped = UUID.randomUUID()
+        val storage = FakeStorage(
+            mutableMapOf("user-dcapi-a-CredentialPack:$copy" to packBytes(copy, listOf("orphan"))),
+            undecryptable = setOf("CredentialPack:$unscoped"),
+        )
+        val deleted = mutableListOf<String>()
+
+        val removed = runBlocking {
+            CredentialPack.removeKeepingSharedCredentials(storage, "dcapi-a", emptySet()) {
+                deleted += it
+            }
+        }
+
+        assertEquals(1, removed)
+        assertEquals(emptyList<String>(), deleted)
+        assertTrue(storage.entries.isEmpty())
+    }
 }

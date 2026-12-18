@@ -338,10 +338,10 @@ class DcApi {
   ///
   /// The call replaces the whole registered set on Android and iOS, and an
   /// empty [packIds] clears it. Once the app has called [setActiveScope], the
-  /// packs are copied under the active scope for the DC API activity
-  /// (Android) or extension (iOS, in the App Group), and copies under that
-  /// scope that are not in [packIds] are removed. Keep no packs of your own
-  /// under that scope in that storage.
+  /// packs are copied, under a scope derived from the active scope, for the DC
+  /// API activity (Android) or extension (iOS, in the App Group), and the copies
+  /// not in [packIds] are removed. The packs that the app saves with
+  /// `CredentialPack.savePack`, and their credentials, are never removed.
   ///
   /// @param packIds List of credential pack IDs containing mDocs to register
   /// @param walletName Optional name to display for the wallet in credential selection UI
@@ -392,20 +392,24 @@ class DcApi {
 
   /// Set the storage scope that DC API presentations read credentials from
   ///
-  /// Call it with the scope the app saves its credential packs under when a
-  /// user signs in, and with null when no user is signed in.
+  /// Call it with the signed in user's scope, such as the scope the app saves
+  /// that user's credential packs under, when a user signs in, and with null
+  /// when no user is signed in.
   ///
-  /// A change of scope clears the registered set and removes the copies under
-  /// the previous scope, on Android and iOS, so clearing the scope on sign out
-  /// is enough to take the user's credentials out. Calls to this method and
+  /// The DC API copies that [registerCredentials] makes live under a copy
+  /// scope derived from [scope], never under [scope] itself. A change of scope
+  /// clears the registered set and removes the copies of the previous scope,
+  /// on Android and iOS, so clearing the scope on sign out is enough to take
+  /// the user's credentials out of the DC API. The app's own packs, and the
+  /// credentials they list, stay. Calls to this method and
   /// [registerCredentials] run one at a time.
   ///
-  /// On Android the DC API activity loads packs only under this scope. The
-  /// first call makes the scope required: from then on, while no scope is
-  /// set, the activity refuses every request and [registerCredentials]
-  /// clears the registered set and copies nothing.
+  /// On Android the DC API activity loads packs only under the copy scope of
+  /// this scope. The first call makes the scope required: from then on, while
+  /// no scope is set, the activity refuses every request and
+  /// [registerCredentials] clears the registered set and copies nothing.
   ///
-  /// On iOS the scope is written to the App Group [appGroupId], where the
+  /// On iOS the copy scope is written to the App Group [appGroupId], where the
   /// extension reads it with `DcApiActiveScope`, and [registerCredentials]
   /// copies the packs to that App Group. While no scope is set,
   /// [registerCredentials] clears the registered set and copies nothing, as
