@@ -695,6 +695,27 @@ public class CredentialPack {
         )
     }
 
+    /// Removes the CredentialPacks under scope whose id is not in keep.
+    ///
+    /// Unlike `remove(storageManager:scope:)`, a credential that another stored pack lists, under
+    /// any scope, stays, and ID Provider registrations are not changed. If another pack cannot be
+    /// read, every credential stays.
+    ///
+    /// - Parameter scope: When nil, removes only packs saved without a scope.
+    /// - Returns: The number of packs removed.
+    @discardableResult
+    public static func removeKeepingSharedCredentials(
+        storageManager: StorageManagerInterface,
+        scope: String?,
+        keep: Set<UUID> = []
+    ) async throws -> Int {
+        try await CredentialPackContents.removeKeepingSharedCredentials(
+            storageManager: storageManager,
+            scope: scope,
+            keep: keep
+        )
+    }
+
     /// The loaded credentials' ids, then the ids of those that could not be loaded.
     private func intoContents() -> CredentialPackContents {
         var seen = Set<Uuid>()
@@ -880,6 +901,68 @@ public struct CredentialPackContents {
             return !key.hasPrefix("user-")
         }
         return true
+    }
+
+    /// Whether key is the key of a CredentialPack, under any scope or none.
+    private static func isPackKey(_ key: String) -> Bool {
+        key.hasPrefix(basePrefix) || (key.hasPrefix("user-") && key.contains("-\(basePrefix)"))
+    }
+
+    /// See `CredentialPack.removeKeepingSharedCredentials(storageManager:scope:keep:)`.
+    static func removeKeepingSharedCredentials(
+        storageManager: StorageManagerInterface,
+        scope: String?,
+        keep: Set<UUID>
+    ) async throws -> Int {
+        let keys = try await storageManager.list()
+        let prefix = Self.storagePrefix(scope: scope)
+        let keptKeys = Set(keep.map { Self.storageKey(id: $0, scope: scope) })
+        let removedKeys = keys.filter { key in
+            Self.matches(key: key, prefix: prefix, scope: scope) && !keptKeys.contains(key)
+        }
+        if removedKeys.isEmpty { return 0 }
+        let removedKeySet = Set(removedKeys)
+
+        var keepEveryCredential = false
+        var otherCredentials = Set<Uuid>()
+        for key in keys where !removedKeySet.contains(key) && Self.isPackKey(key) {
+            do {
+                guard var bytes = try await storageManager.get(key: key) else { continue }
+                defer { bytes.zeroize() }
+                otherCredentials.formUnion(try CredentialPackContents(fromBytes: bytes).credentials)
+            } catch {
+                try rethrowIfCancelled(error)
+                keepEveryCredential = true
+            }
+        }
+
+        let vdcCollection = VdcCollection(engine: storageManager)
+        for key in removedKeys {
+            var credentials: [Uuid] = []
+            do {
+                if var bytes = try await storageManager.get(key: key) {
+                    defer { bytes.zeroize() }
+                    credentials = try CredentialPackContents(fromBytes: bytes).credentials
+                }
+            } catch {
+                try rethrowIfCancelled(error)
+            }
+            if !keepEveryCredential {
+                for credential in credentials where !otherCredentials.contains(credential) {
+                    do {
+                        try await vdcCollection.delete(id: credential)
+                    } catch {
+                        print("failed to remove Credential '\(credential)' from the VdcCollection")
+                    }
+                }
+            }
+            do {
+                try await storageManager.remove(key: key)
+            } catch {
+                throw CredentialPackError.removing(reason: error)
+            }
+        }
+        return removedKeys.count
     }
 
     public func save(storageManager: StorageManagerInterface, scope: String? = nil) async throws {

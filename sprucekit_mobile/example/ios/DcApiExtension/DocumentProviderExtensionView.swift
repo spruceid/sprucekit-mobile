@@ -212,14 +212,20 @@ private func isUserCancellation(_ error: Error) -> Bool {
 
 // MARK: - Credential Loading
 
-/// Loads credentials from StorageManager using App Group
+/// Loads credentials from StorageManager using App Group, under the active scope that the app
+/// sets with `DcApi.setActiveScope`. Once the app uses a scope, no scope means no user, and
+/// nothing is offered.
 private func loadCredentialsAsync() async throws -> [ParsedCredential] {
     guard let groupId = appGroupId else {
         return []
     }
 
+    let scope = DcApiActiveScope.get(appGroupId: groupId)
+    if scope == nil && DcApiActiveScope.isRequired(appGroupId: groupId) {
+        return []
+    }
     let storageManager = StorageManager(appGroupId: groupId)
-    let credentialPacks = try await CredentialPack.loadAll(storageManager: storageManager)
+    let credentialPacks = try await CredentialPack.loadAll(storageManager: storageManager, scope: scope)
 
     return credentialPacks.flatMap { $0.list() }
 }

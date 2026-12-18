@@ -624,6 +624,95 @@ class CredentialPack {
         }
 
         /**
+         * Removes every CredentialPack saved without a scope.
+         *
+         * Credentials are shared between packs by id, so a credential that a scoped pack still
+         * lists stays in storage. Only the unscoped packs and the credentials no scoped pack
+         * uses are removed. If a scoped pack cannot be read, every credential stays, since that
+         * pack could list any of them.
+         *
+         * @return The number of packs removed.
+         */
+        suspend fun removeUnscoped(storage: StorageManagerInterface): Int =
+            removeKeepingSharedCredentials(storage, scope = null)
+
+        internal suspend fun removeUnscoped(
+            storage: StorageManagerInterface,
+            deleteCredential: suspend (Uuid) -> Unit,
+        ): Int = removeKeepingSharedCredentials(storage, null, emptySet(), deleteCredential)
+
+        /**
+         * Removes the CredentialPacks under [scope] whose id is not in [keep].
+         *
+         * Unlike [remove], a credential that another stored pack lists, under any scope, stays.
+         * If another pack cannot be read, every credential stays.
+         *
+         * @param scope When null, removes only packs saved without a scope.
+         * @return The number of packs removed.
+         */
+        suspend fun removeKeepingSharedCredentials(
+            storage: StorageManagerInterface,
+            scope: String?,
+            keep: Set<UUID> = emptySet(),
+        ): Int {
+            val vdcCollection = VdcCollection(storage)
+            return removeKeepingSharedCredentials(storage, scope, keep) { vdcCollection.delete(it) }
+        }
+
+        internal suspend fun removeKeepingSharedCredentials(
+            storage: StorageManagerInterface,
+            scope: String?,
+            keep: Set<UUID>,
+            deleteCredential: suspend (Uuid) -> Unit,
+        ): Int {
+            val keys = storage.list()
+            val prefix = CredentialPackContents.storagePrefix(scope)
+            val keptKeys = keep.map { CredentialPackContents.storageKey(it, scope) }.toSet()
+            val removedKeys = keys.filter {
+                CredentialPackContents.matches(it, prefix, scope) && it !in keptKeys
+            }
+            if (removedKeys.isEmpty()) return 0
+            val removedKeySet = removedKeys.toSet()
+
+            var keepEveryCredential = false
+            val otherCredentials = mutableSetOf<Uuid>()
+            for (key in keys) {
+                if (key in removedKeySet || !CredentialPackContents.isPackKey(key)) continue
+                try {
+                    storage.get(key)?.let { otherCredentials += CredentialPackContents(it).credentials }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    keepEveryCredential = true
+                }
+            }
+
+            for (key in removedKeys) {
+                val credentials = try {
+                    storage.get(key)?.let { CredentialPackContents(it).credentials } ?: emptyList()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emptyList()
+                }
+                if (!keepEveryCredential) {
+                    for (credential in credentials) {
+                        if (credential in otherCredentials) continue
+                        try {
+                            deleteCredential(credential)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w("sprucekit", "failed to remove a credential: ${e.javaClass.name}")
+                        }
+                    }
+                }
+                storage.remove(key)
+            }
+            return removedKeys.size
+        }
+
+        /**
          * Loads a single CredentialPack by id under the given scope.
          *
          * @param scope Must match the scope used at save time.
@@ -686,6 +775,11 @@ class CredentialPackContents {
             if (scope == null && key.startsWith("user-")) return false
             return true
         }
+
+        /** Whether [key] is the key of a CredentialPack, under any scope or none. */
+        internal fun isPackKey(key: String): Boolean =
+            key.startsWith(STORAGE_PREFIX) ||
+                (key.startsWith("user-") && key.contains("-$STORAGE_PREFIX"))
     }
 
     val id: UUID

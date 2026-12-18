@@ -8,12 +8,29 @@ import IdentityDocumentServices
 
 /// DC API Adapter for iOS
 ///
-/// Handles registering mDoc credentials with iOS IdentityDocumentProvider (iOS 26+)
+/// Handles registering mDoc credentials with iOS IdentityDocumentProvider (iOS 26+), and the
+/// copies that the DC API extension reads from the App Group.
 class DcApiAdapter: DcApi {
 
     private let credentialPackAdapter: CredentialPackAdapter
     private var registeredCredentials: [String: RegisteredCredentialInfo] = [:]
     private let lock = NSLock()
+
+    /// Registrations, copies and scope change together: a register that reads the scope must
+    /// not interleave with a scope change, or it could put a departed user's credentials back.
+    /// Each call waits for the one before it.
+    private var lastCall: Task<Void, Never>?
+    private let callLock = NSLock()
+
+    private static let appGroupIdKey = "com.spruceid.sprucekit_mobile.dcapi.appGroupId"
+
+    /// Prefix of the scope that holds the DC API copies, and that `DcApiActiveScope` holds. The
+    /// app's own packs are never under it, so removing a copy never removes one of them.
+    private static let copyScopePrefix = "dcapi-"
+
+    private static func copyScope(_ scope: String) -> String { "\(copyScopePrefix)\(scope)" }
+
+    private static func isCopyScope(_ scope: String) -> Bool { scope.hasPrefix(copyScopePrefix) }
 
     init(credentialPackAdapter: CredentialPackAdapter) {
         self.credentialPackAdapter = credentialPackAdapter
@@ -24,10 +41,9 @@ class DcApiAdapter: DcApi {
         packIds: [String],
         completion: @escaping (Result<DcApiResult, Error>) -> Void
     ) {
-        // Not needed on iOS - credentials are loaded directly via CredentialPack.loadAll()
-        // from the App Group StorageManager by the Extension
+        // registerCredentials copies the packs to the App Group of setActiveScope.
         completion(.success(DcApiSuccess(
-            message: "Sync not needed on iOS (Extension uses StorageManager directly)"
+            message: "Sync not needed, registerCredentials copies the packs"
         )))
     }
 
@@ -62,73 +78,63 @@ class DcApiAdapter: DcApi {
         walletName: String?,
         completion: @escaping (Result<DcApiResult, Error>) -> Void
     ) {
-        // Note: walletName is currently only used on Android for DC API display
-        // iOS uses the app name from the extension's Info.plist
-        Task {
-            do {
-                var registeredCount = 0
-                var errors: [String] = []
-
-                for packId in packIds {
-                    // Get the native CredentialPack and use SDK's registration method
-                    guard let credentialPack = credentialPackAdapter.getNativePack(packId: packId) else {
-                        errors.append("CredentialPack not found for packId: \(packId)")
-                        continue
-                    }
-
-                    // Count mDL credentials before registration
-                    let credentials = credentialPack.list()
-                    let mdlCredentials = credentials.filter { credential in
-                        credential.asMsoMdoc()?.doctype() == "org.iso.18013.5.1.mDL"
-                    }
-                    let mdlCount = mdlCredentials.count
-
-                    if mdlCount == 0 {
-                        continue
-                    }
-
-                    // Use SDK's method which handles notAuthorized gracefully
-                    do {
-                        try await credentialPack.registerUnregisteredIDProviderDocuments()
-                        registeredCount += mdlCount
-
-                        // Track registered credentials
-                        for credential in credentials {
-                            if let mdoc = credential.asMsoMdoc(), mdoc.doctype() == "org.iso.18013.5.1.mDL" {
-                                lock.lock()
-                                registeredCredentials[credential.id()] = RegisteredCredentialInfo(
-                                    credentialId: credential.id(),
-                                    docType: mdoc.doctype(),
-                                    isRegistered: true
-                                )
-                                lock.unlock()
-                            }
-                        }
-                    } catch {
-                        let errorMsg = "Registration failed: \(error)"
-                        errors.append(errorMsg)
-                    }
-                }
-
-                if registeredCount > 0 {
-                    completion(.success(DcApiSuccess(
-                        message: "Registered \(registeredCount) credentials"
-                    )))
-                } else if !errors.isEmpty {
-                    completion(.success(DcApiError(
-                        message: "No credentials registered. Errors: \(errors.joined(separator: "; "))"
-                    )))
-                } else {
-                    completion(.success(DcApiError(
-                        message: "No mDL credentials found to register"
-                    )))
-                }
-
-            } catch {
-                completion(.success(DcApiError(
-                    message: "Failed to register credentials: \(error.localizedDescription)"
-                )))
+        // walletName is only used on Android. iOS shows the app name from the extension's
+        // Info.plist.
+        serial(completion, failure: "Failed to register credentials") { [self] in
+            // The DC API extension loads the packs from the App Group, under the active scope, so
+            // it only ever sees the signed in user's copies. Once the app uses a scope, a missing
+            // one means no user: clear the picker and copy nothing.
+            let appGroupId = activeAppGroupId()
+            let scope = DcApiActiveScope.get(appGroupId: appGroupId)
+            if scope == nil && DcApiActiveScope.isRequired(appGroupId: appGroupId) {
+                try await replaceRegistrations(keeping: [])
+                setRegistered([])
+                return DcApiError(message: "No active scope, the registered credentials were cleared")
             }
+
+            let packs = packIds.compactMap { credentialPackAdapter.getNativePack(packId: $0) }
+            if packs.count < packIds.count {
+                print("DcApiAdapter: \(packIds.count - packs.count) packs were not found")
+            }
+
+            // Copies that are not in the new set go first.
+            if let appGroupId, let scope {
+                let storageManager = StorageManager(appGroupId: appGroupId)
+                if Self.isCopyScope(scope) {
+                    await removeCopies(
+                        storageManager: storageManager,
+                        scope: scope,
+                        keep: Set(packs.map { $0.id })
+                    )
+                }
+                for pack in packs {
+                    do {
+                        try await pack.save(storageManager: storageManager, scope: scope)
+                    } catch {
+                        print("DcApiAdapter: failed to save pack \(pack.id): \(type(of: error))")
+                    }
+                }
+            }
+
+            // The call replaces everything registered before, so an empty list clears the
+            // system picker.
+            let mdocs = packs.flatMap { pack in
+                pack.list().compactMap { credential -> (id: String, docType: String)? in
+                    guard let mdoc = credential.asMsoMdoc() else { return nil }
+                    return (credential.id(), mdoc.doctype())
+                }
+            }
+            try await replaceRegistrations(keeping: Set(mdocs.map { $0.id }))
+            for pack in packs {
+                do {
+                    try await pack.registerUnregisteredIDProviderDocuments()
+                } catch {
+                    print("DcApiAdapter: failed to register pack \(pack.id): \(type(of: error))")
+                }
+            }
+
+            setRegistered(mdocs)
+            return DcApiSuccess(message: "Registered \(mdocs.count) credentials")
         }
     }
 
@@ -136,36 +142,59 @@ class DcApiAdapter: DcApi {
         credentialIds: [String],
         completion: @escaping (Result<DcApiResult, Error>) -> Void
     ) {
-        Task {
-            do {
-                var unregisteredCount = 0
-
-                for credentialId in credentialIds {
-                    // Unregister from iOS IdentityDocumentProvider (iOS 26+)
-                    if #available(iOS 26.0, *) {
-                        #if canImport(IdentityDocumentServices)
-                        let store = IdentityDocumentProviderRegistrationStore()
-                        try await store.removeRegistration(forDocumentIdentifier: credentialId)
-                        #endif
-                    }
-
-                    lock.lock()
-                    registeredCredentials.removeValue(forKey: credentialId)
-                    lock.unlock()
-
-                    unregisteredCount += 1
+        serial(completion, failure: "Failed to unregister credentials") { [self] in
+            for credentialId in credentialIds {
+                // Unregister from iOS IdentityDocumentProvider (iOS 26+)
+                if #available(iOS 26.0, *) {
+                    #if canImport(IdentityDocumentServices)
+                    let store = IdentityDocumentProviderRegistrationStore()
+                    try await store.removeRegistration(forDocumentIdentifier: credentialId)
+                    #endif
                 }
 
-                completion(.success(DcApiSuccess(
-                    message: "Unregistered \(unregisteredCount) credentials"
-                )))
-
-            } catch {
-                completion(.success(DcApiError(
-                    message: "Failed to unregister credentials: \(error.localizedDescription)"
-                )))
+                lock.lock()
+                registeredCredentials.removeValue(forKey: credentialId)
+                lock.unlock()
             }
+            return DcApiSuccess(message: "Unregistered \(credentialIds.count) credentials")
         }
+    }
+
+    func setActiveScope(
+        scope: String?,
+        appGroupId: String?,
+        completion: @escaping (Result<DcApiResult, Error>) -> Void
+    ) {
+        serial(completion, failure: "Failed to set the active scope") { [self] in
+            guard let appGroupId else {
+                return DcApiError(message: "An App Group is required to set the active scope")
+            }
+            // A scope change takes the previous user's credentials out of the picker and removes
+            // their copies, in the same step, so no register can run in between.
+            let next = scope.map(Self.copyScope)
+            if let previous = DcApiActiveScope.get(appGroupId: appGroupId), previous != next {
+                try await replaceRegistrations(keeping: [])
+                setRegistered([])
+                if Self.isCopyScope(previous) {
+                    await removeCopies(
+                        storageManager: StorageManager(appGroupId: appGroupId),
+                        scope: previous,
+                        keep: []
+                    )
+                }
+            }
+            guard DcApiActiveScope.set(next, appGroupId: appGroupId) else {
+                return DcApiError(message: "Cannot open the defaults of App Group \(appGroupId)")
+            }
+            // registerCredentials copies the packs to this App Group.
+            UserDefaults.standard.set(appGroupId, forKey: Self.appGroupIdKey)
+            return DcApiSuccess(message: nil)
+        }
+    }
+
+    func removeUnscopedCopies(completion: @escaping (Result<DcApiResult, Error>) -> Void) {
+        // Earlier versions never copied packs on iOS, so none is unscoped.
+        completion(.success(DcApiSuccess(message: "No unscoped copies on iOS")))
     }
 
     func getRegisteredCredentials() throws -> [RegisteredCredentialInfo] {
@@ -181,5 +210,82 @@ class DcApiAdapter: DcApi {
         }
         return false
     }
-}
 
+    /// Runs body after the previous call ends, and reports a thrown error as a DcApiError.
+    private func serial(
+        _ completion: @escaping (Result<DcApiResult, Error>) -> Void,
+        failure: String,
+        _ body: @escaping () async throws -> DcApiResult
+    ) {
+        callLock.lock()
+        let previous = lastCall
+        lastCall = Task {
+            await previous?.value
+            let result: DcApiResult
+            do {
+                result = try await body()
+            } catch {
+                result = DcApiError(message: "\(failure): \(error.localizedDescription)")
+            }
+            completion(.success(result))
+        }
+        callLock.unlock()
+    }
+
+    /// The App Group of the last setActiveScope call, or nil when the app never set a scope.
+    private func activeAppGroupId() -> String? {
+        UserDefaults.standard.string(forKey: Self.appGroupIdKey)
+    }
+
+    private func setRegistered(_ mdocs: [(id: String, docType: String)]) {
+        lock.lock()
+        registeredCredentials.removeAll()
+        for mdoc in mdocs {
+            registeredCredentials[mdoc.id] = RegisteredCredentialInfo(
+                credentialId: mdoc.id,
+                docType: mdoc.docType,
+                isRegistered: true
+            )
+        }
+        lock.unlock()
+    }
+
+    /// Removes every registration whose document is not in documentIds.
+    private func replaceRegistrations(keeping documentIds: Set<String>) async throws {
+        #if canImport(IdentityDocumentServices)
+        if #available(iOS 26.0, *) {
+            let store = IdentityDocumentProviderRegistrationStore()
+            let registrations: [any IdentityDocumentRegistration]
+            do {
+                registrations = try await store.registrations
+            } catch IdentityDocumentProviderRegistrationStore.RegistrationError.notAuthorized {
+                // Nothing can be registered before the user authorizes the app.
+                return
+            }
+            for registration in registrations
+            where !documentIds.contains(registration.documentIdentifier) {
+                try await store.removeRegistration(
+                    forDocumentIdentifier: registration.documentIdentifier
+                )
+            }
+        }
+        #endif
+    }
+
+    /// Removes the copies under scope not in keep. Credentials another pack lists stay.
+    private func removeCopies(
+        storageManager: StorageManager,
+        scope: String,
+        keep: Set<UUID>
+    ) async {
+        do {
+            try await SpruceIDMobileSdk.CredentialPack.removeKeepingSharedCredentials(
+                storageManager: storageManager,
+                scope: scope,
+                keep: keep
+            )
+        } catch {
+            print("DcApiAdapter: failed to remove the copies: \(type(of: error))")
+        }
+    }
+}

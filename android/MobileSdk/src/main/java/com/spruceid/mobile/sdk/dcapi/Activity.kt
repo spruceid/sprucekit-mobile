@@ -74,6 +74,9 @@ import kotlin.coroutines.cancellation.CancellationException
 open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_CREDENTIAL) :
     FragmentActivity() {
     private val storageManager by lazy { StorageManager(application) }
+    /** The [scope] read when the request arrived. */
+    private var requestScope: String? = null
+
     private var activityState: MutableStateFlow<ActivityState> =
         MutableStateFlow(ActivityState.Processing())
 
@@ -128,6 +131,20 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
      */
     open fun isTrustedCaller(callingPackage: String?): Boolean =
         isTrustedCaller(callingPackage, trustedCallerPackages, ::isSystemApp)
+
+    /**
+     * The storage scope to load credential packs from. Defaults to [ActiveScope], which is null
+     * until the app sets it; null loads the packs saved without a scope.
+     */
+    open val scope: String?
+        get() = ActiveScope.get(this)
+
+    /**
+     * Whether a request needs a [scope]. Defaults to [ActiveScope.isRequired]: once the app has
+     * set a scope, no scope means that no user is signed in, and every request is refused.
+     */
+    open val scopeRequired: Boolean
+        get() = ActiveScope.isRequired(this)
 
     /** Whether [packageName] is installed as a system app. */
     protected fun isSystemApp(packageName: String): Boolean = try {
@@ -194,6 +211,15 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
             return
         }
 
+        // Read once, so a sign-out during the request cannot switch the packs it loads.
+        requestScope = scope
+        if (scopeRequired && requestScope == null) {
+            Log.w(TAG, "refusing a request while no user is signed in")
+            setResult(RESULT_CANCELED)
+            finish()
+            return
+        }
+
         activityState = MutableStateFlow(ActivityState.Processing())
 
         this.setContent {
@@ -223,7 +249,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
             try {
                 // On cold start the combo ID map is empty. Load persisted packs
                 // to rebuild it so processIntent can resolve short IDs.
-                Registry.ensureComboIdMap(CredentialPack.loadPacks(storageManager))
+                Registry.ensureComboIdMap(CredentialPack.loadPacks(storageManager, requestScope))
 
                 requests = processIntent();
             } catch (e: CancellationException) {
@@ -330,7 +356,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
 
     @OptIn(ExperimentalDigitalCredentialApi::class)
     private suspend fun respond(request: OpenID4VPRequest) {
-        val allPacks = CredentialPack.loadPacks(storageManager)
+        val allPacks = CredentialPack.loadPacks(storageManager, requestScope)
         val pack = allPacks.firstOrNull { it.id().toString() == request.credentialPackId }
         Log.i(TAG, "selected pack found among ${allPacks.size} in storage: ${pack != null}")
 
