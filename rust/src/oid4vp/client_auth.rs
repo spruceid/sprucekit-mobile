@@ -14,32 +14,10 @@
 use anyhow::{bail, Context, Result};
 use base64::prelude::{Engine as _, BASE64_URL_SAFE_NO_PAD};
 use openid4vp::core::authorization_request::{
-    parameters::{ClientIdScheme, RedirectUri, ResponseMode},
-    AuthorizationRequestObject,
+    parameters::ClientIdScheme, AuthorizationRequestObject,
 };
 use serde_json::{Map, Value as Json};
 use url::Url;
-
-/// Refuse a request that has a `redirect_uri` next to the `response_uri` of
-/// a `direct_post` / `direct_post.jwt` Response Mode (OID4VP 1.0 §8.2). The
-/// crate's `AuthorizationRequest::validate` refuses it; this applies the same
-/// rule to a request object passed by value, which skips `validate`.
-pub(crate) fn refuse_redirect_uri_with_response_uri(
-    request: &AuthorizationRequestObject,
-) -> Result<()> {
-    if request.get::<RedirectUri>().is_some()
-        && matches!(
-            request.response_mode(),
-            ResponseMode::DirectPost | ResponseMode::DirectPostJwt
-        )
-    {
-        bail!(
-            "'redirect_uri' must not be present with Response Mode '{}'",
-            request.response_mode()
-        );
-    }
-    Ok(())
-}
 
 /// Required `typ` of a Request Object (OID4VP 1.0 §5).
 const REQUEST_OBJECT_TYP: &str = "oauth-authz-req+jwt";
@@ -305,40 +283,6 @@ mod tests {
             "https://attacker.example/post",
         );
         assert!(verify_redirect_uri(&unbound, None).is_err());
-    }
-
-    /// A request with `redirect_uri` next to `response_uri` parses; the
-    /// crate's `validate` refuses it after client authentication, and
-    /// [`refuse_redirect_uri_with_response_uri`] does for a request object
-    /// passed by value. The end-to-end test is
-    /// `x509_verifier_trust_tests::redirect_uri_with_response_uri_is_refused`.
-    #[rstest::rstest]
-    #[case::direct_post("direct_post")]
-    #[case::direct_post_jwt("direct_post.jwt")]
-    fn a_request_with_both_redirect_uri_and_response_uri_is_refused(#[case] mode: &str) {
-        let both = serde_json::from_value::<AuthorizationRequestObject>(json!({
-            "client_id": "redirect_uri:https://verifier.example/post",
-            "redirect_uri": "https://verifier.example/post",
-            "response_uri": "https://attacker.example/post",
-            "response_type": "vp_token",
-            "response_mode": mode,
-            "nonce": "n",
-            "dcql_query": { "credentials": [] }
-        }))
-        .expect("redirect_uri and response_uri together parse");
-        let err = refuse_redirect_uri_with_response_uri(&both)
-            .expect_err("redirect_uri next to response_uri was accepted");
-        assert!(
-            err.to_string()
-                .contains("'redirect_uri' must not be present"),
-            "{err}"
-        );
-
-        let response_uri_only = direct_post_jwt(
-            "redirect_uri:https://verifier.example/post",
-            "https://verifier.example/post",
-        );
-        refuse_redirect_uri_with_response_uri(&response_uri_only).unwrap();
     }
 
     /// For the DC API modes the crate has no response URI and `return_uri()`
