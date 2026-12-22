@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Card
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -469,7 +470,13 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
 
     @Composable
     private fun BottomSheet(content: @Composable (ColumnScope.() -> Unit)) {
-        Column(modifier = Modifier.fillMaxHeight(), verticalArrangement = Arrangement.Bottom) {
+        // On Android 15 and later the window is edge to edge: keep the sheet clear of the system bars.
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .safeDrawingPadding(),
+            verticalArrangement = Arrangement.Bottom
+        ) {
             Card {
                 content()
             }

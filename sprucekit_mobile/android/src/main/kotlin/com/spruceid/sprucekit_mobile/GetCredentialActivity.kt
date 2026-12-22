@@ -65,8 +65,12 @@ import kotlinx.coroutines.withContext
  * X.509 (`x509_san_dns`, `x509_hash`) and does not chain to one of them is shown as unverified,
  * and one whose certificate chain is invalid or expired is refused. The texts are the
  * `sprucekit_dc_api_*` string resources, which an app can override.
+ *
+ * To replace the UI, extend this class, override [ConsentView] and [LoadingView], and declare the
+ * subclass in the manifest instead. Show the origin and, for
+ * [VerifierAuthentication.X509_UNVERIFIED], a warning.
  */
-class GetCredentialActivity : DcApiActivity() {
+open class GetCredentialActivity : DcApiActivity() {
 
     /** The roots stored by `DcApi.setTrustedVerifierRoots`; needs neither Flutter nor the plugin. */
     override suspend fun trustedVerifierRoots(): List<String> =
@@ -105,40 +109,43 @@ class GetCredentialActivity : DcApiActivity() {
                 .background(Color.White)
                 .padding(16.dp)
         ) {
-            Text(
-                text = "Share Information",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Text(
-                text = "\"$origin\" is requesting the following information:",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.Gray
-            )
-
-            val unverified = when (verifierAuthentication) {
-                VerifierAuthentication.X509_UNVERIFIED -> true
-                VerifierAuthentication.X509_TRUSTED_CHAIN, VerifierAuthentication.NOT_X509 -> false
-            }
-            if (unverified) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = stringResource(R.string.sprucekit_dc_api_unverified_verifier),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFB45309)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
+            // The header scrolls with the fields, so a long one stays readable.
             LazyColumn(
                 modifier = Modifier
-                    .weight(1f)
+                    .weight(1f, fill = false)
                     .fillMaxWidth()
             ) {
+                item {
+                    Text(
+                        text = "Share Information",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Text(
+                        text = "\"$origin\" is requesting the following information:",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.Gray
+                    )
+
+                    val unverified = when (verifierAuthentication) {
+                        VerifierAuthentication.X509_UNVERIFIED -> true
+                        VerifierAuthentication.X509_TRUSTED_CHAIN,
+                        VerifierAuthentication.NOT_X509 -> false
+                    }
+                    if (unverified) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = stringResource(R.string.sprucekit_dc_api_unverified_verifier),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFB45309)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
                 items(requestedFields) { field ->
                     Row(
                         modifier = Modifier

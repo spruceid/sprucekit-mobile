@@ -282,6 +282,11 @@ Over the DC API the response goes to the calling website, which the consent
 screen shows. An X.509 request is accepted from any of its
 `expected_origins`, with or without a trusted chain.
 
+To replace the consent screen, extend `GetCredentialActivity` in your app,
+override `ConsentView` and `LoadingView`, and declare your class in the
+manifest instead. Show the origin, and a warning for
+`VerifierAuthentication.X509_UNVERIFIED`.
+
 Without stored roots, `GetCredentialActivity` trusts no verifier
 certificate. Its consent screen notes an unverified verifier, and a toast
 tells the user when the SDK refused the verifier of an X.509 request. Override the texts in your app's `res/values/strings.xml`, and add
