@@ -4,6 +4,24 @@ All SpruceKit Mobile SDKs and this plugin share one version. The `cd`
 workflow adds an entry for each release, with the same notes as the GitHub
 release: the merged PRs and the upstream dependencies that moved.
 
+## 0.30.0
+
+**Breaking release.** Read the changes below before you upgrade from 0.29.0.
+
+<!-- Release notes generated using configuration in .github/release.yml at 6681db0e1d594bd55ec4f0a42ec8acdccdf3b4c3 -->
+
+### What's Changed
+#### Changes
+* Validate OID4VP requests and send error responses to the verifier by @theosirian in https://github.com/spruceid/sprucekit-mobile/pull/465
+* Accept X.509 verifiers with an unknown root as unverified by @Juliano1612 in https://github.com/spruceid/sprucekit-mobile/pull/469
+
+
+**Full Changelog**: https://github.com/spruceid/sprucekit-mobile/compare/0.29.0...0.30.0
+
+### Upstream dependencies
+
+No git dependency changed.
+
 ## 0.29.0
 
 **Breaking release.** Read the changes below before you upgrade from 0.28.0.

@@ -35,7 +35,7 @@ let package = Package(
         .package(name: "FlutterFramework", path: "../FlutterFramework"),
         sdkFromSource
             ? .package(path: repoRoot.path)
-            : .package(url: "https://github.com/spruceid/sprucekit-mobile", exact: "0.29.0"),
+            : .package(url: "https://github.com/spruceid/sprucekit-mobile", exact: "0.30.0"),
     ],
     targets: [
         .target(
