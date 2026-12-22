@@ -13,30 +13,33 @@
 //! whose certificate names a host must send its response back to that name,
 //! whether or not the chain is trusted:
 //! - `x509_san_dns`: the `response_uri` host equals the `client_id`. Over the
-//!   DC API, where the response goes to the calling origin, a trusted chain
-//!   accepts any `expected_origins`; otherwise every `expected_origins` host
-//!   must equal the `client_id`;
+//!   DC API the response goes to the calling origin, which the platform
+//!   reports and the consent screen shows, so any `expected_origins` that
+//!   holds that origin is accepted;
 //! - draft 18 `x509_san_uri`: the `response_uri` equals the `client_id`;
-//! - `x509_hash` names no host, so it needs a trusted chain.
+//! - `x509_hash` names no host, so its response may go anywhere.
 //!
-//! An unanchored `x509_san_dns` (or draft 18 `x509_san_uri`) chain that meets
-//! this rule is accepted and reported as
-//! [`VerifierAuthentication::X509Unverified`]. This is SDK policy, so that apps
-//! that configure no roots keep working: §5.9.3 itself requires a validated
-//! chain. Every other refusal of an X.509 verifier is an [`UntrustedVerifier`]
-//! error (or the `openid4vp` crate's `UntrustedCertificate`); see
-//! [`is_untrusted_verifier`].
+//! An unanchored chain that meets this rule is accepted and reported as
+//! [`VerifierAuthentication::X509Unverified`], so that the app can warn the
+//! user and let them decide. This is SDK policy: §5.9.3 itself requires a
+//! validated chain. Every other X.509 verifier is refused with an
+//! [`UntrustedVerifier`] error (or the `openid4vp` crate's
+//! `UntrustedCertificate`); see [`is_untrusted_verifier`].
 
 use std::{cell::Cell, future::Future};
 
 use anyhow::{bail, Context, Result};
 use openid4vp::core::{
-    authorization_request::verification::{
-        verifier::P256Verifier,
-        x509::{
-            get_header_certificate, validate_chain, validate_signature, UntrustedCertificate,
-            X509Trust,
+    authorization_request::{
+        verification::{
+            verifier::P256Verifier,
+            x509::{
+                get_header_certificate, validate_chain, validate_signature, UntrustedCertificate,
+                X509Trust,
+            },
+            x509_hash,
         },
+        AuthorizationRequestObject,
     },
     metadata::WalletMetadata,
 };
@@ -65,13 +68,13 @@ pub enum VerifierAuthentication {
     /// Not checked: revocation (no CRL or OCSP lookup), and the leaf's
     /// extendedKeyUsage (OID4VP 1.0 defines none for verifiers).
     X509TrustedChain,
-    /// An `x509_san_dns` (or draft 18 `x509_san_uri`) request whose signed
-    /// chain is sound but does not lead to a configured trust root (or none
-    /// are configured), accepted only because the response goes to the host
-    /// the certificate names (OID4VP 1.0 §5.9.3, which itself requires a
-    /// trusted chain). No trusted root vouches for this verifier, so treat it
-    /// as unauthenticated: name it by the host its response goes to, not by
-    /// its `client_id`.
+    /// An X.509 request whose signed chain is sound but does not lead to a
+    /// configured trust root (or none are configured). OID4VP 1.0 §5.9.3
+    /// itself requires a trusted chain; the SDK accepts the request so that
+    /// the user can decide. No trusted root vouches for this verifier, so warn
+    /// the user and treat it as unauthenticated: name it by the host its
+    /// response goes to (over the DC API, the calling origin), not by its
+    /// `client_id`.
     ///
     /// Also reported for an X.509 prefix by a [`PermissionRequest`] built
     /// with [`PermissionRequest::new`], which does not know whether the
@@ -174,13 +177,49 @@ pub(crate) fn record_x509_trust(trust: X509Trust) {
     let _ = X509_TRUST.try_with(|cell| cell.set(Some(trust)));
 }
 
+/// Accept a request that was refused only because nothing configured vouches
+/// for its certificate, as [`X509Trust::Untrusted`]. The chain is sound (see
+/// `X509VerificationError::is_unanchored`) and the crate checks the request
+/// signature before the chain, so the caller must only make sure that the app
+/// is not left showing a name the certificate claims. Any other error stays an
+/// error.
+pub(crate) fn accept_unanchored(result: Result<X509Trust>) -> Result<X509Trust> {
+    result.or_else(|error| {
+        let unanchored = error
+            .downcast_ref::<UntrustedCertificate>()
+            .is_some_and(|untrusted| untrusted.chain_error.is_unanchored());
+        if unanchored {
+            log::debug!("accepting an unverified verifier: {error:#}");
+            Ok(X509Trust::Untrusted)
+        } else {
+            Err(error)
+        }
+    })
+}
+
+/// Validate an `x509_hash` request: the certificate hash, the request
+/// signature and the `x5c` chain. A sound chain that leads to no trusted root
+/// gives [`X509Trust::Untrusted`]: a hash claims no name, so the user can
+/// decide on an unverified verifier without being shown a false one.
+pub(crate) fn validate_x509_hash(
+    metadata: &WalletMetadata,
+    request: &AuthorizationRequestObject,
+    request_jwt: String,
+    trusted_roots: Option<&[Certificate]>,
+) -> Result<X509Trust> {
+    accept_unanchored(
+        x509_hash::validate::<P256Verifier>(metadata, request, request_jwt, trusted_roots)
+            .map(|()| X509Trust::TrustedChain),
+    )
+}
+
 /// Parse the trusted verifier roots an integrator passes (PEM), which anchor
 /// the `x5c` chain of `x509_san_dns` and `x509_hash` requests (OID4VP 1.0
 /// §5.9.3). An entry may hold several certificates.
 ///
 /// `None` stays `None` and `Some` of an empty list stays empty; both mean that
-/// no certificate is trusted, so only the §5.9.3 fallback can accept an X.509
-/// request. An entry that is empty or not a PEM certificate is an error.
+/// no certificate is trusted, so an accepted X.509 request is unverified. An
+/// entry that is empty or not a PEM certificate is an error.
 pub(crate) fn parse_trusted_verifier_roots(
     pems: Option<&[String]>,
 ) -> Result<Option<Vec<Certificate>>> {

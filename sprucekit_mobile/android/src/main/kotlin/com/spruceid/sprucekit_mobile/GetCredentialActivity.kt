@@ -62,8 +62,8 @@ import kotlinx.coroutines.withContext
  *
  * The trusted verifier roots are the ones the app last stored with
  * `DcApi.setTrustedVerifierRoots`, read on each request. A verifier that signs its requests with
- * X.509 (`x509_san_dns`) and does not chain to one of them is shown as unverified, and one that
- * can't be accepted without a trusted certificate is refused. The texts are the
+ * X.509 (`x509_san_dns`, `x509_hash`) and does not chain to one of them is shown as unverified,
+ * and one whose certificate chain is invalid or expired is refused. The texts are the
  * `sprucekit_dc_api_*` string resources, which an app can override.
  */
 class GetCredentialActivity : DcApiActivity() {
@@ -233,8 +233,8 @@ class GetCredentialActivity : DcApiActivity() {
 
 /**
  * Whether [error] is the SDK refusing the verifier of an X.509 request: the request is not
- * signed, its certificate chain is not valid, or the chain does not lead to a trusted root where
- * one is needed. Cancelling on the consent screen and other failures do not match.
+ * signed, or its certificate chain is not valid. Cancelling on the consent screen and other
+ * failures do not match.
  */
 internal fun isUntrustedVerifierError(error: Throwable): Boolean =
     error is DcApiException.UntrustedVerifier

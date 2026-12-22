@@ -42,9 +42,8 @@ bool _deepEquals(Object? a, Object? b) {
 ///   authenticated name.
 /// - [x509Unverified] The verifier uses an X.509 prefix, but its chain does
 ///   not lead to a trusted root (or no roots were given). The request was
-///   accepted only because the response goes to the host its certificate
-///   names (OID4VP 1.0 §5.9.3). Treat the verifier as unauthenticated: name
-///   it by the host its response goes to.
+///   accepted so that the user can decide. Warn the user and treat the
+///   verifier as unauthenticated: name it by the host its response goes to.
 /// - [notX509] Any other Client Identifier Prefix, which this value does not
 ///   judge.
 enum Oid4vpMdocVerifierAuthentication {
@@ -191,6 +190,7 @@ class Oid4vpMdocRequestInfo {
     this.requestedBy,
     required this.matches,
     required this.verifierAuthentication,
+    this.responseHost,
   });
 
   /// The verifier's Client Identifier as the request gives it, prefix
@@ -199,8 +199,7 @@ class Oid4vpMdocRequestInfo {
   /// Show it as the verifier's authenticated name only for
   /// [Oid4vpMdocVerifierAuthentication.x509TrustedChain]. For
   /// [Oid4vpMdocVerifierAuthentication.x509Unverified], name the verifier by
-  /// the host after the `x509_san_dns:` prefix: the response goes to that
-  /// host.
+  /// [responseHost].
   String? requestedBy;
 
   /// List of matching credentials
@@ -211,8 +210,18 @@ class Oid4vpMdocRequestInfo {
   /// [Oid4vpMdocVerifierAuthentication.x509TrustedChain].
   Oid4vpMdocVerifierAuthentication verifierAuthentication;
 
+  /// The host that the response is sent to. Show it to the user: with
+  /// [Oid4vpMdocVerifierAuthentication.x509Unverified] it is the only name of
+  /// the verifier to rely on.
+  String? responseHost;
+
   List<Object?> _toList() {
-    return <Object?>[requestedBy, matches, verifierAuthentication];
+    return <Object?>[
+      requestedBy,
+      matches,
+      verifierAuthentication,
+      responseHost,
+    ];
   }
 
   Object encode() {
@@ -225,6 +234,7 @@ class Oid4vpMdocRequestInfo {
       requestedBy: result[0] as String?,
       matches: (result[1] as List<Object?>?)!.cast<RequestMatch180137Data>(),
       verifierAuthentication: result[2]! as Oid4vpMdocVerifierAuthentication,
+      responseHost: result[3] as String?,
     );
   }
 
@@ -492,10 +502,10 @@ class Oid4vpMdoc {
   /// @param trustedVerifierRoots PEM CA certificates of the verifiers to
   ///   trust for requests signed with X.509 (`x509_san_dns`, `x509_hash`).
   ///   An entry may hold several certificates. Null or empty means that no
-  ///   certificate is trusted: an `x509_san_dns` request is then accepted only
-  ///   when its response goes to the host its certificate names, and is
-  ///   reported as [Oid4vpMdocVerifierAuthentication.x509Unverified]; an
-  ///   `x509_hash` request is refused. An entry that is empty or is not a PEM
+  ///   certificate is trusted: an X.509 request is then reported as
+  ///   [Oid4vpMdocVerifierAuthentication.x509Unverified], and an
+  ///   `x509_san_dns` one is refused when its response goes to another host
+  ///   than its certificate names. An entry that is empty or is not a PEM
   ///   certificate fails with an [Oid4vpMdocError], and no handler is left set
   ///   up.
   /// @return Result indicating success or error

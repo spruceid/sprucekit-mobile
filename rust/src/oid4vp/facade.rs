@@ -325,7 +325,7 @@ impl Draft18PresentationSigner for Draft18SignerAdapter {
 #[uniffi::export(async_runtime = "tokio")]
 impl Oid4vpHolder {
     /// `trusted_verifier_roots` are the PEM CA certificates that v1
-    /// `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
+    /// `x509_san_dns` and `x509_hash` requests are checked against (OID4VP 1.0
     /// §5.9.3). See [`Holder::new`]. Draft 18 / Draft 13 sessions do not
     /// accept X.509 requests. A refused X.509 verifier is
     /// [`Oid4vpFacadeError::UntrustedVerifier`].
@@ -384,7 +384,7 @@ impl Oid4vpHolder {
     }
 
     /// `trusted_verifier_roots` are the PEM CA certificates that v1
-    /// `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
+    /// `x509_san_dns` and `x509_hash` requests are checked against (OID4VP 1.0
     /// §5.9.3). See [`Holder::new`].
     #[uniffi::constructor(default(trusted_verifier_roots = None))]
     pub async fn new_with_credentials(
@@ -649,9 +649,9 @@ impl Oid4vpSession {
 
     /// How the verifier named by [`Self::client_id`] was authenticated. Only
     /// [`VerifierAuthentication::X509TrustedChain`] means an X.509
-    /// `client_id` was checked against the trusted verifier roots. An
-    /// accepted v1 [`VerifierAuthentication::X509Unverified`] `x509_san_dns`
-    /// verifier names the host its response goes to ([`Self::domain`]).
+    /// `client_id` was checked against the trusted verifier roots. Name a v1
+    /// [`VerifierAuthentication::X509Unverified`] verifier by the host its
+    /// response goes to ([`Self::domain`]).
     ///
     /// Draft 18 and draft 13 sessions never report
     /// [`VerifierAuthentication::X509Unverified`] or

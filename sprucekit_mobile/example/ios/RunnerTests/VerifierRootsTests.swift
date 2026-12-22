@@ -61,7 +61,7 @@ final class VerifierRootsTests: XCTestCase {
             let sanDns = try await handle(adapter, TestPki.oid4vpUrl(.sanDns))
             XCTAssertEqual(try authentication(sanDns), .x509Unverified, "roots: \(String(describing: roots))")
             let hash = try await handle(adapter, TestPki.oid4vpUrl(.hash))
-            assertRefused(hash, "openid4vp x509_hash, roots: \(String(describing: roots))")
+            XCTAssertEqual(try authentication(hash), .x509Unverified, "roots: \(String(describing: roots))")
         }
     }
 
@@ -70,7 +70,7 @@ final class VerifierRootsTests: XCTestCase {
         let sanDns = try await handle(adapter, TestPki.oid4vpUrl(.sanDns))
         XCTAssertEqual(try authentication(sanDns), .x509Unverified)
         let hash = try await handle(adapter, TestPki.oid4vpUrl(.hash))
-        assertRefused(hash, "openid4vp x509_hash, other CA")
+        XCTAssertEqual(try authentication(hash), .x509Unverified)
     }
 
     func testOid4vpInvalidPem() async throws {
@@ -107,7 +107,7 @@ final class VerifierRootsTests: XCTestCase {
             let sanDns = await process(adapter, TestPki.mdocUrl(.sanDns))
             XCTAssertEqual(try mdocAuthentication(sanDns), .x509Unverified, "roots: \(String(describing: roots))")
             let hash = await process(adapter, TestPki.mdocUrl(.hash))
-            assertMdocRefused(hash, "mdoc x509_hash, roots: \(String(describing: roots))")
+            XCTAssertEqual(try mdocAuthentication(hash), .x509Unverified, "roots: \(String(describing: roots))")
         }
     }
 
@@ -116,7 +116,7 @@ final class VerifierRootsTests: XCTestCase {
         let sanDns = await process(adapter, TestPki.mdocUrl(.sanDns))
         XCTAssertEqual(try mdocAuthentication(sanDns), .x509Unverified)
         let hash = await process(adapter, TestPki.mdocUrl(.hash))
-        assertMdocRefused(hash, "mdoc x509_hash, other CA")
+        XCTAssertEqual(try mdocAuthentication(hash), .x509Unverified)
     }
 
     func testMdocInvalidPem() async throws {
@@ -358,15 +358,6 @@ final class VerifierRootsTests: XCTestCase {
         return try XCTUnwrap(result as? HandleAuthRequestSuccess).info.verifierAuthentication
     }
 
-    private func assertRefused(_ result: HandleAuthRequestResult, _ label: String) {
-        guard let error = result as? HandleAuthRequestError else {
-            return XCTFail("\(label): accepted")
-        }
-        record("handleAuthorizationRequest \(label): \(error.message)")
-        XCTAssertTrue(error.message.contains("trusted root"), "\(label): \(error.message)")
-        XCTAssertFalse(error.message.contains("SpruceIDMobileSdkRs."), error.message)
-    }
-
     private func initialize(_ adapter: Oid4vpMdocAdapter, roots: [String]?) async -> Oid4vpMdocResult {
         await withCheckedContinuation { continuation in
             adapter.initialize(credentialPackIds: [packId], trustedVerifierRoots: roots) {
@@ -393,15 +384,6 @@ final class VerifierRootsTests: XCTestCase {
             XCTFail(error.message)
         }
         return try XCTUnwrap(result as? ProcessRequestSuccess).info.verifierAuthentication
-    }
-
-    private func assertMdocRefused(_ result: ProcessRequestResult, _ label: String) {
-        guard let error = result as? ProcessRequestError else {
-            return XCTFail("\(label): accepted")
-        }
-        record("processRequest \(label): \(error.message)")
-        XCTAssertTrue(error.message.contains("trusted root"), "\(label): \(error.message)")
-        XCTAssertFalse(error.message.contains("SpruceIDMobileSdkRs."), error.message)
     }
 }
 

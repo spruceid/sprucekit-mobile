@@ -13,9 +13,7 @@ use openid4vp::{
     core::{
         authorization_request::{
             parameters::{ExpectedOrigins, ResponseMode},
-            verification::{
-                verifier::P256Verifier, x509::X509Trust, x509_hash, x509_san, RequestVerifier,
-            },
+            verification::{verifier::P256Verifier, x509_san, RequestVerifier},
             AuthorizationRequest, AuthorizationRequestObject,
         },
         dcql_query::DcqlQuery,
@@ -91,19 +89,18 @@ impl RequestVerifier for WalletActivity {
         request_jwt: Option<String>,
     ) -> Result<()> {
         let request_jwt = verifier_trust::signed_request_jwt("x509_san_dns", request_jwt)?;
-        // The calling origin must be in `expected_origins`: the crate's
-        // fallback for a certificate that does not chain to the trusted
-        // verifier roots relies on it, accepting the request (as
-        // unauthenticated) only when every expected origin is on the SAN's
-        // host.
+        // The calling origin must be in `expected_origins`. The response goes
+        // there and the consent screen shows it, so a certificate that does
+        // not chain to the trusted verifier roots is accepted as
+        // unauthenticated, also when it names another host.
         self.check_expected_origins(decoded_request)?;
-        let trust = x509_san::validate::<P256Verifier>(
+        let trust = verifier_trust::accept_unanchored(x509_san::validate::<P256Verifier>(
             self.metadata(),
             decoded_request,
             request_jwt,
             self.trusted_verifier_roots.as_deref(),
             None,
-        )?;
+        ))?;
         verifier_trust::record_x509_trust(trust);
         Ok(())
     }
@@ -116,15 +113,15 @@ impl RequestVerifier for WalletActivity {
         log::debug!("Verifying x509_hash request.");
         let request_jwt = verifier_trust::signed_request_jwt("x509_hash", request_jwt)?;
         self.check_expected_origins(decoded_request)?;
-        // OID4VP 1.0 §5.9.3: the chain must lead to the trusted verifier
-        // roots. A hash names no host to fall back on.
-        x509_hash::validate::<P256Verifier>(
+        // A chain that leads to no trusted verifier root is accepted as
+        // unauthenticated.
+        let trust = verifier_trust::validate_x509_hash(
             self.metadata(),
             decoded_request,
             request_jwt,
             self.trusted_verifier_roots.as_deref(),
         )?;
-        verifier_trust::record_x509_trust(X509Trust::TrustedChain);
+        verifier_trust::record_x509_trust(trust);
         Ok(())
     }
 
@@ -150,16 +147,15 @@ impl RequestVerifier for WalletActivity {
 /// Supports OpenID4VP v1.0 using DCQL for mDL only.
 ///
 /// `trusted_verifier_roots` are the PEM CA certificates that `x509_san_dns`
-/// and `x509_hash` requests must chain to (OID4VP 1.0 §5.9.3). With `None` or
+/// and `x509_hash` requests are checked against (OID4VP 1.0 §5.9.3). With `None` or
 /// an empty list, no certificate is trusted. An X.509 request must be signed,
 /// with a valid `x5c` chain ([`VerifierAuthentication::X509TrustedChain`]
 /// lists the checks), with or without trusted roots. A valid chain that does
-/// not lead to a root is accepted only when every `expected_origins` entry,
-/// and so the calling `origin`, is on the host it names (`x509_san_dns`), and
-/// is reported as [`VerifierAuthentication::X509Unverified`]; otherwise, and
-/// always for `x509_hash`, the request is refused with
-/// [`DcApiError::UntrustedVerifier`]. A certificate that does not parse fails
-/// the call with [`DcApiError::InvalidTrustedVerifierRoots`].
+/// not lead to a root is accepted and reported as
+/// [`VerifierAuthentication::X509Unverified`]: warn the user, name the
+/// verifier by the calling `origin`, and let them decide. A refused verifier
+/// is [`DcApiError::UntrustedVerifier`]. A certificate that does not parse
+/// fails the call with [`DcApiError::InvalidTrustedVerifierRoots`].
 #[uniffi::export(async_runtime = "tokio", default(trusted_verifier_roots = None))]
 pub async fn handle_dc_api_request(
     dcql_credential_id: String,
@@ -304,9 +300,8 @@ pub enum DcApiError {
     InvalidRequest(String),
     InternalError(String),
     /// The request uses an X.509 Client Identifier Prefix and its verifier is
-    /// not trusted: the request is not signed, its `x5c` chain is not valid,
-    /// or the chain does not lead to a trusted verifier root and the expected
-    /// origins are not all on the host the certificate names.
+    /// refused: the request is not signed or its `x5c` chain is not valid. A
+    /// valid chain that leads to no trusted verifier root is not an error.
     UntrustedVerifier(String),
     /// A trusted verifier root passed by the caller is not a PEM certificate.
     InvalidTrustedVerifierRoots(String),
@@ -389,7 +384,7 @@ fn default_metadata() -> WalletMetadata {
 mod test {
     use super::*;
     use crate::crypto::{KeyAlias, RustTestKeyManager};
-    use crate::oid4vp::test_x509::{assert_untrusted_chain, signed_request, TestCert, TestPki};
+    use crate::oid4vp::test_x509::{signed_request, TestCert, TestPki};
 
     /// The calling origin, not the certificates' host (`bank.example`).
     const ORIGIN: &str = "https://caller.example";
@@ -434,9 +429,9 @@ mod test {
         .await
     }
 
-    /// Over the DC API the response goes back to the calling origin. When that
-    /// is not the certificate's host, only a chain to a configured root
-    /// authenticates the request, which is then flagged trusted.
+    /// Over the DC API the response goes back to the calling origin, so the
+    /// request is accepted also when that is not the certificate's host. Only
+    /// a chain to a configured root flags it trusted.
     #[tokio::test]
     async fn x509_requests_report_verifier_authentication() {
         let pki = TestPki::new("bank.example");
@@ -446,12 +441,6 @@ mod test {
             "x509_san_dns:bank.example".to_string(),
             format!("x509_hash:{}", pki.leaf.x509_hash()),
         ] {
-            let err = handle(&client_id, &[&pki.leaf], None)
-                .await
-                .err()
-                .expect("an untrusted x509 request was accepted");
-            assert!(format!("{err}").contains("not trusted"), "{err}");
-
             let in_progress = handle(&client_id, &[&pki.leaf], trusted.clone())
                 .await
                 .expect("a request with a trusted chain was refused");
@@ -460,44 +449,78 @@ mod test {
                 VerifierAuthentication::X509TrustedChain
             );
 
-            for roots in [vec![pki.other_root.pem()], vec![]] {
-                let err = handle(&client_id, &[&pki.leaf], Some(roots))
+            for roots in [None, Some(vec![pki.other_root.pem()]), Some(vec![])] {
+                let in_progress = handle(&client_id, &[&pki.leaf], roots)
                     .await
-                    .err()
-                    .expect("a request with an untrusted chain was accepted");
-                assert!(matches!(err, DcApiError::UntrustedVerifier(_)), "{err}");
+                    .expect("a request with an unknown root was refused");
+                assert_eq!(
+                    in_progress.verifier_authentication(),
+                    VerifierAuthentication::X509Unverified
+                );
             }
         }
 
-        // A self-signed certificate with a matching SAN / hash is not trusted.
+        // A self-signed certificate with a matching SAN / hash is unverified.
         for client_id in [
             "x509_san_dns:bank.example".to_string(),
             format!("x509_hash:{}", pki.self_signed_leaf.x509_hash()),
         ] {
-            let err = handle(&client_id, &[&pki.self_signed_leaf], trusted.clone())
+            let in_progress = handle(&client_id, &[&pki.self_signed_leaf], trusted.clone())
                 .await
-                .err()
-                .expect("a self-signed verifier certificate was accepted");
-            assert!(format!("{err}").contains("trusted root"), "{err}");
+                .expect("a self-signed verifier certificate was refused");
+            assert_eq!(
+                in_progress.verifier_authentication(),
+                VerifierAuthentication::X509Unverified
+            );
         }
 
-        // The crate's error, through the wallet's verifier.
-        let wallet = WalletActivity {
-            http_client: HttpClient::shared(),
-            origin: ORIGIN.into(),
-            wallet_metadata: super::default_metadata(),
-            trusted_verifier_roots: Some(vec![pki.root.cert.clone()]),
-        };
-        let claims = x509_request_claims("x509_san_dns:bank.example");
-        let request: AuthorizationRequestObject = serde_json::from_value(claims.clone()).unwrap();
-        let err = wallet
-            .x509_san_dns(
-                &request,
-                Some(signed_request(&claims, &[&pki.other_leaf, &pki.other_root])),
-            )
-            .await
-            .expect_err("a request from an untrusted CA was accepted");
-        assert_untrusted_chain(&err);
+        // A certificate that does not match the client_id is refused.
+        for client_id in [
+            "x509_san_dns:other.example".to_string(),
+            format!("x509_hash:{}", pki.leaf.x509_hash()),
+        ] {
+            handle(&client_id, &[&pki.self_signed_leaf], None)
+                .await
+                .err()
+                .expect("a certificate that does not match the client_id was accepted");
+        }
+    }
+
+    /// Without a trusted chain, the calling origin is all that names the
+    /// verifier: it must be in the signed `expected_origins`.
+    #[tokio::test]
+    async fn x509_requests_replayed_or_tampered_are_refused() {
+        use crate::oid4vp::holder::tests::tamper_signature;
+
+        let pki = TestPki::new("bank.example");
+        for client_id in [
+            "x509_san_dns:bank.example".to_string(),
+            format!("x509_hash:{}", pki.leaf.x509_hash()),
+        ] {
+            let jwt = signed_request(&x509_request_claims(&client_id), &[&pki.leaf]);
+            for roots in [None, Some(vec![pki.root.pem()])] {
+                for (origin, jwt, reason) in [
+                    (
+                        "https://attacker.example",
+                        jwt.clone(),
+                        "expected origin not found",
+                    ),
+                    (ORIGIN, tamper_signature(&jwt), "signature"),
+                ] {
+                    let err = handle_dc_api_request(
+                        "mDL".into(),
+                        test_mdoc().await,
+                        origin.into(),
+                        json!({ "request": jwt }).to_string(),
+                        roots.clone(),
+                    )
+                    .await
+                    .err()
+                    .expect("a replayed or tampered request was accepted");
+                    assert!(format!("{err}").contains(reason), "{err}");
+                }
+            }
+        }
     }
 
     #[tokio::test]

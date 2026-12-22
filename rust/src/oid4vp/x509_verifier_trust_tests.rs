@@ -1,9 +1,8 @@
 //! End-to-end tests of X.509 verifier trust (OID4VP 1.0 §5.9.3). A request
-//! signed with a certificate that does not chain to a trusted root is accepted
-//! only when the response goes back to the host the certificate names
-//! (`response_uri` host, or every `expected_origins` host over the DC API), and
-//! the verifier is then reported as unauthenticated. Otherwise it is refused
-//! before anything is sent.
+//! signed with a certificate that does not chain to a trusted root is accepted,
+//! and the verifier is then reported as unauthenticated. The exception is an
+//! `x509_san_dns` request outside the DC API whose response does not go to the
+//! host the certificate names: it is refused before anything is sent.
 //! Outside the DC API, an `x509_san_dns` response must go to the host
 //! the certificate names even when the chain is trusted, since the SDK keeps
 //! no list of trusted `client_id`s. Each entry point is covered: the
@@ -604,7 +603,7 @@ async fn allow_mock_verifier_http() -> DevHttp {
 }
 
 #[tokio::test]
-async fn oid4vp_self_signed_certificate_with_foreign_response_uri_is_refused() {
+async fn oid4vp_self_signed_certificate_with_foreign_response_uri() {
     let _dev = allow_mock_verifier_http().await;
     let cert = TestCert::self_signed_leaf(VERIFIER_NAME);
     let mut cases = Cases::default();
@@ -614,10 +613,12 @@ async fn oid4vp_self_signed_certificate_with_foreign_response_uri_is_refused() {
     ] {
         for roots in roots_without_the_issuer() {
             let case = format!("openid4vp:// {scheme}, {}", roots_label(&roots));
-            cases.refused(
-                &case,
-                run_oid4vp(roots, "127.0.0.1", client_id, &cert).await,
-            );
+            let outcome = run_oid4vp(roots, "127.0.0.1", client_id, &cert).await;
+            if scheme == "x509_hash" {
+                cases.accepted(&case, outcome, VerifierAuthentication::X509Unverified, 1);
+            } else {
+                cases.refused(&case, outcome);
+            }
         }
     }
     cases.finish();
@@ -660,7 +661,7 @@ async fn oid4vp_unsigned_json_request_with_an_x509_client_id_is_refused() {
 }
 
 #[tokio::test]
-async fn mdoc_self_signed_certificate_with_foreign_response_uri_is_refused() {
+async fn mdoc_self_signed_certificate_with_foreign_response_uri() {
     let _dev = allow_mock_verifier_http().await;
     let cert = TestCert::self_signed_leaf(VERIFIER_NAME);
     let mut cases = Cases::default();
@@ -674,10 +675,12 @@ async fn mdoc_self_signed_certificate_with_foreign_response_uri_is_refused() {
                     "mdoc-openid4vp:// {entry:?} {scheme}, {}",
                     roots_label(&roots)
                 );
-                cases.refused(
-                    &case,
-                    run_mdoc(entry, roots, "127.0.0.1", client_id, &cert).await,
-                );
+                let outcome = run_mdoc(entry, roots, "127.0.0.1", client_id, &cert).await;
+                if scheme == "x509_hash" {
+                    cases.accepted(&case, outcome, VerifierAuthentication::X509Unverified, 1);
+                } else {
+                    cases.refused(&case, outcome);
+                }
             }
         }
     }
@@ -699,8 +702,10 @@ async fn mdoc_self_signed_certificate_with_foreign_response_uri_is_refused() {
     cases.finish();
 }
 
+/// The response goes to the calling origin, which the consent screen shows, so
+/// the user decides whatever host the certificate names.
 #[tokio::test]
-async fn dc_api_self_signed_certificate_from_a_foreign_origin_is_refused() {
+async fn dc_api_self_signed_certificate_from_a_foreign_origin_is_unverified() {
     let cert = TestCert::self_signed_leaf(VERIFIER_NAME);
     let mut cases = Cases::default();
     for (scheme, client_id) in [
@@ -710,7 +715,7 @@ async fn dc_api_self_signed_certificate_from_a_foreign_origin_is_refused() {
         for roots in roots_without_the_issuer() {
             let case = format!("dc_api {scheme}, {}", roots_label(&roots));
             let outcome = run_dc_api(roots, "https://other.example", client_id, &cert).await;
-            cases.refused(&case, outcome);
+            cases.accepted(&case, outcome, VerifierAuthentication::X509Unverified, 0);
         }
     }
     cases.finish();
@@ -1062,7 +1067,7 @@ async fn self_signed_ca_certificate_on_its_own_host_is_accepted_unauthenticated(
 
 /// An mDL document signer certificate (critical extendedKeyUsage
 /// 1.0.18013.5.1.2) used for `x509_hash`: trusted under its configured root,
-/// refused without roots.
+/// unverified without roots.
 #[tokio::test]
 async fn x509_hash_with_a_critical_extended_key_usage() {
     let _dev = allow_mock_verifier_http().await;
@@ -1072,32 +1077,26 @@ async fn x509_hash_with_a_critical_extended_key_usage() {
         .root
         .issue_leaf_with_extended_key_usage(LOCAL_NAME, document_signer);
     let leaf_hash = |_: &TestCert| hash(&leaf);
-    let trusted = VerifierAuthentication::X509TrustedChain;
     let mut cases = Cases::default();
     for roots in no_roots_and_the_issuer(&pki) {
         let label = roots_label(&roots);
+        let expected = match roots {
+            Some(_) => VerifierAuthentication::X509TrustedChain,
+            None => VerifierAuthentication::X509Unverified,
+        };
         let outcome = run_oid4vp_chain(roots.clone(), LOCAL_NAME, leaf_hash, &[&leaf]).await;
         let case = format!("openid4vp://, {label}");
-        match roots {
-            Some(_) => cases.accepted(&case, outcome, trusted, 1),
-            None => cases.refused_for(&case, outcome, UNTRUSTED_VERIFIER),
-        }
+        cases.accepted(&case, outcome, expected, 1);
         for entry in [MdocEntry::Handler, MdocEntry::FacadeV1] {
             let outcome =
                 run_mdoc_chain(entry, roots.clone(), LOCAL_NAME, leaf_hash, &[&leaf]).await;
             let case = format!("mdoc-openid4vp:// {entry:?}, {label}");
-            match roots {
-                Some(_) => cases.accepted(&case, outcome, trusted, 1),
-                None => cases.refused_for(&case, outcome, UNTRUSTED_VERIFIER),
-            }
+            cases.accepted(&case, outcome, expected, 1);
         }
         let outcome =
             run_dc_api_chain(roots.clone(), "https://other.example", leaf_hash, &[&leaf]).await;
         let case = format!("dc_api, {label}");
-        match roots {
-            Some(_) => cases.accepted(&case, outcome, trusted, 0),
-            None => cases.refused_for(&case, outcome, UNTRUSTED_VERIFIER),
-        }
+        cases.accepted(&case, outcome, expected, 0);
     }
     cases.finish();
 }

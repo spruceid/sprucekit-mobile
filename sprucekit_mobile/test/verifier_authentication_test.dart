@@ -209,6 +209,7 @@ void main() {
             requestedBy: 'verifier.example',
             matches: [],
             verifierAuthentication: authentication,
+            responseHost: 'response.example',
           ),
         );
         final codec = Oid4vpMdoc.pigeonChannelCodec;
@@ -216,6 +217,7 @@ void main() {
             codec.decodeMessage(codec.encodeMessage(result))
                 as ProcessRequestSuccess;
         expect(decoded.info.verifierAuthentication, authentication);
+        expect(decoded.info.responseHost, 'response.example');
         expect(decoded, equals(result));
       });
     }

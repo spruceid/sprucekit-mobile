@@ -242,15 +242,16 @@ and `Oid4vpMdocRequestInfo.verifierAuthentication` (`processRequest`):
 | Value | Meaning | What the wallet shows |
 |---|---|---|
 | `x509TrustedChain` | The certificate chains to one of the trusted roots. | The verifier's name as authenticated. |
-| `x509Unverified` | X.509, but the certificate does not chain to a trusted root, or no roots were given. The request was accepted only because the response goes to the host the certificate names. | The verifier as unverified, named by the host its response goes to, not by its client ID: `domain`, or for `Oid4vpMdoc` the host after the prefix in `requestedBy`. |
+| `x509Unverified` | X.509, but the certificate does not chain to a trusted root, or no roots were given. The request is accepted so that the user can decide. | A warning, with the verifier as unverified, named by the host its response goes to, not by its client ID: `domain`, or for `Oid4vpMdoc` the `responseHost`. |
 | `notX509` | Another Client Identifier Prefix. This value does not judge it. | What the wallet shows for that prefix. |
 
 A request the wallet refuses is an error result
 (`HandleAuthRequestError`, `ProcessRequestError`), and nothing is sent to
-the verifier. An `x509_hash` request is refused without a trusted chain;
-with one, it may send its response to any `response_uri`. An `x509_san_dns`
-request is refused when its `response_uri` host is not the host its client ID
-names, whether or not its chain is trusted.
+the verifier. An `x509_san_dns` request is refused when its `response_uri`
+host is not the host its client ID names, whether or not its chain is
+trusted. An `x509_hash` request may send its response to any `response_uri`.
+An X.509 request that is unsigned, or whose chain is expired or otherwise
+invalid, is always refused.
 
 ### Digital Credentials API (Android)
 
@@ -277,9 +278,9 @@ if (result is DcApiError) {
   iOS extension handles ISO 18013-7 Annex C requests, which don't use these
   roots.
 
-Over the DC API the response goes to the calling website. An `x509_san_dns`
-request with a trusted chain is accepted from any of its `expected_origins`;
-without one, every expected origin must be on the host its client ID names.
+Over the DC API the response goes to the calling website, which the consent
+screen shows. An X.509 request is accepted from any of its
+`expected_origins`, with or without a trusted chain.
 
 Without stored roots, `GetCredentialActivity` trusts no verifier
 certificate. Its consent screen notes an unverified verifier, and a toast

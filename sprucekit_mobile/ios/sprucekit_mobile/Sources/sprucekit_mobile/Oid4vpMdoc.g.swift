@@ -137,9 +137,8 @@ func deepHashOid4vpMdoc(value: Any?, hasher: inout Hasher) {
 ///   authenticated name.
 /// - [x509Unverified] The verifier uses an X.509 prefix, but its chain does
 ///   not lead to a trusted root (or no roots were given). The request was
-///   accepted only because the response goes to the host its certificate
-///   names (OID4VP 1.0 §5.9.3). Treat the verifier as unauthenticated: name
-///   it by the host its response goes to.
+///   accepted so that the user can decide. Warn the user and treat the
+///   verifier as unauthenticated: name it by the host its response goes to.
 /// - [notX509] Any other Client Identifier Prefix, which this value does not
 ///   judge.
 enum Oid4vpMdocVerifierAuthentication: Int {
@@ -254,8 +253,7 @@ struct Oid4vpMdocRequestInfo: Hashable {
   /// Show it as the verifier's authenticated name only for
   /// [Oid4vpMdocVerifierAuthentication.x509TrustedChain]. For
   /// [Oid4vpMdocVerifierAuthentication.x509Unverified], name the verifier by
-  /// the host after the `x509_san_dns:` prefix: the response goes to that
-  /// host.
+  /// [responseHost].
   var requestedBy: String? = nil
   /// List of matching credentials
   var matches: [RequestMatch180137Data]
@@ -263,6 +261,10 @@ struct Oid4vpMdocRequestInfo: Hashable {
   /// authenticated name only for
   /// [Oid4vpMdocVerifierAuthentication.x509TrustedChain].
   var verifierAuthentication: Oid4vpMdocVerifierAuthentication
+  /// The host that the response is sent to. Show it to the user: with
+  /// [Oid4vpMdocVerifierAuthentication.x509Unverified] it is the only name of
+  /// the verifier to rely on.
+  var responseHost: String? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -270,11 +272,13 @@ struct Oid4vpMdocRequestInfo: Hashable {
     let requestedBy: String? = nilOrValue(pigeonVar_list[0])
     let matches = pigeonVar_list[1] as! [RequestMatch180137Data]
     let verifierAuthentication = pigeonVar_list[2] as! Oid4vpMdocVerifierAuthentication
+    let responseHost: String? = nilOrValue(pigeonVar_list[3])
 
     return Oid4vpMdocRequestInfo(
       requestedBy: requestedBy,
       matches: matches,
-      verifierAuthentication: verifierAuthentication
+      verifierAuthentication: verifierAuthentication,
+      responseHost: responseHost
     )
   }
   func toList() -> [Any?] {
@@ -282,6 +286,7 @@ struct Oid4vpMdocRequestInfo: Hashable {
       requestedBy,
       matches,
       verifierAuthentication,
+      responseHost,
     ]
   }
   static func == (lhs: Oid4vpMdocRequestInfo, rhs: Oid4vpMdocRequestInfo) -> Bool {
@@ -509,10 +514,10 @@ protocol Oid4vpMdoc {
   /// @param trustedVerifierRoots PEM CA certificates of the verifiers to
   ///   trust for requests signed with X.509 (`x509_san_dns`, `x509_hash`).
   ///   An entry may hold several certificates. Null or empty means that no
-  ///   certificate is trusted: an `x509_san_dns` request is then accepted only
-  ///   when its response goes to the host its certificate names, and is
-  ///   reported as [Oid4vpMdocVerifierAuthentication.x509Unverified]; an
-  ///   `x509_hash` request is refused. An entry that is empty or is not a PEM
+  ///   certificate is trusted: an X.509 request is then reported as
+  ///   [Oid4vpMdocVerifierAuthentication.x509Unverified], and an
+  ///   `x509_san_dns` one is refused when its response goes to another host
+  ///   than its certificate names. An entry that is empty or is not a PEM
   ///   certificate fails with an [Oid4vpMdocError], and no handler is left set
   ///   up.
   /// @return Result indicating success or error
@@ -551,10 +556,10 @@ class Oid4vpMdocSetup {
     /// @param trustedVerifierRoots PEM CA certificates of the verifiers to
     ///   trust for requests signed with X.509 (`x509_san_dns`, `x509_hash`).
     ///   An entry may hold several certificates. Null or empty means that no
-    ///   certificate is trusted: an `x509_san_dns` request is then accepted only
-    ///   when its response goes to the host its certificate names, and is
-    ///   reported as [Oid4vpMdocVerifierAuthentication.x509Unverified]; an
-    ///   `x509_hash` request is refused. An entry that is empty or is not a PEM
+    ///   certificate is trusted: an X.509 request is then reported as
+    ///   [Oid4vpMdocVerifierAuthentication.x509Unverified], and an
+    ///   `x509_san_dns` one is refused when its response goes to another host
+    ///   than its certificate names. An entry that is empty or is not a PEM
     ///   certificate fails with an [Oid4vpMdocError], and no handler is left set
     ///   up.
     /// @return Result indicating success or error

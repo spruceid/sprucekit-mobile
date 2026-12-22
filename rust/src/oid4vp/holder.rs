@@ -29,8 +29,7 @@ use openid4vp::{
         authorization_request::{
             parameters::{ClientMetadata, ResponseMode, ResponseType, TransactionData},
             verification::{
-                did::verify_with_resolver, verifier::P256Verifier, x509::X509Trust, x509_hash,
-                x509_san, RequestVerifier,
+                did::verify_with_resolver, verifier::P256Verifier, x509_san, RequestVerifier,
             },
             AuthorizationRequest, AuthorizationRequestObject, RequestIndirection,
         },
@@ -232,16 +231,15 @@ impl Holder {
     /// Uses VDC collection to retrieve the credentials for a given presentation definition.
     ///
     /// `trusted_verifier_roots` are the PEM CA certificates that
-    /// `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
+    /// `x509_san_dns` and `x509_hash` requests are checked against (OID4VP 1.0
     /// §5.9.3). With `None` or an empty list, no certificate is trusted.
     /// An X.509 request must be a signed Request Object whose `x5c` chain is
     /// valid ([`VerifierAuthentication::X509TrustedChain`] lists the
     /// checks), with or without trusted roots. An `x509_san_dns` request must also send its
     /// response to the host its certificate names, whether or not the chain is
     /// trusted. A valid chain that does not lead to a trusted root is accepted
-    /// only for `x509_san_dns`, and reported as
-    /// [`VerifierAuthentication::X509Unverified`]; an `x509_hash` request is
-    /// refused without a trusted chain. A refused verifier is
+    /// and reported as [`VerifierAuthentication::X509Unverified`]: warn the
+    /// user and let them decide. A refused verifier is
     /// [`OID4VPError::UntrustedVerifier`].
     /// A certificate that does not parse fails construction with
     /// [`OID4VPError::InvalidTrustedVerifierRoots`].
@@ -1010,15 +1008,15 @@ impl RequestVerifier for Holder {
 
         client_auth::ensure_signed(&request_jwt)?;
 
-        // OID4VP 1.0 §5.9.3: the chain must lead to the trusted verifier
-        // roots. A hash names no host to fall back on.
-        x509_hash::validate::<P256Verifier>(
+        // A chain that leads to no trusted verifier root is accepted as
+        // unauthenticated.
+        let trust = verifier_trust::validate_x509_hash(
             &self.metadata,
             decoded_request,
             request_jwt,
             self.trusted_verifier_roots.as_deref(),
         )?;
-        verifier_trust::record_x509_trust(X509Trust::TrustedChain);
+        verifier_trust::record_x509_trust(trust);
 
         Ok(())
     }
@@ -3148,11 +3146,11 @@ pub(crate) mod tests {
         assert!(holder.x509_san_dns(&request, Some(other)).await.is_err());
     }
 
-    /// A hash names no host to fall back on: a self-signed certificate is
-    /// refused even when the response goes to its own host, and a certificate
-    /// chained to a configured root is accepted.
+    /// An `x509_hash` certificate is accepted whether or not it chains to a
+    /// configured root, but a tampered signature or another certificate is
+    /// refused in both cases.
     #[tokio::test]
-    async fn an_x509_hash_request_needs_a_trusted_chain_and_a_tampered_one_is_refused() {
+    async fn an_x509_hash_request_is_accepted_and_a_tampered_one_is_refused() {
         use base64::prelude::{Engine as _, BASE64_URL_SAFE_NO_PAD};
         use sha2::Digest as _;
 
@@ -3163,11 +3161,20 @@ pub(crate) mod tests {
         let request: AuthorizationRequestObject =
             serde_json::from_value(claims.clone()).expect("invalid request");
         let jwt = sign_with_leaf(&certificate, &key, &claims);
-        let err = holder
-            .x509_hash(&request, Some(jwt))
+        holder
+            .x509_hash(&request, Some(jwt.clone()))
             .await
-            .expect_err("a self-signed x509_hash certificate was accepted");
-        assert!(format!("{err:#}").contains("not trusted"), "{err:#}");
+            .expect("a self-signed x509_hash certificate must be accepted");
+
+        let err = holder
+            .x509_hash(&request, Some(tamper_signature(&jwt)))
+            .await
+            .expect_err("a tampered signature must be refused");
+        assert!(format!("{err:#}").contains("signature"), "{err:#}");
+
+        let (other_certificate, other_key) = self_signed_leaf("verifier.example");
+        let other = sign_with_leaf(&other_certificate, &other_key, &claims);
+        assert!(holder.x509_hash(&request, Some(other)).await.is_err());
 
         let pki = TestPki::new("verifier.example");
         let holder = holder_with_roots(Some(vec![pki.root.pem()])).await.unwrap();
@@ -3425,11 +3432,11 @@ pub(crate) mod tests {
         format!("x509_hash:{}", leaf.x509_hash())
     }
 
-    /// An `x509_hash` request whose response goes to another host is accepted
-    /// only with a chain to a configured root, and is then flagged trusted. An
-    /// `x509_san_dns` one is refused even then (OID4VP 1.0 §5.9.3, no trusted
-    /// `client_id` list), and accepted as trusted when its response goes to
-    /// the certificate's host.
+    /// An `x509_hash` request whose response goes to another host is flagged
+    /// trusted with a chain to a configured root, and unverified otherwise. An
+    /// `x509_san_dns` one is refused in both cases (OID4VP 1.0 §5.9.3, no
+    /// trusted `client_id` list), and accepted as trusted when its response
+    /// goes to the certificate's host.
     #[tokio::test]
     async fn x509_requests_report_verifier_authentication() {
         let pki = TestPki::new("bank.example");
@@ -3441,17 +3448,30 @@ pub(crate) mod tests {
         ] {
             let request = || x509_request(&client_id, &[&pki.leaf]);
 
-            // No roots: nothing is trusted, and the response goes to another
-            // host than the certificate names.
-            let err = holder_with_roots(None)
-                .await
-                .unwrap()
-                .authorization_request(request())
-                .await
-                .expect_err("an untrusted x509 request was accepted");
-            assert!(format!("{err}").contains("not trusted"), "{err}");
-
             let is_san_dns = client_id.starts_with("x509_san_dns:");
+
+            // No roots, an unrelated CA as the only root, or an empty list:
+            // nothing is trusted, and the response goes to another host than
+            // the certificate names.
+            for roots in [None, Some(vec![pki.other_root.pem()]), Some(vec![])] {
+                let result = holder_with_roots(roots)
+                    .await
+                    .unwrap()
+                    .authorization_request(request())
+                    .await;
+                if is_san_dns {
+                    let err = result.expect_err("an untrusted x509_san_dns request was accepted");
+                    assert!(matches!(err, OID4VPError::UntrustedVerifier(_)), "{err}");
+                } else {
+                    assert_eq!(
+                        result
+                            .expect("an unverified x509_hash request was refused")
+                            .verifier_authentication(),
+                        VerifierAuthentication::X509Unverified
+                    );
+                }
+            }
+
             if is_san_dns {
                 let err = holder_with_roots(trusted.clone())
                     .await
@@ -3493,28 +3513,15 @@ pub(crate) mod tests {
                 ))
                 .await
                 .expect("a request with a trusted chain was refused");
-
-            // An unrelated CA as the only root, or an empty list: refused.
-            for roots in [vec![pki.other_root.pem()], vec![]] {
-                let err = holder_with_roots(Some(roots))
-                    .await
-                    .unwrap()
-                    .authorization_request(x509_request(&client_id, &[&pki.leaf]))
-                    .await
-                    .expect_err("a request with an untrusted chain was accepted");
-                assert!(
-                    format!("{err}").contains("trusted root"),
-                    "unexpected error: {err}"
-                );
-            }
         }
     }
 
     /// A certificate that does not chain to a configured root (self-signed, or
-    /// issued by another CA) is refused when the response goes to another host,
-    /// even when its SAN / hash matches.
+    /// issued by another CA) and whose response goes to another host: refused
+    /// for `x509_san_dns`, which would show a name nothing vouches for, and
+    /// unverified for `x509_hash`.
     #[tokio::test]
-    async fn x509_requests_with_untrusted_certificates_are_refused() {
+    async fn untrusted_certificates_with_a_foreign_response_uri() {
         let pki = TestPki::new("bank.example");
         let holder = holder_with_roots(Some(vec![pki.root.pem()])).await.unwrap();
 
@@ -3523,19 +3530,23 @@ pub(crate) mod tests {
             vec![&pki.other_leaf],
             vec![&pki.other_leaf, &pki.other_root],
         ] {
-            for client_id in [
-                "x509_san_dns:bank.example".to_string(),
-                x509_hash_client_id(x5c[0]),
-            ] {
-                let err = holder
-                    .authorization_request(x509_request(&client_id, &x5c))
-                    .await
-                    .expect_err("a request from an untrusted certificate was accepted");
-                assert!(
-                    format!("{err}").contains("trusted root"),
-                    "unexpected error: {err}"
-                );
-            }
+            let err = holder
+                .authorization_request(x509_request("x509_san_dns:bank.example", &x5c))
+                .await
+                .expect_err("a request from an untrusted certificate was accepted");
+            assert!(
+                format!("{err}").contains("trusted root"),
+                "unexpected error: {err}"
+            );
+
+            let permission_request = holder
+                .authorization_request(x509_request(&x509_hash_client_id(x5c[0]), &x5c))
+                .await
+                .expect("an unverified x509_hash request was refused");
+            assert_eq!(
+                permission_request.verifier_authentication(),
+                VerifierAuthentication::X509Unverified
+            );
         }
 
         // The crate's error, through the holder's verifier.
@@ -3543,16 +3554,6 @@ pub(crate) mod tests {
         let request: AuthorizationRequestObject = serde_json::from_value(claims.clone()).unwrap();
         let err = holder
             .x509_san_dns(
-                &request,
-                Some(signed_request(&claims, &[&pki.self_signed_leaf])),
-            )
-            .await
-            .expect_err("a self-signed verifier certificate was accepted");
-        assert_untrusted_chain(&err);
-        let claims = x509_request_claims(&x509_hash_client_id(&pki.self_signed_leaf));
-        let request: AuthorizationRequestObject = serde_json::from_value(claims.clone()).unwrap();
-        let err = holder
-            .x509_hash(
                 &request,
                 Some(signed_request(&claims, &[&pki.self_signed_leaf])),
             )
