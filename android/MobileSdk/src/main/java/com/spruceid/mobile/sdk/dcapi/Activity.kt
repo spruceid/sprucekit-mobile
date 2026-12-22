@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Card
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -158,9 +159,9 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
      * The consent view, with how the verifier was authenticated.
      *
      * [VerifierAuthentication.X509_UNVERIFIED] means the verifier signed the request with an
-     * X.509 certificate (`x509_san_dns`) that does not chain to [trustedVerifierRoots] (or there
-     * are none), and was accepted only because its expected origins are on the host the
-     * certificate names. Show such a verifier as unverified.
+     * X.509 certificate (`x509_san_dns`, `x509_hash`) that does not chain to
+     * [trustedVerifierRoots] (or there are none). Show such a verifier as unverified, named by
+     * its [origin], and let the user decide.
      *
      * By default, this calls the [ConsentView] without [verifierAuthentication]. Override this one
      * instead to show the verifier's authentication.
@@ -179,11 +180,10 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
     /**
      * PEM CA certificates of the verifiers this wallet trusts for requests signed with X.509
      * (`x509_san_dns`, `x509_hash`). A request whose `x5c` chain leads to one of them is
-     * authenticated. Otherwise, and when this returns `null` (the default) or an empty list, an
-     * `x509_san_dns` request is accepted only when every expected origin is on the host its
-     * certificate names, and is reported as [VerifierAuthentication.X509_UNVERIFIED] to
-     * [ConsentView]; any other X.509 request is rejected (OpenID4VP 1.0 §5.9.3). Unsigned
-     * requests are unaffected.
+     * authenticated. Otherwise, and when this returns `null` (the default) or an empty list, a
+     * request with a valid chain is reported as [VerifierAuthentication.X509_UNVERIFIED] to
+     * [ConsentView]. An invalid or expired chain is rejected either way. Requests that don't use
+     * X.509 are unaffected.
      *
      * To trust verifiers, override [trustedVerifierRoots]. It is called once per request, on the
      * main thread: move any storage access to a background dispatcher.
@@ -470,7 +470,13 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
 
     @Composable
     private fun BottomSheet(content: @Composable (ColumnScope.() -> Unit)) {
-        Column(modifier = Modifier.fillMaxHeight(), verticalArrangement = Arrangement.Bottom) {
+        // On Android 15 and later the window is edge to edge: keep the sheet clear of the system bars.
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .safeDrawingPadding(),
+            verticalArrangement = Arrangement.Bottom
+        ) {
             Card {
                 content()
             }

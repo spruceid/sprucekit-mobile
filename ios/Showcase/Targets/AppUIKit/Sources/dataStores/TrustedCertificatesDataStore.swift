@@ -130,9 +130,8 @@ class TrustedCertificatesDataStore {
     )
 
     /// Wallet side: CAs of the verifiers the wallet trusts for `x509_san_dns`
-    /// and `x509_hash` requests. Starts empty: while it is, only `x509_san_dns`
-    /// requests whose response goes to the host their certificate names are
-    /// accepted, and the verifier is shown as unverified.
+    /// and `x509_hash` requests. Starts empty: while it is, every X.509
+    /// verifier is shown as unverified.
     static let trustedVerifiers = TrustedCertificatesDataStore(
         tableName: DatabaseManager.TABLE_TRUSTED_VERIFIER_CERTIFICATES,
         defaultCertificates: [],
@@ -157,10 +156,10 @@ class TrustedCertificatesDataStore {
     /// PEM certificates to pass as `trustedVerifierRoots`. `nil` when the
     /// store was read and is empty. If the store can't be read, this returns
     /// `[]` (`getAllCertificates()` returns `[]` on errors). The SDK treats
-    /// both as "no certificate is trusted": an `x509_san_dns` verifier with a
-    /// valid chain is then accepted only when its response goes to the host its
-    /// certificate names, and is reported as unverified. An `x509_hash`
-    /// verifier and an invalid chain are refused.
+    /// both as "no certificate is trusted": a verifier with a valid chain is
+    /// then reported as unverified. An invalid chain is refused, and so is an
+    /// `x509_san_dns` verifier whose response goes to another host than its
+    /// certificate names.
     func trustedVerifierRoots() -> [String]? {
         guard let database = getDatabase() else {
             print("\(tableName): database unavailable, trusting no X.509 verifier")

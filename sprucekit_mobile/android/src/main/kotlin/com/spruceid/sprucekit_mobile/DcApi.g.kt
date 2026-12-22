@@ -485,9 +485,9 @@ interface DcApi {
    *   the same roots as `Oid4vp.createHolder` and `Oid4vpMdoc.initialize`.
    *   A root removed in an app update stays trusted by the activity until
    *   the app has run this call once.
-   * - Without a stored list, no certificate is trusted: an `x509_san_dns`
-   *   verifier is shown as unverified, and an X.509 request that needs a
-   *   trusted chain is refused.
+   * - Without a stored list, no certificate is trusted: a verifier with a
+   *   valid X.509 certificate chain is shown as unverified, and the user
+   *   decides.
    *
    * On iOS: checks the certificates in the same way, stores nothing, and
    * returns [DcApiSuccess] or [DcApiError]. The iOS extension handles

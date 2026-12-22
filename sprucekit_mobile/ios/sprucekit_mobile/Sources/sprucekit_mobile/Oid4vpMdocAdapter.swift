@@ -164,7 +164,8 @@ class Oid4vpMdocAdapter: Oid4vpMdoc {
                     requestedBy: inProgressRequest.requestedBy(),
                     matches: matchesData,
                     verifierAuthentication: pigeonMdocVerifierAuthentication(
-                        inProgressRequest.verifierAuthentication())
+                        inProgressRequest.verifierAuthentication()),
+                    responseHost: inProgressRequest.responseHost()
                 )
 
                 completion(.success(ProcessRequestSuccess(info: info)))

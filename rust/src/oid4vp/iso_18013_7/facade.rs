@@ -15,7 +15,7 @@ use openid4vp::{
     core::{
         authorization_request::{
             parameters::ResponseMode,
-            verification::{verifier::P256Verifier, x509::X509Trust, x509_hash, RequestVerifier},
+            verification::{verifier::P256Verifier, RequestVerifier},
             AuthorizationRequest, AuthorizationRequestObject, RequestIndirection,
         },
         dcql_query::DcqlQuery,
@@ -104,9 +104,9 @@ pub enum Oid4vp180137FacadeError {
     #[error("Failed to initialize the OID4VP handler: {0}")]
     Initialization(String),
     /// The request uses an X.509 Client Identifier Prefix and its verifier is
-    /// not trusted: the request is not signed, its `x5c` chain is not valid,
-    /// or the chain does not lead to a trusted verifier root and the response
-    /// goes to a host the certificate does not name.
+    /// refused: the request is not signed, its `x5c` chain is not valid, or an
+    /// `x509_san_dns` chain does not lead to a trusted verifier root and the
+    /// response goes to a host the certificate does not name.
     #[error("The verifier is not trusted: {0}")]
     UntrustedVerifier(String),
 }
@@ -196,17 +196,17 @@ impl fmt::Debug for Oid4vp180137Facade {
 impl Oid4vp180137Facade {
     /// `trusted_verifier_roots` are the PEM CA certificates that X.509
     /// requests (`x509_san_dns` and `x509_hash`, and draft 18 `x509_san_uri`)
-    /// must chain to (OID4VP 1.0 §5.9.3). With `None` or an empty list, no
+    /// are checked against (OID4VP 1.0 §5.9.3). With `None` or an empty list, no
     /// certificate is trusted. An X.509 request must be a signed Request
     /// Object whose `x5c` chain is valid
     /// ([`VerifierAuthentication::X509TrustedChain`] lists the checks), with or
     /// without trusted roots. An `x509_san_dns` request must also send its
     /// response to the host its certificate names (draft 18 `x509_san_uri`: to
     /// the `client_id` URI itself), whether or not the chain is trusted. A
-    /// valid chain that does not lead to a trusted root is accepted only for
-    /// those two, and reported as [`VerifierAuthentication::X509Unverified`];
-    /// an `x509_hash` request is refused without a trusted chain. A refused
-    /// verifier is [`Oid4vp180137FacadeError::UntrustedVerifier`].
+    /// valid chain that does not lead to a trusted root is accepted and
+    /// reported as [`VerifierAuthentication::X509Unverified`]: warn the user
+    /// and let them decide. A refused verifier is
+    /// [`Oid4vp180137FacadeError::UntrustedVerifier`].
     /// A certificate that does not parse fails construction with
     /// [`Oid4vp180137FacadeError::Initialization`].
     #[uniffi::constructor(default(trusted_verifier_roots = None))]
@@ -311,6 +311,17 @@ impl Oid4vp180137Session {
                 request.request.client_id().map(|id| id.0.clone())
             }
         }
+    }
+
+    /// The host that the response is sent to. Show it to the user: with
+    /// [`VerifierAuthentication::X509Unverified`] it is the only name of the
+    /// verifier to rely on.
+    pub fn response_host(&self) -> Option<String> {
+        let return_uri = match &self.inner {
+            Oid4vp180137SessionInner::V1(request) => request.request.return_uri(),
+            Oid4vp180137SessionInner::Draft18(request) => request.request.return_uri(),
+        };
+        return_uri.host_str().map(ToOwned::to_owned)
     }
 
     pub fn matches(&self) -> Vec<Arc<RequestMatch180137>> {
@@ -674,15 +685,15 @@ impl RequestVerifier for Oid4vp180137Facade {
         request_jwt: Option<String>,
     ) -> Result<()> {
         let request_jwt = verifier_trust::signed_request_jwt("x509_hash", request_jwt)?;
-        // OID4VP 1.0 §5.9.3: the chain must lead to the trusted verifier
-        // roots. A hash names no host to fall back on.
-        x509_hash::validate::<P256Verifier>(
+        // A chain that leads to no trusted verifier root is accepted as
+        // unauthenticated.
+        let trust = verifier_trust::validate_x509_hash(
             OpenId4vpWallet::metadata(self),
             decoded_request,
             request_jwt,
             self.trusted_verifier_roots.as_deref(),
         )?;
-        verifier_trust::record_x509_trust(X509Trust::TrustedChain);
+        verifier_trust::record_x509_trust(trust);
         Ok(())
     }
 }
@@ -758,15 +769,15 @@ impl draft18_verification::RequestVerifier for Oid4vp180137Facade {
 
         let request_jwt = verifier_trust::signed_request_jwt("x509_hash", request_jwt)?;
         let current_request = convert_request_object(decoded_request)?;
-        // OID4VP 1.0 §5.9.3: the chain must lead to the trusted verifier
-        // roots. A hash names no host to fall back on.
-        x509_hash::validate::<P256Verifier>(
+        // A chain that leads to no trusted verifier root is accepted as
+        // unauthenticated.
+        let trust = verifier_trust::validate_x509_hash(
             &self.v1_metadata,
             &current_request,
             request_jwt,
             self.trusted_verifier_roots.as_deref(),
         )?;
-        verifier_trust::record_x509_trust(X509Trust::TrustedChain);
+        verifier_trust::record_x509_trust(trust);
         Ok(())
     }
 }
@@ -1843,11 +1854,10 @@ mod tests {
         )
     }
 
-    /// For v1 `x509_san_dns` and `x509_hash` requests whose response goes to
-    /// another host than the certificate names, a chain to a configured root
-    /// is required, and the session then reports it. An `x509_san_dns` one
-    /// must also send its response to the certificate's host (OID4VP 1.0
-    /// §5.9.3, no trusted `client_id` list).
+    /// The session of a v1 `x509_hash` request reports whether its chain leads
+    /// to a configured root. An `x509_san_dns` one must send its response to
+    /// the certificate's host in both cases (OID4VP 1.0 §5.9.3, no trusted
+    /// `client_id` list).
     #[tokio::test]
     async fn v1_x509_sessions_report_verifier_authentication() {
         use crate::oid4vp::test_x509::{assert_untrusted_chain, signed_request, TestCert, TestPki};
@@ -1875,12 +1885,27 @@ mod tests {
             ),
             (hash(&pki.leaf), None),
         ] {
-            let err = test_facade()
-                .await
-                .process_request(request.clone())
-                .await
-                .expect_err("an untrusted x509 request was accepted");
-            assert!(format!("{err}").contains("not trusted"), "{err}");
+            let other_roots = Some(vec![pki.other_root.pem()]);
+            for roots in [None, other_roots, Some(vec![])] {
+                let result = test_facade_with_roots(roots)
+                    .await
+                    .process_request(request.clone())
+                    .await;
+                if own_host.is_some() {
+                    let err = result.expect_err("an untrusted x509_san_dns request was accepted");
+                    assert!(
+                        matches!(err, Oid4vp180137FacadeError::UntrustedVerifier(_)),
+                        "{err}"
+                    );
+                } else {
+                    assert_eq!(
+                        result
+                            .expect("an unverified x509_hash request was refused")
+                            .verifier_authentication(),
+                        VerifierAuthentication::X509Unverified
+                    );
+                }
+            }
 
             if own_host.is_some() {
                 let err = test_facade_with_roots(trusted.clone())
@@ -1902,32 +1927,26 @@ mod tests {
                 session.verifier_authentication(),
                 VerifierAuthentication::X509TrustedChain
             );
-
-            let other_roots = Some(vec![pki.other_root.pem()]);
-            for roots in [other_roots, Some(vec![])] {
-                test_facade_with_roots(roots)
-                    .await
-                    .process_request(request.clone())
-                    .await
-                    .expect_err("a request with an untrusted chain was accepted");
-            }
         }
 
         // A self-signed certificate with a matching SAN / hash is not trusted.
-        for request in [
-            by_value(san_dns, &san_dns_jwt(&pki.self_signed_leaf)),
-            hash(&pki.self_signed_leaf),
-        ] {
-            let err = test_facade_with_roots(trusted.clone())
-                .await
-                .process_request(request)
-                .await
-                .expect_err("a self-signed verifier certificate was accepted");
-            assert!(
-                format!("{err}").contains("trusted root"),
-                "unexpected error: {err}"
-            );
-        }
+        let facade = test_facade_with_roots(trusted.clone()).await;
+        let err = facade
+            .process_request(by_value(san_dns, &san_dns_jwt(&pki.self_signed_leaf)))
+            .await
+            .expect_err("a self-signed verifier certificate was accepted");
+        assert!(
+            format!("{err}").contains("trusted root"),
+            "unexpected error: {err}"
+        );
+        let session = facade
+            .process_request(hash(&pki.self_signed_leaf))
+            .await
+            .expect("an unverified x509_hash request was refused");
+        assert_eq!(
+            session.verifier_authentication(),
+            VerifierAuthentication::X509Unverified
+        );
 
         // Not an X.509 prefix.
         let session = test_facade_with_roots(trusted)
@@ -1958,7 +1977,7 @@ mod tests {
     /// `x509_san_uri` requests (OID4VP 1.0 §5.9.3), and requires the response
     /// to go to the host the certificate names.
     #[tokio::test]
-    async fn draft18_x509_requests_need_a_trusted_chain() {
+    async fn draft18_x509_san_requests_validate_the_chain_and_the_response_host() {
         use crate::oid4vp::test_x509::{assert_untrusted_chain, signed_request, TestCert, TestPki};
 
         let pki = TestPki::new("bank.example");
@@ -2024,6 +2043,54 @@ mod tests {
         .await
         .expect_err("a request from an untrusted CA was accepted");
         assert_untrusted_chain(&err);
+    }
+
+    /// A draft 18 `x509_hash` request is accepted whether or not its chain
+    /// leads to a configured root, but not with a tampered signature or
+    /// another certificate than the hash names.
+    #[tokio::test]
+    async fn draft18_x509_hash_requests_report_verifier_authentication() {
+        use crate::oid4vp::{
+            holder::tests::tamper_signature,
+            test_x509::{signed_request, TestPki},
+        };
+
+        let pki = TestPki::new("bank.example");
+        let hash = pki.leaf.x509_hash();
+        let mut claims = draft18_x509_request_claims();
+        claims["client_id"] = json!(hash);
+        claims["client_id_scheme"] = json!("x509_hash");
+        let jwt = signed_request(&claims, &[&pki.leaf]);
+
+        for (roots, expected) in [
+            (None, VerifierAuthentication::X509Unverified),
+            (
+                Some(vec![pki.other_root.pem()]),
+                VerifierAuthentication::X509Unverified,
+            ),
+            (
+                Some(vec![pki.root.pem()]),
+                VerifierAuthentication::X509TrustedChain,
+            ),
+        ] {
+            let facade = test_facade_with_roots(roots).await;
+            let session = facade
+                .process_request(by_value(&hash, &jwt))
+                .await
+                .expect("a draft 18 x509_hash request was refused");
+            assert_eq!(session.verifier_authentication(), expected);
+            assert_eq!(session.response_host().as_deref(), Some("response.example"));
+
+            for refused in [
+                tamper_signature(&jwt),
+                signed_request(&claims, &[&pki.self_signed_leaf]),
+            ] {
+                facade
+                    .process_request(by_value(&hash, &refused))
+                    .await
+                    .expect_err("a request that its certificate does not sign was accepted");
+            }
+        }
     }
 
     #[tokio::test]

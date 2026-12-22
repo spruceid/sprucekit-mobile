@@ -177,7 +177,8 @@ internal class Oid4vpMdocAdapter(
                     matches = matchesData,
                     verifierAuthentication = pigeonMdocVerifierAuthentication(
                         inProgressRequest.verifierAuthentication()
-                    )
+                    ),
+                    responseHost = inProgressRequest.responseHost()
                 )
 
                 callback(Result.success(ProcessRequestSuccess(info)))
