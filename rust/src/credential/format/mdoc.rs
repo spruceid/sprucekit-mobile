@@ -283,12 +283,12 @@ impl Mdoc {
         Self { inner, key_alias }
     }
 
-    /// Whether the mdoc holds the data element `element` in `namespace`.
-    pub(crate) fn has_element(&self, namespace: &str, element: &str) -> bool {
+    pub(crate) fn element_value(&self, namespace: &str, element: &str) -> Option<&ciborium::Value> {
         self.document()
             .namespaces
-            .get(namespace)
-            .is_some_and(|elements| elements.contains_key(element))
+            .get(namespace)?
+            .get(element)
+            .map(|item| &item.as_ref().element_value)
     }
 
     /// Check if the mdoc satisfies a DCQL credential query.

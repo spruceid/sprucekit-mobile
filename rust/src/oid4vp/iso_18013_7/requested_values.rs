@@ -9,7 +9,9 @@ use isomdl::definitions::{
     device_request::NameSpace, helpers::NonEmptyMap, issuer_signed::IssuerSignedItemBytes,
 };
 use itertools::Itertools;
-use openid4vp::core::dcql_query::{DcqlCredentialClaimsQueryPath, DcqlCredentialQuery, DcqlQuery};
+use openid4vp::core::dcql_query::{
+    DcqlCredentialClaimsQuery, DcqlCredentialClaimsQueryPath, DcqlCredentialQuery, DcqlQuery,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -148,6 +150,8 @@ pub fn find_match(
         })
         .collect();
 
+    ensure_requested_values(credential_query, &elements_map, &field_map)?;
+
     let mut requested_fields = BTreeMap::new();
     let mut missing_fields = BTreeMap::new();
 
@@ -232,6 +236,29 @@ pub fn find_match(
         missing_fields,
         validity_status: credential.validity_status(),
     })
+}
+
+pub(crate) fn ensure_requested_values(
+    credential_query: &DcqlCredentialQuery,
+    elements_map: &BTreeMap<String, BTreeMap<String, FieldId180137>>,
+    field_map: &FieldMap,
+) -> Result<()> {
+    let missing_or_matching = |claim: &DcqlCredentialClaimsQuery| {
+        claim
+            .namespace()
+            .zip(claim.element_identifier())
+            .and_then(|(namespace, element)| elements_map.get(namespace)?.get(element))
+            .and_then(|field_id| field_map.get(field_id))
+            .is_none_or(|(_, item)| {
+                claim.matches_values(|expected| expected.matches_cbor(&item.as_ref().element_value))
+            })
+    };
+
+    if !credential_query.satisfies_claims(missing_or_matching) {
+        bail!("the credential does not satisfy the claim values or claim sets of the query")
+    }
+
+    Ok(())
 }
 
 pub fn cbor_to_string(cbor: &Cbor) -> Option<String> {
@@ -387,6 +414,7 @@ mod test {
 
     use openid4vp::core::dcql_query::DcqlQuery;
     use rstest::rstest;
+    use serde_json::json;
 
     use crate::crypto::{KeyAlias, RustTestKeyManager};
 
@@ -418,6 +446,69 @@ mod test {
         let request = &request[0];
         assert_eq!(request.requested_fields.len(), 12 - missing_fields);
         assert_eq!(request.missing_fields.len(), missing_fields);
+    }
+
+    #[rstest]
+    #[case::same_value("age_over_18", json!([true]), true)]
+    #[case::other_value("age_over_60", json!([true]), false)]
+    #[case::nearest_age_same_value("age_over_20", json!([true]), true)]
+    #[case::nearest_age_other_value("age_over_65", json!([true]), false)]
+    #[case::missing_element("age_over_30", json!([true]), true)]
+    #[tokio::test]
+    async fn mdl_matches_only_the_requested_values(
+        #[case] element: &str,
+        #[case] values: serde_json::Value,
+        #[case] matches: bool,
+    ) {
+        let dcql_query = json!({ "credentials": [{
+            "id": "mDL",
+            "format": "mso_mdoc",
+            "meta": { "doctype_value": "org.iso.18013.5.1.mDL" },
+            "claims": [{ "path": ["org.iso.18013.5.1", element], "values": values }]
+        }] });
+
+        assert_eq!(match_count(dcql_query).await, usize::from(matches));
+    }
+
+    #[tokio::test]
+    async fn extra_path_components_do_not_skip_the_value_check() {
+        let dcql_query = json!({ "credentials": [{
+            "id": "mDL",
+            "format": "mso_mdoc",
+            "meta": { "doctype_value": "org.iso.18013.5.1.mDL" },
+            "claims": [{ "path": ["org.iso.18013.5.1", "age_over_60", "x"], "values": [true] }]
+        }] });
+
+        assert_eq!(match_count(dcql_query).await, 0);
+    }
+
+    #[tokio::test]
+    async fn another_claim_set_can_match_when_one_has_the_wrong_value() {
+        let dcql_query = json!({ "credentials": [{
+            "id": "mDL",
+            "format": "mso_mdoc",
+            "meta": { "doctype_value": "org.iso.18013.5.1.mDL" },
+            "claims": [
+                { "id": "age", "path": ["org.iso.18013.5.1", "age_over_60"], "values": [true] },
+                { "id": "name", "path": ["org.iso.18013.5.1", "given_name"] }
+            ],
+            "claim_sets": [["age"], ["name"]]
+        }] });
+
+        assert_eq!(match_count(dcql_query).await, 1);
+    }
+
+    async fn match_count(dcql_query: serde_json::Value) -> usize {
+        let key_manager = Arc::new(RustTestKeyManager::default());
+        let key_alias = KeyAlias("".to_string());
+        key_manager
+            .generate_p256_signing_key(key_alias.clone())
+            .await
+            .unwrap();
+        let credential = crate::mdl::util::generate_test_mdl(key_manager, key_alias).unwrap();
+        let dcql_query: DcqlQuery = serde_json::from_value(dcql_query).unwrap();
+
+        parse_request(&dcql_query, [&credential].into_iter()).len()
     }
 
     #[test]

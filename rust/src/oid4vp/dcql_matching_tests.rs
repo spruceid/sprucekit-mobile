@@ -224,7 +224,7 @@ fn jwt_vc_claims_match_inside_the_vc_claim() {
 }
 
 #[tokio::test]
-async fn mdoc_claims_ignore_the_requested_values() {
+async fn mdoc_claims_match_the_requested_values() {
     let key_manager = RustTestKeyManager::default();
     let alias = KeyAlias("claims_values".to_string());
     key_manager
@@ -234,14 +234,27 @@ async fn mdoc_claims_ignore_the_requested_values() {
     let mdoc = crate::mdl::util::generate_test_mdl(Arc::new(key_manager), alias).unwrap();
     let credential = ParsedCredential::new_mso_mdoc(Arc::new(mdoc));
 
-    let query = query(
-        "mso_mdoc",
-        json!({ "claims": [{
-            "path": ["org.iso.18013.5.1", "given_name"],
-            "values": ["not-the-given-name"]
-        }] }),
-    );
-    assert!(credential.satisfies_dcql_query(&query));
+    for (element, values, matches) in [
+        ("age_over_18", json!([true]), true),
+        ("age_over_60", json!([true]), false),
+        ("age_over_60", json!([true, false]), true),
+        ("age_over_18", json!(["true"]), false),
+        ("given_name", json!(["Jane", "John"]), true),
+        ("given_name", json!(["Jane"]), false),
+    ] {
+        let query = query(
+            "mso_mdoc",
+            json!({ "claims": [{
+                "path": ["org.iso.18013.5.1", element],
+                "values": values
+            }] }),
+        );
+        assert_eq!(
+            credential.satisfies_dcql_query(&query),
+            matches,
+            "{element} {values}"
+        );
+    }
 }
 
 fn satisfiable(dcql: Json, matched: &[&str]) -> bool {

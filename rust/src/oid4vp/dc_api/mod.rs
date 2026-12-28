@@ -538,6 +538,22 @@ mod test {
         }
     }
 
+    #[tokio::test]
+    async fn mdl_matches_only_the_requested_values() {
+        let mdoc = test_mdoc().await;
+
+        for (element, matches) in [("age_over_18", true), ("age_over_60", false)] {
+            let query = serde_json::from_value(json!({
+                "id": "mDL",
+                "format": "mso_mdoc",
+                "meta": { "doctype_value": "org.iso.18013.5.1.mDL" },
+                "claims": [{ "path": ["org.iso.18013.5.1", element], "values": [true] }]
+            }))
+            .unwrap();
+            assert_eq!(find_match(&query, &mdoc).is_ok(), matches, "{element}");
+        }
+    }
+
     #[test]
     fn default_metadata() {
         let metadata = super::default_metadata();
