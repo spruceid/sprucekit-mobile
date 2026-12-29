@@ -10,6 +10,7 @@ import 'demos/vcalm_demo.dart';
 import 'demos/oid4vp_mdoc_demo.dart';
 import 'demos/credential_pdf_demo.dart';
 import 'demos/scanner_demo.dart';
+import 'widgets/navigation_bar_safe_area.dart';
 import 'widgets/verifier_roots.dart';
 
 Future<void> main() async {
@@ -34,6 +35,7 @@ class MyApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
+      builder: (context, child) => NavigationBarSafeArea(child: child!),
       home: const HomeScreen(),
     );
   }
