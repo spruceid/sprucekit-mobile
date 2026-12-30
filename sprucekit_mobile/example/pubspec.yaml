@@ -14,7 +14,7 @@ dependencies:
   permission_handler: ^13.0.2
   qr_flutter: ^4.1.0
   share_plus: ^13.3.1
-  flutter_web_auth_2: ^5.0.0
+  flutter_web_auth_2: ^6.1.0
   sprucekit_mobile:
     path: ../
 
