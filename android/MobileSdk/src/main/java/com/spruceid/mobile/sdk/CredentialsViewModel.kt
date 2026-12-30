@@ -78,6 +78,15 @@ class CredentialsViewModel(application: Application) : AndroidViewModel(applicat
                     _error.value = Error(state["error"].toString())
                 }
 
+                // The normal close of a session also disconnects. Only a request that waits for
+                // the user is lost.
+                state.containsKey("disconnected") -> {
+                    if (_currState.value == PresentmentState.SELECT_NAMESPACES) {
+                        _currState.value = PresentmentState.ERROR
+                        _error.value = Error("The reader disconnected")
+                    }
+                }
+
                 state.containsKey("success") -> {
                     _currState.value = PresentmentState.SUCCESS
                 }

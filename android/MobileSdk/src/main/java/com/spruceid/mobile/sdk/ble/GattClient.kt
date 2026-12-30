@@ -52,6 +52,7 @@ class GattClient(
 
     private var useL2CAP = config.useL2CAP
 
+    @Volatile
     var gattClient: BluetoothGatt? = null
 
     var characteristicState: BluetoothGattCharacteristic? = null
@@ -119,6 +120,18 @@ class GattClient(
                 } else {
                     reportError("Invalid state transition to connected")
                 }
+            }
+
+            if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                // disconnect() clears gattClient first, so a match means that the peer ended the
+                // link or that the connection attempt failed. Another GATT is from a connection
+                // that this client already replaced or closed.
+                if (gatt !== gattClient) {
+                    reportLog("Ignoring the disconnect of a closed GATT connection")
+                    return
+                }
+                reportLog("The peer disconnected, status=$status")
+                callback.onPeerDisconnected()
             }
         }
 
@@ -744,6 +757,7 @@ class GattClient(
                 logger.w("Failed to transition to ERROR state, forcing transition")
                 stateMachine.forceTransitionTo(BleConnectionStateMachine.State.ERROR)
             }
+            callback.onError(Exception(text))
         } else {
             logger.d("Recoverable error handled without termination: $text")
             // For recoverable errors, still call original error handler
@@ -1034,10 +1048,13 @@ class GattClient(
                 reportLog("Error closing L2CAP socket: ${e.message}")
             }
 
-            if (gattClient != null) {
-                gattClient?.disconnect()
-                gattClient?.close()
+            val gatt = gattClient
+            if (gatt != null) {
+                // Cleared before the disconnect, so that its callback is not taken for a
+                // disconnect by the peer.
                 gattClient = null
+                gatt.disconnect()
+                gatt.close()
 
                 callback.onState(BleStates.DisconnectGattClient.string)
                 reportLog("Gatt Client disconnected.")

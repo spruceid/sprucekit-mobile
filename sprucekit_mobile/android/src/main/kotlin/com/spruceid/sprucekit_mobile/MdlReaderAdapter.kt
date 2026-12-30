@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.LifecycleOwner
 import com.spruceid.mobile.sdk.BLESessionStateDelegate
 import com.spruceid.mobile.sdk.IsoMdlReader
@@ -64,7 +65,8 @@ internal class MdlReaderAdapter(
      * it also tells a current session's events from those of one that was
      * cancelled.
      */
-    private var session: SessionEventQueue? = null
+    @VisibleForTesting
+    internal var session: SessionEventQueue? = null
     private var flutterCallback: MdlReaderCallback? = null
     private var currentState: MdlReaderStateUpdate =
         MdlReaderStateUpdate(state = MdlReaderState.UNINITIALIZED)
@@ -295,7 +297,8 @@ internal class MdlReaderAdapter(
      * Events of a session that is no longer current are dropped, including a
      * verification result that arrives after [cancel].
      */
-    private suspend fun handleBleStateUpdate(
+    @VisibleForTesting
+    internal suspend fun handleBleStateUpdate(
         session: SessionEventQueue,
         state: Map<String, Any>,
     ) {
@@ -355,6 +358,19 @@ internal class MdlReaderAdapter(
                     ),
                 )
             }
+
+            // Terminal: the holder declined or left, and no response follows.
+            state.containsKey("sessionEnded") -> {
+                updateState(
+                    MdlReaderStateUpdate(
+                        state = MdlReaderState.ERROR,
+                        error = "The holder ended the session before it sent a response.",
+                    ),
+                )
+            }
+
+            // Not progress. When it cuts the session short, `sessionEnded` follows.
+            state.containsKey("disconnected") -> {}
 
             // BLE has finer-grained progress signals (engagingQRCode,
             // selectNamespaces, etc.) used by the holder flow; reader-side

@@ -4,6 +4,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothProfile
 import android.content.Context
 import com.spruceid.mobile.sdk.ble.BleConnectionStateMachine.State
 import io.mockk.every
@@ -131,6 +132,70 @@ class GattClientTest {
         previous.disconnect()
 
         assertEquals(State.CONNECTED, stateMachine.getState())
+    }
+
+    /** The peer left, or the connection attempt failed: Android reports both as a disconnect. */
+    @Test
+    fun reportsAPeerDisconnect() {
+        val peer = RecordingCallback()
+        val (gatt, gattCallback) = connect(GattClient(peer, UUID.randomUUID(), isReader = false))
+
+        gattCallback.onConnectionStateChange(gatt, 133, BluetoothProfile.STATE_DISCONNECTED)
+
+        assertEquals(1, peer.disconnects)
+    }
+
+    /** Android can report the disconnect of a GATT connection that this side already closed. */
+    @Test
+    fun doesNotReportItsOwnDisconnect() {
+        val peer = RecordingCallback()
+        val client = GattClient(peer, UUID.randomUUID(), isReader = false)
+        val (gatt, gattCallback) = connect(client)
+        every { gatt.disconnect() } answers {
+            gattCallback.onConnectionStateChange(
+                gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED
+            )
+        }
+
+        client.disconnect()
+
+        verify { gatt.close() }
+        assertEquals(0, peer.disconnects)
+    }
+
+    /** A reader without the expected service leaves the session with no way to continue. */
+    @Test
+    fun reportsATerminalSetupError() {
+        val peer = RecordingCallback()
+        val (gatt, gattCallback) = connect(GattClient(peer, UUID.randomUUID(), isReader = false))
+        every { gatt.getService(any()) } returns null
+
+        gattCallback.onServicesDiscovered(gatt, BluetoothGatt.GATT_SUCCESS)
+
+        assertEquals(1, peer.errors.size)
+    }
+
+    private class RecordingCallback : GattClientCallback() {
+        var disconnects = 0
+        val errors = mutableListOf<Throwable>()
+
+        override fun onPeerDisconnected() {
+            disconnects++
+        }
+
+        override fun onError(error: Throwable) {
+            errors.add(error)
+        }
+    }
+
+    private fun connect(client: GattClient): Pair<BluetoothGatt, BluetoothGattCallback> {
+        val gatt = mockk<BluetoothGatt>(relaxed = true)
+        val gattCallback = slot<BluetoothGattCallback>()
+        val device = mockk<BluetoothDevice>(relaxed = true)
+        every { device.connectGatt(any(), any(), capture(gattCallback), any()) } returns gatt
+        client.connect(device, null)
+        connectStateMachine()
+        return gatt to gattCallback.captured
     }
 
     private fun connectStateMachine() {
