@@ -180,6 +180,8 @@ func deepHashMdlPresentation(value: Any?, hasher: inout Hasher) {
 
 /// Presentation state for ISO 18013-5 mDL presentation
 ///
+/// Deprecated: use [MdlPresentationStep], which has the NFC steps too.
+///
 /// An NFC tap based presentation reports its NFC detail in
 /// [MdlPresentationStateUpdate.nfcPhase] and uses the values of this enum
 /// for the main state.
@@ -210,7 +212,56 @@ enum MdlPresentationState: Int {
   case error = 11
 }
 
+/// Each step of an ISO 18013-5 mDL presentation, for QR and NFC
+///
+/// The usual order is:
+///  - QR: [initializing], [engagingQrCode]
+///  - NFC: [waitingForTap], [exchanging], [connecting]
+///  - then for both: [connected], [selectingNamespaces], [sendingResponse],
+///    [success]
+///
+/// [success], [timeout], [readerDisconnected], [nfcUnavailable] and [error]
+/// end the presentation.
+enum MdlPresentationStep: Int {
+  /// No presentation: none started yet, or the user canceled
+  case uninitialized = 0
+  /// NFC: ask the user to hold the phone on the reader. After a tap that
+  /// ended too early, [MdlPresentationStateUpdate.nfcTapLost] is true.
+  case waitingForTap = 1
+  /// NFC: the phone is on the reader and the handover is in progress
+  case exchanging = 2
+  /// NFC: the handover is complete and the phone connects over Bluetooth
+  case connecting = 3
+  /// QR: Bluetooth starts
+  case initializing = 4
+  /// QR: show [MdlPresentationStateUpdate.qrCodeUri]
+  case engagingQrCode = 5
+  /// iOS: Bluetooth needs to be turned on to continue
+  case bluetoothRequired = 6
+  /// iOS: Bluetooth authorization is required in Settings
+  case bluetoothAuthorizationRequired = 7
+  /// The reader is connected and did not send its request yet
+  case connected = 8
+  /// The reader sent its request. Ask the user which fields to share.
+  case selectingNamespaces = 9
+  /// The response is on its way, see [MdlPresentationStateUpdate.progress]
+  case sendingResponse = 10
+  /// The phone sent the full response. This does not mean that the reader
+  /// accepted it.
+  case success = 11
+  /// No reader connected in time
+  case timeout = 12
+  /// The reader disconnected before it had the full response
+  case readerDisconnected = 13
+  /// NFC was turned off during the wait for the tap. Fall back to QR.
+  case nfcUnavailable = 14
+  /// The presentation failed, see [MdlPresentationStateUpdate.error]
+  case error = 15
+}
+
 /// Where an NFC tap based presentation is, on top of [MdlPresentationState]
+///
+/// Deprecated: use [MdlPresentationStep].
 ///
 /// Set on Android after [MdlPresentation.initializeNfcPresentation]. The
 /// iOS adapter does not emit it. The main state stays within the existing
@@ -392,6 +443,8 @@ struct MdlItemsRequest: Hashable {
 /// Generated class from Pigeon that represents data sent in messages.
 struct MdlPresentationStateUpdate: Hashable {
   /// Current state
+  ///
+  /// Deprecated: use [step].
   var state: MdlPresentationState
   /// QR code URI (only set when state is engagingQrCode)
   var qrCodeUri: String? = nil
@@ -400,6 +453,8 @@ struct MdlPresentationStateUpdate: Hashable {
   /// Error message (only set when state is error)
   var error: String? = nil
   /// NFC detail for an NFC tap based presentation, see [MdlNfcPhase]
+  ///
+  /// Deprecated: use [step].
   var nfcPhase: MdlNfcPhase? = nil
   /// Common name of the reader certificate (only set together with
   /// [itemsRequests])
@@ -418,6 +473,14 @@ struct MdlPresentationStateUpdate: Hashable {
   /// [MdlReaderAuthenticationStatus.valid], for logs and support (only set
   /// together with [itemsRequests]). Never an identity to show the user.
   var readerAuthenticationErrors: String? = nil
+  /// Current step, for QR and NFC. The plugin always sets it.
+  var step: MdlPresentationStep? = nil
+  /// How much of the response is sent, from 0.0 to 1.0 (only set when [step]
+  /// is sendingResponse)
+  var progress: Double? = nil
+  /// True after a tap that ended before the handover was complete (only set
+  /// when [step] is waitingForTap). Ask the user to hold the phone still.
+  var nfcTapLost: Bool? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -430,6 +493,9 @@ struct MdlPresentationStateUpdate: Hashable {
     let readerName: String? = nilOrValue(pigeonVar_list[5])
     let readerAuthentication: MdlReaderAuthenticationStatus? = nilOrValue(pigeonVar_list[6])
     let readerAuthenticationErrors: String? = nilOrValue(pigeonVar_list[7])
+    let step: MdlPresentationStep? = nilOrValue(pigeonVar_list[8])
+    let progress: Double? = nilOrValue(pigeonVar_list[9])
+    let nfcTapLost: Bool? = nilOrValue(pigeonVar_list[10])
 
     return MdlPresentationStateUpdate(
       state: state,
@@ -439,7 +505,10 @@ struct MdlPresentationStateUpdate: Hashable {
       nfcPhase: nfcPhase,
       readerName: readerName,
       readerAuthentication: readerAuthentication,
-      readerAuthenticationErrors: readerAuthenticationErrors
+      readerAuthenticationErrors: readerAuthenticationErrors,
+      step: step,
+      progress: progress,
+      nfcTapLost: nfcTapLost
     )
   }
   func toList() -> [Any?] {
@@ -452,13 +521,16 @@ struct MdlPresentationStateUpdate: Hashable {
       readerName,
       readerAuthentication,
       readerAuthenticationErrors,
+      step,
+      progress,
+      nfcTapLost,
     ]
   }
   static func == (lhs: MdlPresentationStateUpdate, rhs: MdlPresentationStateUpdate) -> Bool {
     if Swift.type(of: lhs) != Swift.type(of: rhs) {
       return false
     }
-    return deepEqualsMdlPresentation(lhs.state, rhs.state) && deepEqualsMdlPresentation(lhs.qrCodeUri, rhs.qrCodeUri) && deepEqualsMdlPresentation(lhs.itemsRequests, rhs.itemsRequests) && deepEqualsMdlPresentation(lhs.error, rhs.error) && deepEqualsMdlPresentation(lhs.nfcPhase, rhs.nfcPhase) && deepEqualsMdlPresentation(lhs.readerName, rhs.readerName) && deepEqualsMdlPresentation(lhs.readerAuthentication, rhs.readerAuthentication) && deepEqualsMdlPresentation(lhs.readerAuthenticationErrors, rhs.readerAuthenticationErrors)
+    return deepEqualsMdlPresentation(lhs.state, rhs.state) && deepEqualsMdlPresentation(lhs.qrCodeUri, rhs.qrCodeUri) && deepEqualsMdlPresentation(lhs.itemsRequests, rhs.itemsRequests) && deepEqualsMdlPresentation(lhs.error, rhs.error) && deepEqualsMdlPresentation(lhs.nfcPhase, rhs.nfcPhase) && deepEqualsMdlPresentation(lhs.readerName, rhs.readerName) && deepEqualsMdlPresentation(lhs.readerAuthentication, rhs.readerAuthentication) && deepEqualsMdlPresentation(lhs.readerAuthenticationErrors, rhs.readerAuthenticationErrors) && deepEqualsMdlPresentation(lhs.step, rhs.step) && deepEqualsMdlPresentation(lhs.progress, rhs.progress) && deepEqualsMdlPresentation(lhs.nfcTapLost, rhs.nfcTapLost)
   }
 
   func hash(into hasher: inout Hasher) {
@@ -471,6 +543,9 @@ struct MdlPresentationStateUpdate: Hashable {
     deepHashMdlPresentation(value: readerName, hasher: &hasher)
     deepHashMdlPresentation(value: readerAuthentication, hasher: &hasher)
     deepHashMdlPresentation(value: readerAuthenticationErrors, hasher: &hasher)
+    deepHashMdlPresentation(value: step, hasher: &hasher)
+    deepHashMdlPresentation(value: progress, hasher: &hasher)
+    deepHashMdlPresentation(value: nfcTapLost, hasher: &hasher)
   }
 }
 
@@ -560,32 +635,38 @@ private class MdlPresentationPigeonCodecReader: FlutterStandardReader {
     case 130:
       let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)
       if let enumResultAsInt = enumResultAsInt {
-        return MdlNfcPhase(rawValue: enumResultAsInt)
+        return MdlPresentationStep(rawValue: enumResultAsInt)
       }
       return nil
     case 131:
       let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)
       if let enumResultAsInt = enumResultAsInt {
-        return MdlNfcAvailability(rawValue: enumResultAsInt)
+        return MdlNfcPhase(rawValue: enumResultAsInt)
       }
       return nil
     case 132:
       let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)
       if let enumResultAsInt = enumResultAsInt {
-        return MdlReaderAuthenticationStatus(rawValue: enumResultAsInt)
+        return MdlNfcAvailability(rawValue: enumResultAsInt)
       }
       return nil
     case 133:
-      return MdlNamespaceItem.fromList(self.readValue() as! [Any?])
+      let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)
+      if let enumResultAsInt = enumResultAsInt {
+        return MdlReaderAuthenticationStatus(rawValue: enumResultAsInt)
+      }
+      return nil
     case 134:
-      return MdlNamespaceRequest.fromList(self.readValue() as! [Any?])
+      return MdlNamespaceItem.fromList(self.readValue() as! [Any?])
     case 135:
-      return MdlItemsRequest.fromList(self.readValue() as! [Any?])
+      return MdlNamespaceRequest.fromList(self.readValue() as! [Any?])
     case 136:
-      return MdlPresentationStateUpdate.fromList(self.readValue() as! [Any?])
+      return MdlItemsRequest.fromList(self.readValue() as! [Any?])
     case 137:
-      return MdlPresentationSuccess.fromList(self.readValue() as! [Any?])
+      return MdlPresentationStateUpdate.fromList(self.readValue() as! [Any?])
     case 138:
+      return MdlPresentationSuccess.fromList(self.readValue() as! [Any?])
+    case 139:
       return MdlPresentationError.fromList(self.readValue() as! [Any?])
     default:
       return super.readValue(ofType: type)
@@ -598,32 +679,35 @@ private class MdlPresentationPigeonCodecWriter: FlutterStandardWriter {
     if let value = value as? MdlPresentationState {
       super.writeByte(129)
       super.writeValue(value.rawValue)
-    } else if let value = value as? MdlNfcPhase {
+    } else if let value = value as? MdlPresentationStep {
       super.writeByte(130)
       super.writeValue(value.rawValue)
-    } else if let value = value as? MdlNfcAvailability {
+    } else if let value = value as? MdlNfcPhase {
       super.writeByte(131)
       super.writeValue(value.rawValue)
-    } else if let value = value as? MdlReaderAuthenticationStatus {
+    } else if let value = value as? MdlNfcAvailability {
       super.writeByte(132)
       super.writeValue(value.rawValue)
-    } else if let value = value as? MdlNamespaceItem {
+    } else if let value = value as? MdlReaderAuthenticationStatus {
       super.writeByte(133)
-      super.writeValue(value.toList())
-    } else if let value = value as? MdlNamespaceRequest {
+      super.writeValue(value.rawValue)
+    } else if let value = value as? MdlNamespaceItem {
       super.writeByte(134)
       super.writeValue(value.toList())
-    } else if let value = value as? MdlItemsRequest {
+    } else if let value = value as? MdlNamespaceRequest {
       super.writeByte(135)
       super.writeValue(value.toList())
-    } else if let value = value as? MdlPresentationStateUpdate {
+    } else if let value = value as? MdlItemsRequest {
       super.writeByte(136)
       super.writeValue(value.toList())
-    } else if let value = value as? MdlPresentationSuccess {
+    } else if let value = value as? MdlPresentationStateUpdate {
       super.writeByte(137)
       super.writeValue(value.toList())
-    } else if let value = value as? MdlPresentationError {
+    } else if let value = value as? MdlPresentationSuccess {
       super.writeByte(138)
+      super.writeValue(value.toList())
+    } else if let value = value as? MdlPresentationError {
+      super.writeByte(139)
       super.writeValue(value.toList())
     } else {
       super.writeValue(value)

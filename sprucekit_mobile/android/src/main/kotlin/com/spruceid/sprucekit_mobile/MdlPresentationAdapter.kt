@@ -18,6 +18,8 @@ import androidx.lifecycle.LifecycleOwner
 import com.spruceid.mobile.sdk.BLESessionStateDelegate
 import com.spruceid.mobile.sdk.CredentialPresentData
 import com.spruceid.mobile.sdk.IsoMdlPresentation
+import com.spruceid.mobile.sdk.MdocPresentationState
+import com.spruceid.mobile.sdk.MdocPresentationTracker
 import com.spruceid.mobile.sdk.PresentationMode
 import com.spruceid.mobile.sdk.getBluetoothManager
 import com.spruceid.mobile.sdk.nfc.NfcListenManager
@@ -59,6 +61,10 @@ internal class MdlPresentationAdapter(
 
     // NFC tap-to-share
     private val nfc = NfcEngagementCoordinator()
+
+    // The source of `step`, `progress` and `nfcTapLost` in each update.
+    @VisibleForTesting
+    internal val tracker = MdocPresentationTracker()
     private var activityBinding: ActivityPluginBinding? = null
     private var activityResumed = false
     private var preferredServiceSet = false
@@ -114,6 +120,7 @@ internal class MdlPresentationAdapter(
             return
         }
 
+        tracker.startQr()
         updateState(MdlPresentationStateUpdate(state = MdlPresentationState.INITIALIZING))
 
         coroutineScope.launch {
@@ -206,6 +213,7 @@ internal class MdlPresentationAdapter(
             return
         }
 
+        tracker.startNfc()
         updateState(MdlPresentationStateUpdate(
             state = MdlPresentationState.INITIALIZING,
             nfcPhase = MdlNfcPhase.WAITING_FOR_TAP
@@ -245,11 +253,13 @@ internal class MdlPresentationAdapter(
         // handleStateUpdate. A caller that tears down on SUCCESS before then
         // cuts the transfer.
         try {
+            tracker.responseSubmitted()
             updateState(MdlPresentationStateUpdate(state = MdlPresentationState.SENDING_RESPONSE))
             presentation?.submitNamespaces(selectedNamespaces)
             callback(Result.success(MdlPresentationSuccess("Response submitted")))
         } catch (e: Exception) {
             Log.e(TAG, "Failed to submit namespaces", e)
+            tracker.failed(e.message ?: "Failed to submit namespaces")
             updateState(MdlPresentationStateUpdate(
                 state = MdlPresentationState.ERROR,
                 error = e.message ?: "Failed to submit namespaces"
@@ -260,6 +270,7 @@ internal class MdlPresentationAdapter(
 
     override fun cancel() {
         tearDown()
+        tracker.reset()
         updateState(MdlPresentationStateUpdate(state = MdlPresentationState.UNINITIALIZED))
     }
 
@@ -301,6 +312,7 @@ internal class MdlPresentationAdapter(
                 override fun error(error: Exception) {
                     Log.e(TAG, "Presentation error: ${error.message}", error)
                     releaseNfcAfterSession()
+                    tracker.failed(error.message)
                     updateState(MdlPresentationStateUpdate(
                         state = MdlPresentationState.ERROR,
                         error = error.message ?: "Unknown error"
@@ -330,6 +342,7 @@ internal class MdlPresentationAdapter(
         } catch (e: Exception) {
             Log.e(TAG, "Failed to initialize presentation", e)
             releaseNfcAfterSession()
+            tracker.failed(e.message ?: "Failed to initialize presentation")
             updateState(MdlPresentationStateUpdate(
                 state = MdlPresentationState.ERROR,
                 error = e.message ?: "Failed to initialize presentation"
@@ -347,8 +360,19 @@ internal class MdlPresentationAdapter(
 
     // MARK: - NFC
 
-    private val nfcListener = object : NfcPresentationService.Listener {
+    @VisibleForTesting
+    internal val nfcListener = object : NfcPresentationService.Listener {
         override fun isListening(): Boolean = nfc.isListening
+
+        override fun onTapStarted() {
+            tracker.tapStarted()
+            publishStep()
+        }
+
+        override fun onTapEnded() {
+            tracker.tapEnded()
+            publishStep()
+        }
 
         override fun onCarrierInfo(carrierInfo: NegotiatedCarrierInfo) {
             if (!nfc.onCarrierInfo()) return
@@ -357,6 +381,7 @@ internal class MdlPresentationAdapter(
                 // A cancel() or a new session can land between the callback
                 // and this block. Either one changes the generation.
                 if (generation != nfc.generation) return@launch
+                tracker.carrierNegotiated()
                 updateState(MdlPresentationStateUpdate(
                     state = MdlPresentationState.INITIALIZING,
                     nfcPhase = MdlNfcPhase.CONNECTING
@@ -367,7 +392,7 @@ internal class MdlPresentationAdapter(
 
         override fun onNegotiationFailed(error: NfcPresentationError) {
             // The phone left the reader before the handover finished. The
-            // user taps again, so the service stays armed.
+            // user taps again, so the service stays armed. onTapEnded follows.
             if (error == NfcPresentationError.CONNECTION_CLOSED) {
                 Log.i(TAG, "Reader tap ended early, still waiting for a tap")
                 return
@@ -377,6 +402,7 @@ internal class MdlPresentationAdapter(
             coroutineScope.launch {
                 if (generation != nfc.generation) return@launch
                 releaseNfcListening()
+                tracker.failed(error.humanReadable)
                 updateState(MdlPresentationStateUpdate(
                     state = MdlPresentationState.ERROR,
                     error = error.humanReadable
@@ -391,6 +417,7 @@ internal class MdlPresentationAdapter(
             val turningOff = state == NfcAdapter.STATE_OFF || state == NfcAdapter.STATE_TURNING_OFF
             if (!turningOff || !nfc.onNfcTurnedOff()) return
             releaseNfcListening()
+            tracker.nfcTurnedOff()
             updateState(MdlPresentationStateUpdate(
                 state = MdlPresentationState.ERROR,
                 error = "NFC was turned off",
@@ -522,16 +549,47 @@ internal class MdlPresentationAdapter(
     // MARK: - Internal methods
 
     private fun updateState(state: MdlPresentationStateUpdate) {
-        currentState = state
+        val update = state.withStep(tracker.state.value)
+        currentState = update
         // Ensure callback is invoked on the main thread as required by Flutter
         coroutineScope.launch {
-            flutterCallback?.onStateChange(state) { }
+            flutterCallback?.onStateChange(update) { }
         }
+    }
+
+    /** Sends a step that the deprecated fields do not show. They keep their values. */
+    private fun publishStep() {
+        val update = currentState.withStep(tracker.state.value)
+        val previous = currentState.progress
+        val current = update.progress
+        // A large response has many chunks. The UI does not need each of them.
+        val smallProgress = previous != null && current != null && current < 1.0 &&
+            current - previous < MIN_PROGRESS
+        if (update != currentState && !smallProgress) updateState(currentState)
     }
 
     @VisibleForTesting
     internal fun handleStateUpdate(state: Map<String, Any>) {
+        tracker.update(state)
         when {
+            state.containsKey("connected") -> {
+                if (currentState.state in CONNECTING_STATES) {
+                    updateState(MdlPresentationStateUpdate(state = MdlPresentationState.CONNECTED))
+                }
+            }
+
+            state.containsKey("centralDropped") -> {
+                // The holder keeps advertising, so the QR code is still good.
+                (tracker.state.value as? MdocPresentationState.Connecting)?.let {
+                    updateState(MdlPresentationStateUpdate(
+                        state = MdlPresentationState.ENGAGING_QR_CODE,
+                        qrCodeUri = it.qrPayload
+                    ))
+                }
+            }
+
+            state.containsKey("uploadProgress") -> publishStep()
+
             state.containsKey("timeout") -> {
                 releaseNfcAfterSession()
                 updateState(MdlPresentationStateUpdate(state = MdlPresentationState.TIMEOUT))
@@ -608,6 +666,15 @@ internal class MdlPresentationAdapter(
     private companion object {
         const val TAG = "MdlPresentationAdapter"
 
+        /** The smallest change of `progress` that is worth an update. */
+        const val MIN_PROGRESS = 0.01
+
+        /** States of a session that no reader connected to yet. */
+        val CONNECTING_STATES = setOf(
+            MdlPresentationState.INITIALIZING,
+            MdlPresentationState.ENGAGING_QR_CODE,
+        )
+
         /** States without a session, or with the outcome of one. */
         val ENDED_STATES = setOf(
             MdlPresentationState.UNINITIALIZED,
@@ -624,4 +691,28 @@ internal class MdlPresentationAdapter(
          */
         const val NFC_REPOLL_WINDOW_MILLIS = 5_000L
     }
+}
+
+/** The same update with the fields that come from the tracker. */
+private fun MdlPresentationStateUpdate.withStep(state: MdocPresentationState) = copy(
+    step = state.toStep(),
+    progress = (state as? MdocPresentationState.SendingResponse)?.progress,
+    nfcTapLost = (state as? MdocPresentationState.WaitingForTap)?.tapLost,
+)
+
+private fun MdocPresentationState.toStep(): MdlPresentationStep = when (this) {
+    MdocPresentationState.Uninitialized -> MdlPresentationStep.UNINITIALIZED
+    MdocPresentationState.Initializing -> MdlPresentationStep.INITIALIZING
+    is MdocPresentationState.Connecting -> MdlPresentationStep.ENGAGING_QR_CODE
+    is MdocPresentationState.WaitingForTap -> MdlPresentationStep.WAITING_FOR_TAP
+    MdocPresentationState.Exchanging -> MdlPresentationStep.EXCHANGING
+    MdocPresentationState.ConnectingViaNfc -> MdlPresentationStep.CONNECTING
+    MdocPresentationState.Connected -> MdlPresentationStep.CONNECTED
+    is MdocPresentationState.ReceivedRequest -> MdlPresentationStep.SELECTING_NAMESPACES
+    is MdocPresentationState.SendingResponse -> MdlPresentationStep.SENDING_RESPONSE
+    MdocPresentationState.SentResponse -> MdlPresentationStep.SUCCESS
+    MdocPresentationState.Timeout -> MdlPresentationStep.TIMEOUT
+    MdocPresentationState.ReaderDisconnected -> MdlPresentationStep.READER_DISCONNECTED
+    MdocPresentationState.NfcUnavailable -> MdlPresentationStep.NFC_UNAVAILABLE
+    is MdocPresentationState.Error -> MdlPresentationStep.ERROR
 }

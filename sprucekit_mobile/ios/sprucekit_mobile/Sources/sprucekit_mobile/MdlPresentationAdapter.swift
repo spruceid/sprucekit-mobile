@@ -114,7 +114,7 @@ class MdlPresentationAdapter: NSObject, MdlPresentation {
         }
 
         // Submit the response, signing with the context from DeviceKeyAuth.authenticate if any
-        updateState(MdlPresentationStateUpdate(state: .sendingResponse))
+        updateState(MdlPresentationStateUpdate(state: .sendingResponse, progress: 0))
         presentationManager?.authenticationContext = DeviceKeyAuthState.shared.currentContext()
         request.approve(items: selectedNamespaces)
         currentRequest = nil
@@ -137,8 +137,35 @@ class MdlPresentationAdapter: NSObject, MdlPresentation {
     }
 
     fileprivate func updateState(_ state: MdlPresentationStateUpdate) {
-        currentState = state
-        flutterCallback?.onStateChange(update: state) { _ in }
+        var update = state
+        update.step = step(for: state.state)
+        currentState = update
+        flutterCallback?.onStateChange(update: update) { _ in }
+    }
+
+    /// A large response has many progress callbacks. Skip the changes that are too small to see.
+    fileprivate func updateProgress(bytesSoFar: Int, outOfTotalBytes: Int) {
+        let progress = outOfTotalBytes > 0 ? min(Double(bytesSoFar) / Double(outOfTotalBytes), 1) : 0
+        if let previous = currentState.progress, progress < 1, progress - previous < 0.01 { return }
+        updateState(MdlPresentationStateUpdate(state: .sendingResponse, progress: progress))
+    }
+
+    /// iOS has no NFC engagement in this plugin, so each state has exactly one step.
+    private func step(for state: MdlPresentationState) -> MdlPresentationStep {
+        switch state {
+        case .uninitialized: return .uninitialized
+        case .initializing: return .initializing
+        case .bluetoothRequired: return .bluetoothRequired
+        case .bluetoothAuthorizationRequired: return .bluetoothAuthorizationRequired
+        case .engagingQrCode: return .engagingQrCode
+        case .connected: return .connected
+        case .selectingNamespaces: return .selectingNamespaces
+        case .sendingResponse: return .sendingResponse
+        case .success: return .success
+        case .timeout: return .timeout
+        case .readerDisconnected: return .readerDisconnected
+        case .error: return .error
+        }
     }
 
     fileprivate func handleRequest(_ request: MdocProximityPresentationManager.Request) {
@@ -221,8 +248,8 @@ private class PresentationDelegate: MdocProximityPresentationManager.Delegate {
         case let .receivedRequest(request: request):
             adapter?.handleRequest(request)
 
-        case .sendingResponse:
-            adapter?.updateState(MdlPresentationStateUpdate(state: .sendingResponse))
+        case let .sendingResponse(bytesSoFar: bytesSoFar, outOfTotalBytes: outOfTotalBytes):
+            adapter?.updateProgress(bytesSoFar: bytesSoFar, outOfTotalBytes: outOfTotalBytes)
 
         case .sentResponse:
             adapter?.updateState(MdlPresentationStateUpdate(state: .success))

@@ -19,9 +19,9 @@ class _MdlShareDemoState extends State<MdlShareDemo>
   final _mdlPresentation = MdlPresentation();
   final _spruceUtils = SpruceUtils();
 
-  MdlPresentationState _state = MdlPresentationState.uninitialized;
+  MdlPresentationStep _step = MdlPresentationStep.uninitialized;
 
-  /// Last update, kept for the NFC getters (isWaitingForNfcTap and friends).
+  /// Last update, for its progress and nfcTapLost.
   MdlPresentationStateUpdate? _lastUpdate;
   String? _qrCodeUri;
   String? _error;
@@ -206,7 +206,9 @@ class _MdlShareDemoState extends State<MdlShareDemo>
 
     setState(() {
       _error = null;
-      _state = MdlPresentationState.initializing;
+      _step = nfc
+          ? MdlPresentationStep.waitingForTap
+          : MdlPresentationStep.initializing;
     });
 
     try {
@@ -223,13 +225,13 @@ class _MdlShareDemoState extends State<MdlShareDemo>
       if (result is MdlPresentationError) {
         setState(() {
           _error = result.message;
-          _state = MdlPresentationState.error;
+          _step = MdlPresentationStep.error;
         });
       }
     } catch (e) {
       setState(() {
         _error = 'Error starting presentation: $e';
-        _state = MdlPresentationState.error;
+        _step = MdlPresentationStep.error;
       });
     }
   }
@@ -260,7 +262,7 @@ class _MdlShareDemoState extends State<MdlShareDemo>
   void _cancelPresentation() {
     _mdlPresentation.cancel();
     setState(() {
-      _state = MdlPresentationState.uninitialized;
+      _step = MdlPresentationStep.uninitialized;
       _lastUpdate = null;
       _qrCodeUri = null;
       _itemsRequests = null;
@@ -297,7 +299,8 @@ class _MdlShareDemoState extends State<MdlShareDemo>
   @override
   void onStateChange(MdlPresentationStateUpdate update) {
     setState(() {
-      _state = update.state;
+      // The plugin sets the step in every update.
+      _step = update.step!;
       _lastUpdate = update;
       _qrCodeUri = update.qrCodeUri;
       _error = update.error;
@@ -325,7 +328,7 @@ class _MdlShareDemoState extends State<MdlShareDemo>
       appBar: AppBar(
         title: const Text('Share mDL Demo'),
         actions: [
-          if (_state != MdlPresentationState.uninitialized)
+          if (_step != MdlPresentationStep.uninitialized)
             IconButton(
               icon: const Icon(Icons.close),
               onPressed: _cancelPresentation,
@@ -344,16 +347,29 @@ class _MdlShareDemoState extends State<MdlShareDemo>
     }
 
     // Step 2: Have mDL, not started yet - show start button
-    if (_state == MdlPresentationState.uninitialized) {
+    if (_step == MdlPresentationStep.uninitialized) {
       return _buildStartPresentationView();
     }
 
     // Step 3: Initializing, or an NFC tap in progress
-    if (_lastUpdate?.isWaitingForNfcTap ?? false) {
+    if (_step == MdlPresentationStep.waitingForTap) {
       return _buildNfcWaitingView();
     }
 
-    if (_lastUpdate?.isConnectingViaNfc ?? false) {
+    if (_step == MdlPresentationStep.exchanging) {
+      return const Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(height: 16),
+            Text('Keep the phone on the reader...'),
+          ],
+        ),
+      );
+    }
+
+    if (_step == MdlPresentationStep.connecting) {
       return const Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -366,7 +382,7 @@ class _MdlShareDemoState extends State<MdlShareDemo>
       );
     }
 
-    if (_state == MdlPresentationState.initializing) {
+    if (_step == MdlPresentationStep.initializing) {
       return const Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -380,17 +396,17 @@ class _MdlShareDemoState extends State<MdlShareDemo>
     }
 
     // Step 4: QR code ready
-    if (_state == MdlPresentationState.engagingQrCode && _qrCodeUri != null) {
+    if (_step == MdlPresentationStep.engagingQrCode && _qrCodeUri != null) {
       return _buildQrCodeView();
     }
 
     // Step 4b: NFC turned off while waiting for the tap
-    if (_lastUpdate?.isNfcUnavailable ?? false) {
+    if (_step == MdlPresentationStep.nfcUnavailable) {
       return _buildNfcUnavailableView();
     }
 
     // Step 5: Connected, waiting for request or selecting namespaces
-    if (_state == MdlPresentationState.connected) {
+    if (_step == MdlPresentationStep.connected) {
       return const Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -403,52 +419,52 @@ class _MdlShareDemoState extends State<MdlShareDemo>
       );
     }
 
-    if (_state == MdlPresentationState.selectingNamespaces &&
+    if (_step == MdlPresentationStep.selectingNamespaces &&
         _itemsRequests != null) {
       return _buildSelectNamespacesView();
     }
 
     // Step 6: Sending response
-    if (_state == MdlPresentationState.sendingResponse) {
-      return const Center(
+    if (_step == MdlPresentationStep.sendingResponse) {
+      return Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            CircularProgressIndicator(),
-            SizedBox(height: 16),
-            Text('Sending response...'),
+            CircularProgressIndicator(value: _lastUpdate?.progress),
+            const SizedBox(height: 16),
+            const Text('Sending response...'),
           ],
         ),
       );
     }
 
     // Step 7: Success
-    if (_state == MdlPresentationState.success) {
+    if (_step == MdlPresentationStep.success) {
       return _buildSuccessView();
     }
 
     // Step 8: Timeout
-    if (_state == MdlPresentationState.timeout) {
+    if (_step == MdlPresentationStep.timeout) {
       return _buildTimeoutView();
     }
 
     // Step 9: Reader disconnected
-    if (_state == MdlPresentationState.readerDisconnected) {
+    if (_step == MdlPresentationStep.readerDisconnected) {
       return _buildReaderDisconnectedView();
     }
 
     // Step 10: Bluetooth required
-    if (_state == MdlPresentationState.bluetoothRequired) {
+    if (_step == MdlPresentationStep.bluetoothRequired) {
       return _buildBluetoothRequiredView();
     }
 
     // Step 11: Bluetooth authorization required
-    if (_state == MdlPresentationState.bluetoothAuthorizationRequired) {
+    if (_step == MdlPresentationStep.bluetoothAuthorizationRequired) {
       return _buildBluetoothAuthorizationRequiredView();
     }
 
     // Step 12: Error
-    if (_state == MdlPresentationState.error) {
+    if (_step == MdlPresentationStep.error) {
       return _buildErrorView();
     }
 
@@ -614,7 +630,10 @@ class _MdlShareDemoState extends State<MdlShareDemo>
             Icon(Icons.nfc, size: 80, color: Theme.of(context).primaryColor),
             const SizedBox(height: 24),
             Text(
-              'Hold your phone near the reader',
+              _lastUpdate?.nfcTapLost ?? false
+                  ? 'The phone left the reader too early. Hold it still and '
+                        'try again.'
+                  : 'Hold your phone near the reader',
               style: Theme.of(context).textTheme.headlineSmall,
               textAlign: TextAlign.center,
             ),
