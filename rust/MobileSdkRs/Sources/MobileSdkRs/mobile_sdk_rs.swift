@@ -18287,6 +18287,336 @@ public func FfiConverterTypeCredentialRequirement_lower(_ value: CredentialRequi
 }
 
 
+/**
+ * A stored credential and its key, as the wallet recorded it at save time.
+ */
+public struct DedupIndexEntry: Equatable, Hashable {
+    public var credentialId: Uuid
+    public var key: DedupKey
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(credentialId: Uuid, key: DedupKey) {
+        self.credentialId = credentialId
+        self.key = key
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DedupIndexEntry: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDedupIndexEntry: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DedupIndexEntry {
+        return
+            try DedupIndexEntry(
+                credentialId: FfiConverterTypeUuid.read(from: &buf), 
+                key: FfiConverterTypeDedupKey.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DedupIndexEntry, into buf: inout [UInt8]) {
+        FfiConverterTypeUuid.write(value.credentialId, into: &buf)
+        FfiConverterTypeDedupKey.write(value.key, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDedupIndexEntry_lift(_ buf: RustBuffer) throws -> DedupIndexEntry {
+    return try FfiConverterTypeDedupIndexEntry.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDedupIndexEntry_lower(_ value: DedupIndexEntry) -> RustBuffer {
+    return FfiConverterTypeDedupIndexEntry.lower(value)
+}
+
+
+/**
+ * A credential's identity under one rule.
+ */
+public struct DedupKey: Equatable, Hashable {
+    public var ruleId: String
+    /**
+     * Hex SHA-256 digest of the rule id and the normalised key claims.
+     */
+    public var key: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(ruleId: String, 
+        /**
+         * Hex SHA-256 digest of the rule id and the normalised key claims.
+         */key: String) {
+        self.ruleId = ruleId
+        self.key = key
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DedupKey: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDedupKey: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DedupKey {
+        return
+            try DedupKey(
+                ruleId: FfiConverterString.read(from: &buf), 
+                key: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DedupKey, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.ruleId, into: &buf)
+        FfiConverterString.write(value.key, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDedupKey_lift(_ buf: RustBuffer) throws -> DedupKey {
+    return try FfiConverterTypeDedupKey.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDedupKey_lower(_ value: DedupKey) -> RustBuffer {
+    return FfiConverterTypeDedupKey.lower(value)
+}
+
+
+/**
+ * The outcome of matching an incoming credential against the wallet.
+ */
+public struct DedupPlan: Equatable, Hashable {
+    /**
+     * The rule that applied, or `None` when no rule covers this credential.
+     */
+    public var ruleId: String?
+    /**
+     * The incoming credential's key, to store with it once it is saved.
+     */
+    public var key: DedupKey?
+    /**
+     * The action for `matches`. [`DedupAction::KeepAll`] when no rule applied.
+     */
+    public var action: DedupAction
+    /**
+     * Stored credentials the incoming one duplicates.
+     */
+    public var matches: [Uuid]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The rule that applied, or `None` when no rule covers this credential.
+         */ruleId: String?, 
+        /**
+         * The incoming credential's key, to store with it once it is saved.
+         */key: DedupKey?, 
+        /**
+         * The action for `matches`. [`DedupAction::KeepAll`] when no rule applied.
+         */action: DedupAction, 
+        /**
+         * Stored credentials the incoming one duplicates.
+         */matches: [Uuid]) {
+        self.ruleId = ruleId
+        self.key = key
+        self.action = action
+        self.matches = matches
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DedupPlan: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDedupPlan: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DedupPlan {
+        return
+            try DedupPlan(
+                ruleId: FfiConverterOptionString.read(from: &buf), 
+                key: FfiConverterOptionTypeDedupKey.read(from: &buf), 
+                action: FfiConverterTypeDedupAction.read(from: &buf), 
+                matches: FfiConverterSequenceTypeUuid.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DedupPlan, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.ruleId, into: &buf)
+        FfiConverterOptionTypeDedupKey.write(value.key, into: &buf)
+        FfiConverterTypeDedupAction.write(value.action, into: &buf)
+        FfiConverterSequenceTypeUuid.write(value.matches, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDedupPlan_lift(_ buf: RustBuffer) throws -> DedupPlan {
+    return try FfiConverterTypeDedupPlan.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDedupPlan_lower(_ value: DedupPlan) -> RustBuffer {
+    return FfiConverterTypeDedupPlan.lower(value)
+}
+
+
+/**
+ * A rule that says when two credentials are the same.
+ */
+public struct DedupRule: Equatable, Hashable {
+    /**
+     * Stable name for the rule. Stored with each key and used to look up the
+     * user's preferred action.
+     */
+    public var id: String
+    /**
+     * The rule applies to a credential with any of these types: a W3C VC
+     * type (excluding `VerifiableCredential`), an SD-JWT VC `vct` or an mdoc
+     * doctype.
+     */
+    public var credentialTypes: [String]
+    /**
+     * Restrict the rule to these formats. `None` applies it to every format.
+     */
+    public var formats: [CredentialFormat]?
+    /**
+     * The claims that identify the credential. Each path is a list of object
+     * keys or array indexes into the credential's claims, as in a DCQL claims
+     * path: `["credentialSubject", "vehicleIdentificationNumber"]`, or
+     * `[namespace, element]` for an mdoc. Several paths form a composite key.
+     * An empty list means one credential per wallet for this rule.
+     */
+    public var keyClaimPaths: [[String]]
+    public var normalization: DedupKeyNormalization
+    public var defaultAction: DedupAction
+    /**
+     * The actions a user preference may choose instead of `default_action`.
+     */
+    public var allowedActions: [DedupAction]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Stable name for the rule. Stored with each key and used to look up the
+         * user's preferred action.
+         */id: String, 
+        /**
+         * The rule applies to a credential with any of these types: a W3C VC
+         * type (excluding `VerifiableCredential`), an SD-JWT VC `vct` or an mdoc
+         * doctype.
+         */credentialTypes: [String], 
+        /**
+         * Restrict the rule to these formats. `None` applies it to every format.
+         */formats: [CredentialFormat]?, 
+        /**
+         * The claims that identify the credential. Each path is a list of object
+         * keys or array indexes into the credential's claims, as in a DCQL claims
+         * path: `["credentialSubject", "vehicleIdentificationNumber"]`, or
+         * `[namespace, element]` for an mdoc. Several paths form a composite key.
+         * An empty list means one credential per wallet for this rule.
+         */keyClaimPaths: [[String]], normalization: DedupKeyNormalization, defaultAction: DedupAction, 
+        /**
+         * The actions a user preference may choose instead of `default_action`.
+         */allowedActions: [DedupAction]) {
+        self.id = id
+        self.credentialTypes = credentialTypes
+        self.formats = formats
+        self.keyClaimPaths = keyClaimPaths
+        self.normalization = normalization
+        self.defaultAction = defaultAction
+        self.allowedActions = allowedActions
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DedupRule: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDedupRule: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DedupRule {
+        return
+            try DedupRule(
+                id: FfiConverterString.read(from: &buf), 
+                credentialTypes: FfiConverterSequenceString.read(from: &buf), 
+                formats: FfiConverterOptionSequenceTypeCredentialFormat.read(from: &buf), 
+                keyClaimPaths: FfiConverterSequenceSequenceString.read(from: &buf), 
+                normalization: FfiConverterTypeDedupKeyNormalization.read(from: &buf), 
+                defaultAction: FfiConverterTypeDedupAction.read(from: &buf), 
+                allowedActions: FfiConverterSequenceTypeDedupAction.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DedupRule, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterSequenceString.write(value.credentialTypes, into: &buf)
+        FfiConverterOptionSequenceTypeCredentialFormat.write(value.formats, into: &buf)
+        FfiConverterSequenceSequenceString.write(value.keyClaimPaths, into: &buf)
+        FfiConverterTypeDedupKeyNormalization.write(value.normalization, into: &buf)
+        FfiConverterTypeDedupAction.write(value.defaultAction, into: &buf)
+        FfiConverterSequenceTypeDedupAction.write(value.allowedActions, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDedupRule_lift(_ buf: RustBuffer) throws -> DedupRule {
+    return try FfiConverterTypeDedupRule.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDedupRule_lower(_ value: DedupRule) -> RustBuffer {
+    return FfiConverterTypeDedupRule.lower(value)
+}
+
+
 public struct DeferredCredentialResponse: Equatable, Hashable {
     public var transactionId: String
     public var interval: UInt64
@@ -24645,6 +24975,180 @@ public func FfiConverterTypeDcApiError_lift(_ buf: RustBuffer) throws -> DcApiEr
 public func FfiConverterTypeDcApiError_lower(_ value: DcApiError) -> RustBuffer {
     return FfiConverterTypeDcApiError.lower(value)
 }
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * What happens to stored credentials that an incoming credential duplicates.
+ */
+
+public enum DedupAction: Equatable, Hashable {
+    
+    /**
+     * Keep every copy.
+     */
+    case keepAll
+    /**
+     * Hide the older copies from use, but keep them recoverable.
+     */
+    case archive
+    /**
+     * Delete the older copies. Wallets should delete them in the same
+     * transaction as the save, so a failed save never loses them.
+     */
+    case delete
+    /**
+     * Let the user decide. Wallets should not block the save on the answer:
+     * save, archive the older copies, then ask.
+     */
+    case ask
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension DedupAction: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDedupAction: FfiConverterRustBuffer {
+    typealias SwiftType = DedupAction
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DedupAction {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .keepAll
+        
+        case 2: return .archive
+        
+        case 3: return .delete
+        
+        case 4: return .ask
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: DedupAction, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .keepAll:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .archive:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .delete:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .ask:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDedupAction_lift(_ buf: RustBuffer) throws -> DedupAction {
+    return try FfiConverterTypeDedupAction.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDedupAction_lower(_ value: DedupAction) -> RustBuffer {
+    return FfiConverterTypeDedupAction.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * How a claim value is normalised before keys are compared.
+ */
+
+public enum DedupKeyNormalization: Equatable, Hashable {
+    
+    /**
+     * Compare values exactly as issued.
+     */
+    case exact
+    /**
+     * Trim surrounding whitespace and compare in upper case.
+     */
+    case trimUppercase
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension DedupKeyNormalization: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDedupKeyNormalization: FfiConverterRustBuffer {
+    typealias SwiftType = DedupKeyNormalization
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DedupKeyNormalization {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .exact
+        
+        case 2: return .trimUppercase
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: DedupKeyNormalization, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .exact:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .trimUppercase:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDedupKeyNormalization_lift(_ buf: RustBuffer) throws -> DedupKeyNormalization {
+    return try FfiConverterTypeDedupKeyNormalization.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDedupKeyNormalization_lower(_ value: DedupKeyNormalization) -> RustBuffer {
+    return FfiConverterTypeDedupKeyNormalization.lower(value)
+}
+
 
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
@@ -35214,6 +35718,30 @@ fileprivate struct FfiConverterOptionTypeCredentialInfo: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeDedupKey: FfiConverterRustBuffer {
+    typealias SwiftType = DedupKey?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeDedupKey.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeDedupKey.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeDelegatedVerifierOid4vpResponse: FfiConverterRustBuffer {
     typealias SwiftType = DelegatedVerifierOid4vpResponse?
 
@@ -35470,6 +35998,30 @@ fileprivate struct FfiConverterOptionSequenceTypeAcceptedMethodEntry: FfiConvert
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterSequenceTypeAcceptedMethodEntry.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionSequenceTypeCredentialFormat: FfiConverterRustBuffer {
+    typealias SwiftType = [CredentialFormat]?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterSequenceTypeCredentialFormat.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterSequenceTypeCredentialFormat.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -36147,6 +36699,56 @@ fileprivate struct FfiConverterSequenceTypeCredentialRequirement: FfiConverterRu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeDedupIndexEntry: FfiConverterRustBuffer {
+    typealias SwiftType = [DedupIndexEntry]
+
+    public static func write(_ value: [DedupIndexEntry], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDedupIndexEntry.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DedupIndexEntry] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DedupIndexEntry]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDedupIndexEntry.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDedupRule: FfiConverterRustBuffer {
+    typealias SwiftType = [DedupRule]
+
+    public static func write(_ value: [DedupRule], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDedupRule.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DedupRule] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DedupRule]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDedupRule.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeDynamicCredentialOffer: FfiConverterRustBuffer {
     typealias SwiftType = [DynamicCredentialOffer]
 
@@ -36597,6 +37199,31 @@ fileprivate struct FfiConverterSequenceTypeCborValue: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeCredentialFormat: FfiConverterRustBuffer {
+    typealias SwiftType = [CredentialFormat]
+
+    public static func write(_ value: [CredentialFormat], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCredentialFormat.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CredentialFormat] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CredentialFormat]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCredentialFormat.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeCryptosuiteEntry: FfiConverterRustBuffer {
     typealias SwiftType = [CryptosuiteEntry]
 
@@ -36614,6 +37241,31 @@ fileprivate struct FfiConverterSequenceTypeCryptosuiteEntry: FfiConverterRustBuf
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeCryptosuiteEntry.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDedupAction: FfiConverterRustBuffer {
+    typealias SwiftType = [DedupAction]
+
+    public static func write(_ value: [DedupAction], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDedupAction.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DedupAction] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DedupAction]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDedupAction.read(from: &buf))
         }
         return seq
     }
@@ -37020,6 +37672,32 @@ fileprivate struct FfiConverterDictionaryStringTypeClaimValue: FfiConverterRustB
         for _ in 0..<len {
             let key = try FfiConverterString.read(from: &buf)
             let value = try FfiConverterTypeClaimValue.read(from: &buf)
+            dict[key] = value
+        }
+        return dict
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterDictionaryStringTypeDedupAction: FfiConverterRustBuffer {
+    public static func write(_ value: [String: DedupAction], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for (key, value) in value {
+            FfiConverterString.write(key, into: &buf)
+            FfiConverterTypeDedupAction.write(value, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [String: DedupAction] {
+        let len: Int32 = try readInt(&buf)
+        var dict = [String: DedupAction]()
+        dict.reserveCapacity(Int(len))
+        for _ in 0..<len {
+            let key = try FfiConverterString.read(from: &buf)
+            let value = try FfiConverterTypeDedupAction.read(from: &buf)
             dict[key] = value
         }
         return dict
@@ -38018,6 +38696,39 @@ public func defaultLdJsonContext() -> [String: String]  {
 })
 }
 /**
+ * The credential's key under the first rule that applies to it, or `None`
+ * when no rule applies or the credential has no key.
+ */
+public func dedupKey(credential: ParsedCredential, rules: [DedupRule]) -> DedupKey?  {
+    return try!  FfiConverterOptionTypeDedupKey.lift(try! rustCall() {
+    uniffi_mobile_sdk_rs_fn_func_dedup_key(
+        FfiConverterTypeParsedCredential_lower(credential),
+        FfiConverterSequenceTypeDedupRule.lower(rules),$0
+    )
+})
+}
+/**
+ * Find the stored credentials that `incoming` duplicates.
+ *
+ * The first rule in `rules` that applies to `incoming` is used, so put more
+ * specific rules first. `user_preferences` maps a rule id to the action the
+ * user chose. A preference the rule does not allow is ignored.
+ *
+ * `existing` should leave out credentials saved in the same issuance as
+ * `incoming`, such as one credential issued in two formats, or they will
+ * match each other.
+ */
+public func planDedup(incoming: ParsedCredential, existing: [DedupIndexEntry], rules: [DedupRule], userPreferences: [String: DedupAction]) -> DedupPlan  {
+    return try!  FfiConverterTypeDedupPlan_lift(try! rustCall() {
+    uniffi_mobile_sdk_rs_fn_func_plan_dedup(
+        FfiConverterTypeParsedCredential_lower(incoming),
+        FfiConverterSequenceTypeDedupIndexEntry.lower(existing),
+        FfiConverterSequenceTypeDedupRule.lower(rules),
+        FfiConverterDictionaryStringTypeDedupAction.lower(userPreferences),$0
+    )
+})
+}
+/**
  * Generate a freshly-signed test `OpticalBarcodeCredential` (MachineReadableZone
  * type) and return it as a JSON-LD string.
  *
@@ -38834,6 +39545,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_func_default_ld_json_context() != 551) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_func_dedup_key() != 7290) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_func_plan_dedup() != 53025) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_func_generate_test_optical_barcode_credential() != 23054) {

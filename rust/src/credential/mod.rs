@@ -27,6 +27,7 @@ use uuid::Uuid;
 use vcdm2_sd_jwt::{SdJwtError, VCDM2SdJwt};
 
 pub mod activity_log;
+pub mod dedup;
 pub(crate) mod format;
 mod issued_verification;
 mod raw;

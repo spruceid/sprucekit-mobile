@@ -283,6 +283,12 @@ impl Mdoc {
         Self { inner, key_alias }
     }
 
+    /// The value of the data element `element` in `namespace`, as JSON.
+    pub(crate) fn element_json(&self, namespace: &str, element: &str) -> Option<serde_json::Value> {
+        let item = self.document().namespaces.get(namespace)?.get(element)?;
+        to_json_for_display(&item.as_ref().element_value)
+    }
+
     /// Whether the mdoc holds the data element `element` in `namespace`.
     pub(crate) fn has_element(&self, namespace: &str, element: &str) -> bool {
         self.document()
