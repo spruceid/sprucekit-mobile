@@ -9,13 +9,16 @@ final class PresentationManagerTests: XCTestCase {
     /// in it, also on a slow runner.
     private static let engagementTimeout: TimeInterval = 3
     private static let guardThatTimesOut = PreSessionGuard(engagementTimeout: engagementTimeout)
+    /// Limit for an event that has to happen. A wait ends as soon as the event arrives, so this only has to be longer
+    /// than a slow runner needs.
+    private static let eventTimeout: TimeInterval = 30
 
     func testTerminateWhileConnectedSignalsEndAndNotifies() throws {
         let session = try connectedSession()
 
         let dismissed = session.delegate.expect(.requestDismissed)
         session.wrapper.terminate(notify: true)
-        wait(for: [dismissed], timeout: 1)
+        wait(for: [dismissed], timeout: Self.eventTimeout)
 
         XCTAssertEqual(session.transport.signalEndCount, 1)
         XCTAssertEqual(session.delegate.states.filter { $0 == .requestDismissed }.count, 1)
@@ -26,7 +29,7 @@ final class PresentationManagerTests: XCTestCase {
 
         let dismissed = session.delegate.expect(.requestDismissed)
         session.wrapper.terminate(notify: true)
-        wait(for: [dismissed], timeout: 1)
+        wait(for: [dismissed], timeout: Self.eventTimeout)
     }
 
     /// The transport holds the wrapper, like the BLE managers do, so only terminating the session breaks the cycle.
@@ -39,14 +42,14 @@ final class PresentationManagerTests: XCTestCase {
             weakTransport = session.transport
             let dismissed = session.delegate.expect(.requestDismissed)
             session.wrapper.terminate(notify: true)
-            wait(for: [dismissed], timeout: 1)
+            wait(for: [dismissed], timeout: Self.eventTimeout)
         }
 
         let released = expectation(description: "session released")
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(1500)) {
             if weakWrapper == nil && weakTransport == nil { released.fulfill() }
         }
-        wait(for: [released], timeout: 2)
+        wait(for: [released], timeout: Self.eventTimeout)
     }
 
     func testSilencedSessionDoesNotNotify() throws {
@@ -65,7 +68,7 @@ final class PresentationManagerTests: XCTestCase {
         let session = try connectedSession()
         let dismissed = session.delegate.expect(.requestDismissed)
         session.wrapper.terminate(notify: true)
-        wait(for: [dismissed], timeout: 1)
+        wait(for: [dismissed], timeout: Self.eventTimeout)
 
         let anyState = session.delegate.expectAny()
         anyState.isInverted = true
@@ -84,7 +87,7 @@ final class PresentationManagerTests: XCTestCase {
         let dropped = session.delegate.expectDrop()
         let connectingAgain = session.delegate.expect { if case .connecting = $0 { true } else { false } }
         session.transport.deliver(Data([0xDE, 0xAD]))
-        wait(for: [dropped, connectingAgain], timeout: 5)
+        wait(for: [dropped, connectingAgain], timeout: Self.eventTimeout)
 
         XCTAssertEqual(session.transport.dropCount, 1)
         XCTAssertEqual(session.delegate.drops.map(\.count), [1])
@@ -93,7 +96,7 @@ final class PresentationManagerTests: XCTestCase {
         try peripheralConnect(session)
         let received = session.delegate.expect { if case .receivedRequest = $0 { true } else { false } }
         session.transport.deliver(try readerRequest(session))
-        wait(for: [received], timeout: 5)
+        wait(for: [received], timeout: Self.eventTimeout)
 
         XCTAssertEqual(session.transport.dropCount, 1)
         XCTAssertTrue(session.delegate.failures.isEmpty)
@@ -106,13 +109,13 @@ final class PresentationManagerTests: XCTestCase {
             try peripheralConnect(session)
             let dropped = session.delegate.expectDrop()
             session.transport.deliver(Data([0x00]))
-            wait(for: [dropped], timeout: 5)
+            wait(for: [dropped], timeout: Self.eventTimeout)
         }
 
         try peripheralConnect(session)
         let failed = session.delegate.expect(.error)
         session.transport.deliver(Data([0x00]))
-        wait(for: [failed], timeout: 5)
+        wait(for: [failed], timeout: Self.eventTimeout)
 
         XCTAssertEqual(session.transport.dropCount, 2)
         XCTAssertEqual(session.delegate.failures.count, 1)
@@ -126,7 +129,7 @@ final class PresentationManagerTests: XCTestCase {
 
         let dropped = session.delegate.expectDrop()
         session.wrapper.peripheralDidUpdate(state: .disconnected)
-        wait(for: [dropped], timeout: 5)
+        wait(for: [dropped], timeout: Self.eventTimeout)
 
         XCTAssertEqual(session.transport.dropCount, 1)
         XCTAssertFalse(session.delegate.states.contains(.readerDisconnected))
@@ -139,7 +142,7 @@ final class PresentationManagerTests: XCTestCase {
 
         let dropped = session.delegate.expectDrop()
         session.wrapper.peripheralDidUpdate(state: .centralLost)
-        wait(for: [dropped], timeout: 5)
+        wait(for: [dropped], timeout: Self.eventTimeout)
 
         XCTAssertTrue(session.delegate.drops[0].reason.contains("went away"))
     }
@@ -150,7 +153,7 @@ final class PresentationManagerTests: XCTestCase {
         try peripheralConnect(session)
 
         let failed = session.delegate.expect(.error)
-        wait(for: [failed], timeout: 5)
+        wait(for: [failed], timeout: Self.eventTimeout)
 
         XCTAssertTrue(session.delegate.failures[0].contains("No session was established"))
     }
@@ -162,7 +165,7 @@ final class PresentationManagerTests: XCTestCase {
         try peripheralConnect(session)
         let received = session.delegate.expect { if case .receivedRequest = $0 { true } else { false } }
         session.transport.deliver(request)
-        wait(for: [received], timeout: 5)
+        wait(for: [received], timeout: Self.eventTimeout)
 
         let failed = session.delegate.expect(.error)
         failed.isInverted = true
@@ -175,11 +178,11 @@ final class PresentationManagerTests: XCTestCase {
         try peripheralConnect(session)
         let received = session.delegate.expect { if case .receivedRequest = $0 { true } else { false } }
         session.transport.deliver(try readerRequest(session))
-        wait(for: [received], timeout: 5)
+        wait(for: [received], timeout: Self.eventTimeout)
 
         let failed = session.delegate.expect(.error)
         session.transport.deliver(Data([0x00]))
-        wait(for: [failed], timeout: 5)
+        wait(for: [failed], timeout: Self.eventTimeout)
 
         XCTAssertEqual(session.transport.dropCount, 0)
         XCTAssertTrue(session.delegate.drops.isEmpty)
@@ -190,11 +193,11 @@ final class PresentationManagerTests: XCTestCase {
         try peripheralConnect(session)
         let received = session.delegate.expect { if case .receivedRequest = $0 { true } else { false } }
         session.transport.deliver(try readerRequest(session))
-        wait(for: [received], timeout: 5)
+        wait(for: [received], timeout: Self.eventTimeout)
 
         let disconnected = session.delegate.expect(.readerDisconnected)
         session.wrapper.peripheralDidUpdate(state: .disconnected)
-        wait(for: [disconnected], timeout: 5)
+        wait(for: [disconnected], timeout: Self.eventTimeout)
 
         XCTAssertEqual(session.transport.dropCount, 0)
     }
@@ -209,15 +212,15 @@ final class PresentationManagerTests: XCTestCase {
         let dropped = session.delegate.expectDrop()
         let connectingAgain = session.delegate.expect { if case .connecting = $0 { true } else { false } }
         session.peripheral.deliver(Data([0xDE, 0xAD]))
-        wait(for: [dropped, connectingAgain], timeout: 5)
+        wait(for: [dropped, connectingAgain], timeout: Self.eventTimeout)
 
         let connected = session.delegate.expect(.connected)
         session.wrapper.centralDidUpdate(state: .connected)
-        wait(for: [connected], timeout: 5)
+        wait(for: [connected], timeout: Self.eventTimeout)
 
         let received = session.delegate.expect { if case .receivedRequest = $0 { true } else { false } }
         session.central.deliver(try readerRequest(session.delegate))
-        wait(for: [received], timeout: 5)
+        wait(for: [received], timeout: Self.eventTimeout)
 
         try assertRespondsOnTheCentralClient(session)
     }
@@ -232,7 +235,7 @@ final class PresentationManagerTests: XCTestCase {
         session.wrapper.centralDidUpdate(state: .connected)
         let received = session.delegate.expect { if case .receivedRequest = $0 { true } else { false } }
         session.central.deliver(try readerRequest(session.delegate))
-        wait(for: [received], timeout: 5)
+        wait(for: [received], timeout: Self.eventTimeout)
         XCTAssertEqual(session.delegate.states.filter { $0 == .connected }.count, connectedCount + 1)
 
         // The stray's late garbage and disconnect.
@@ -274,13 +277,13 @@ final class PresentationManagerTests: XCTestCase {
             serviceUuid: UUID().uuidString,
             bleDeviceAddress: nil
         )))
-        wait(for: [connecting], timeout: 5)
+        wait(for: [connecting], timeout: Self.eventTimeout)
         try peripheralConnect(wrapper, delegate)
         XCTAssertNotNil(released)
 
         let connected = delegate.expect(.connected)
         wrapper.centralDidUpdate(state: .connected)
-        wait(for: [connected], timeout: 5)
+        wait(for: [connected], timeout: Self.eventTimeout)
         XCTAssertNil(released)
     }
 
@@ -314,12 +317,12 @@ final class PresentationManagerTests: XCTestCase {
             serviceUuid: UUID().uuidString,
             bleDeviceAddress: nil
         )))
-        wait(for: [connecting], timeout: 5)
+        wait(for: [connecting], timeout: Self.eventTimeout)
         try peripheralConnect(wrapper, delegate)
 
         let failed = delegate.expect(.error)
         wrapper.centralDidUpdate(state: .connected)
-        wait(for: [failed], timeout: 5)
+        wait(for: [failed], timeout: Self.eventTimeout)
 
         XCTAssertTrue(delegate.failures.first?.contains("No session was established") == true)
         XCTAssertNil(releasedCentral)
@@ -334,7 +337,7 @@ final class PresentationManagerTests: XCTestCase {
         session.wrapper.centralDidUpdate(state: .connected)
         let disconnected = session.delegate.expect(.readerDisconnected)
         session.wrapper.centralDidUpdate(state: .disconnected)
-        wait(for: [disconnected], timeout: 5)
+        wait(for: [disconnected], timeout: Self.eventTimeout)
 
         let failed = session.delegate.expect(.error)
         failed.isInverted = true
@@ -349,11 +352,11 @@ final class PresentationManagerTests: XCTestCase {
         try peripheralConnect(session.wrapper, session.delegate)
         let dropped = session.delegate.expectDrop()
         session.peripheral.deliver(Data([0xDE, 0xAD]))
-        wait(for: [dropped], timeout: 5)
+        wait(for: [dropped], timeout: Self.eventTimeout)
 
         let failed = session.delegate.expect(.error)
         session.wrapper.centralDidUpdate(state: .connected)
-        wait(for: [failed], timeout: 5)
+        wait(for: [failed], timeout: Self.eventTimeout)
 
         XCTAssertTrue(session.delegate.failures.first?.contains("No session was established") == true)
     }
@@ -366,7 +369,7 @@ final class PresentationManagerTests: XCTestCase {
         session.wrapper.centralDidUpdate(state: .connected)
         let received = session.delegate.expect { if case .receivedRequest = $0 { true } else { false } }
         session.central.deliver(request)
-        wait(for: [received], timeout: 5)
+        wait(for: [received], timeout: Self.eventTimeout)
 
         let failed = session.delegate.expect(.error)
         failed.isInverted = true
@@ -388,7 +391,7 @@ final class PresentationManagerTests: XCTestCase {
         let dropped = session.delegate.expectDrop()
         let connectingAgain = session.delegate.expect { if case .connecting = $0 { true } else { false } }
         session.peripheral.deliver(Data([0xDE, 0xAD]))
-        wait(for: [dropped, connectingAgain], timeout: 5)
+        wait(for: [dropped, connectingAgain], timeout: Self.eventTimeout)
 
         // The released central client no longer counts.
         let noConnect = session.delegate.expect(.connected)
@@ -399,7 +402,7 @@ final class PresentationManagerTests: XCTestCase {
         let received = session.delegate.expect { if case .receivedRequest = $0 { true } else { false } }
         try peripheralConnect(session.wrapper, session.delegate)
         session.peripheral.deliver(try readerRequest(session.delegate))
-        wait(for: [received], timeout: 5)
+        wait(for: [received], timeout: Self.eventTimeout)
     }
 
     /// Established via the central client: late updates and messages from the peripheral server change nothing.
@@ -407,10 +410,10 @@ final class PresentationManagerTests: XCTestCase {
         let session = try dualConnectingSession()
         let connected = session.delegate.expect(.connected)
         session.wrapper.centralDidUpdate(state: .connected)
-        wait(for: [connected], timeout: 5)
+        wait(for: [connected], timeout: Self.eventTimeout)
         let received = session.delegate.expect { if case .receivedRequest = $0 { true } else { false } }
         session.central.deliver(try readerRequest(session.delegate))
-        wait(for: [received], timeout: 5)
+        wait(for: [received], timeout: Self.eventTimeout)
 
         let anyState = session.delegate.expectAny()
         anyState.isInverted = true
@@ -432,7 +435,7 @@ final class PresentationManagerTests: XCTestCase {
         try peripheralConnect(session.wrapper, session.delegate)
         let received = session.delegate.expect { if case .receivedRequest = $0 { true } else { false } }
         session.peripheral.deliver(try readerRequest(session.delegate))
-        wait(for: [received], timeout: 5)
+        wait(for: [received], timeout: Self.eventTimeout)
 
         let anyState = session.delegate.expectAny()
         anyState.isInverted = true
@@ -444,7 +447,7 @@ final class PresentationManagerTests: XCTestCase {
 
         let dismissed = session.delegate.expect(.requestDismissed)
         session.wrapper.terminate(notify: true)
-        wait(for: [dismissed], timeout: 5)
+        wait(for: [dismissed], timeout: Self.eventTimeout)
         XCTAssertEqual(session.peripheral.signalEndCount, 1)
         XCTAssertEqual(session.central.signalEndCount, 0)
     }
@@ -468,7 +471,7 @@ final class PresentationManagerTests: XCTestCase {
 
         let failed = delegate.expect(.error)
         wrapper.centralDidUpdate(state: .scanning(CentralClientDetails(serviceUuid: UUID().uuidString)))
-        wait(for: [failed], timeout: 5)
+        wait(for: [failed], timeout: Self.eventTimeout)
 
         XCTAssertEqual(delegate.failures.count, 1)
         XCTAssertTrue(delegate.failures.first?.contains("reader trust anchor") == true, "\(delegate.failures)")
@@ -507,7 +510,7 @@ final class PresentationManagerTests: XCTestCase {
             serviceUuid: UUID().uuidString,
             bleDeviceAddress: nil
         )))
-        wait(for: [connecting], timeout: 5)
+        wait(for: [connecting], timeout: Self.eventTimeout)
         return DualSession(wrapper: wrapper, delegate: delegate, central: central, peripheral: peripheral)
     }
 
@@ -515,7 +518,7 @@ final class PresentationManagerTests: XCTestCase {
     private func assertRespondsOnTheCentralClient(_ session: DualSession) throws {
         let dismissed = session.delegate.expect(.requestDismissed)
         session.wrapper.terminate(notify: true)
-        wait(for: [dismissed], timeout: 5)
+        wait(for: [dismissed], timeout: Self.eventTimeout)
         XCTAssertEqual(session.central.signalEndCount, 1)
         XCTAssertEqual(session.peripheral.signalEndCount, 0)
     }
@@ -526,7 +529,7 @@ final class PresentationManagerTests: XCTestCase {
     ) throws {
         let connected = delegate.expect(.connected)
         wrapper.peripheralDidUpdate(state: .connected)
-        wait(for: [connected], timeout: 5)
+        wait(for: [connected], timeout: Self.eventTimeout)
     }
 
     private struct Session {
@@ -550,7 +553,7 @@ final class PresentationManagerTests: XCTestCase {
 
         let connecting = delegate.expect { if case .connecting = $0 { true } else { false } }
         wrapper.centralDidUpdate(state: .scanning(CentralClientDetails(serviceUuid: UUID().uuidString)))
-        wait(for: [connecting], timeout: 5)
+        wait(for: [connecting], timeout: Self.eventTimeout)
         return Session(wrapper: wrapper, delegate: delegate, transport: transport)
     }
 
@@ -573,7 +576,7 @@ final class PresentationManagerTests: XCTestCase {
             serviceUuid: UUID().uuidString,
             bleDeviceAddress: nil
         )))
-        wait(for: [connecting], timeout: 5)
+        wait(for: [connecting], timeout: Self.eventTimeout)
         return Session(wrapper: wrapper, delegate: delegate, transport: transport)
     }
 
@@ -581,7 +584,7 @@ final class PresentationManagerTests: XCTestCase {
     private func peripheralConnect(_ session: Session) throws {
         let connected = session.delegate.expect(.connected)
         session.wrapper.peripheralDidUpdate(state: .connected)
-        wait(for: [connected], timeout: 5)
+        wait(for: [connected], timeout: Self.eventTimeout)
     }
 
     /// The SessionEstablishment a real reader sends after scanning the session's QR code.
@@ -606,7 +609,7 @@ final class PresentationManagerTests: XCTestCase {
         let session = try connectingSession()
         let connected = session.delegate.expect(.connected)
         session.wrapper.centralDidUpdate(state: .connected)
-        wait(for: [connected], timeout: 1)
+        wait(for: [connected], timeout: Self.eventTimeout)
         return session
     }
 }
