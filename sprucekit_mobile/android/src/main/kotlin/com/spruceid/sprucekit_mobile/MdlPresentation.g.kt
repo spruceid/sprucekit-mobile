@@ -198,6 +198,8 @@ class MdlPresentationFlutterError (
 /**
  * Presentation state for ISO 18013-5 mDL presentation
  *
+ * Deprecated: use [MdlPresentationStep], which has the NFC steps too.
+ *
  * An NFC tap based presentation reports its NFC detail in
  * [MdlPresentationStateUpdate.nfcPhase] and uses the values of this enum
  * for the main state.
@@ -236,7 +238,68 @@ enum class MdlPresentationState(val raw: Int) {
 }
 
 /**
+ * Each step of an ISO 18013-5 mDL presentation, for QR and NFC
+ *
+ * The usual order is:
+ *  - QR: [initializing], [engagingQrCode]
+ *  - NFC: [waitingForTap], [exchanging], [connecting]
+ *  - then for both: [connected], [selectingNamespaces], [sendingResponse],
+ *    [success]
+ *
+ * [success], [timeout], [readerDisconnected], [nfcUnavailable] and [error]
+ * end the presentation.
+ */
+enum class MdlPresentationStep(val raw: Int) {
+  /** No presentation: none started yet, or the user canceled */
+  UNINITIALIZED(0),
+  /**
+   * NFC: ask the user to hold the phone on the reader. After a tap that
+   * ended too early, [MdlPresentationStateUpdate.nfcTapLost] is true.
+   */
+  WAITING_FOR_TAP(1),
+  /** NFC: the phone is on the reader and the handover is in progress */
+  EXCHANGING(2),
+  /** NFC: the handover is complete and the phone connects over Bluetooth */
+  CONNECTING(3),
+  /** QR: Bluetooth starts */
+  INITIALIZING(4),
+  /** QR: show [MdlPresentationStateUpdate.qrCodeUri] */
+  ENGAGING_QR_CODE(5),
+  /** iOS: Bluetooth needs to be turned on to continue */
+  BLUETOOTH_REQUIRED(6),
+  /** iOS: Bluetooth authorization is required in Settings */
+  BLUETOOTH_AUTHORIZATION_REQUIRED(7),
+  /** The reader is connected and did not send its request yet */
+  CONNECTED(8),
+  /** The reader sent its request. Ask the user which fields to share. */
+  SELECTING_NAMESPACES(9),
+  /** The response is on its way, see [MdlPresentationStateUpdate.progress] */
+  SENDING_RESPONSE(10),
+  /**
+   * The phone sent the full response. This does not mean that the reader
+   * accepted it.
+   */
+  SUCCESS(11),
+  /** No reader connected in time */
+  TIMEOUT(12),
+  /** The reader disconnected before it had the full response */
+  READER_DISCONNECTED(13),
+  /** NFC was turned off during the wait for the tap. Fall back to QR. */
+  NFC_UNAVAILABLE(14),
+  /** The presentation failed, see [MdlPresentationStateUpdate.error] */
+  ERROR(15);
+
+  companion object {
+    fun ofRaw(raw: Int): MdlPresentationStep? {
+      return values().firstOrNull { it.raw == raw }
+    }
+  }
+}
+
+/**
  * Where an NFC tap based presentation is, on top of [MdlPresentationState]
+ *
+ * Deprecated: use [MdlPresentationStep].
  *
  * Set on Android after [MdlPresentation.initializeNfcPresentation]. The
  * iOS adapter does not emit it. The main state stays within the existing
@@ -466,7 +529,11 @@ data class MdlItemsRequest (
  * Generated class from Pigeon that represents data sent in messages.
  */
 data class MdlPresentationStateUpdate (
-  /** Current state */
+  /**
+   * Current state
+   *
+   * Deprecated: use [step].
+   */
   val state: MdlPresentationState,
   /** QR code URI (only set when state is engagingQrCode) */
   val qrCodeUri: String? = null,
@@ -474,7 +541,11 @@ data class MdlPresentationStateUpdate (
   val itemsRequests: List<MdlItemsRequest>? = null,
   /** Error message (only set when state is error) */
   val error: String? = null,
-  /** NFC detail for an NFC tap based presentation, see [MdlNfcPhase] */
+  /**
+   * NFC detail for an NFC tap based presentation, see [MdlNfcPhase]
+   *
+   * Deprecated: use [step].
+   */
   val nfcPhase: MdlNfcPhase? = null,
   /**
    * Common name of the reader certificate (only set together with
@@ -498,7 +569,19 @@ data class MdlPresentationStateUpdate (
    * [MdlReaderAuthenticationStatus.valid], for logs and support (only set
    * together with [itemsRequests]). Never an identity to show the user.
    */
-  val readerAuthenticationErrors: String? = null
+  val readerAuthenticationErrors: String? = null,
+  /** Current step, for QR and NFC. The plugin always sets it. */
+  val step: MdlPresentationStep? = null,
+  /**
+   * How much of the response is sent, from 0.0 to 1.0 (only set when [step]
+   * is sendingResponse)
+   */
+  val progress: Double? = null,
+  /**
+   * True after a tap that ended before the handover was complete (only set
+   * when [step] is waitingForTap). Ask the user to hold the phone still.
+   */
+  val nfcTapLost: Boolean? = null
 )
  {
   companion object {
@@ -511,7 +594,10 @@ data class MdlPresentationStateUpdate (
       val readerName = pigeonVar_list[5] as String?
       val readerAuthentication = pigeonVar_list[6] as MdlReaderAuthenticationStatus?
       val readerAuthenticationErrors = pigeonVar_list[7] as String?
-      return MdlPresentationStateUpdate(state, qrCodeUri, itemsRequests, error, nfcPhase, readerName, readerAuthentication, readerAuthenticationErrors)
+      val step = pigeonVar_list[8] as MdlPresentationStep?
+      val progress = pigeonVar_list[9] as Double?
+      val nfcTapLost = pigeonVar_list[10] as Boolean?
+      return MdlPresentationStateUpdate(state, qrCodeUri, itemsRequests, error, nfcPhase, readerName, readerAuthentication, readerAuthenticationErrors, step, progress, nfcTapLost)
     }
   }
   fun toList(): List<Any?> {
@@ -524,6 +610,9 @@ data class MdlPresentationStateUpdate (
       readerName,
       readerAuthentication,
       readerAuthenticationErrors,
+      step,
+      progress,
+      nfcTapLost,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -534,7 +623,7 @@ data class MdlPresentationStateUpdate (
       return true
     }
     val other = other as MdlPresentationStateUpdate
-    return MdlPresentationPigeonUtils.deepEquals(this.state, other.state) && MdlPresentationPigeonUtils.deepEquals(this.qrCodeUri, other.qrCodeUri) && MdlPresentationPigeonUtils.deepEquals(this.itemsRequests, other.itemsRequests) && MdlPresentationPigeonUtils.deepEquals(this.error, other.error) && MdlPresentationPigeonUtils.deepEquals(this.nfcPhase, other.nfcPhase) && MdlPresentationPigeonUtils.deepEquals(this.readerName, other.readerName) && MdlPresentationPigeonUtils.deepEquals(this.readerAuthentication, other.readerAuthentication) && MdlPresentationPigeonUtils.deepEquals(this.readerAuthenticationErrors, other.readerAuthenticationErrors)
+    return MdlPresentationPigeonUtils.deepEquals(this.state, other.state) && MdlPresentationPigeonUtils.deepEquals(this.qrCodeUri, other.qrCodeUri) && MdlPresentationPigeonUtils.deepEquals(this.itemsRequests, other.itemsRequests) && MdlPresentationPigeonUtils.deepEquals(this.error, other.error) && MdlPresentationPigeonUtils.deepEquals(this.nfcPhase, other.nfcPhase) && MdlPresentationPigeonUtils.deepEquals(this.readerName, other.readerName) && MdlPresentationPigeonUtils.deepEquals(this.readerAuthentication, other.readerAuthentication) && MdlPresentationPigeonUtils.deepEquals(this.readerAuthenticationErrors, other.readerAuthenticationErrors) && MdlPresentationPigeonUtils.deepEquals(this.step, other.step) && MdlPresentationPigeonUtils.deepEquals(this.progress, other.progress) && MdlPresentationPigeonUtils.deepEquals(this.nfcTapLost, other.nfcTapLost)
   }
 
   override fun hashCode(): Int {
@@ -547,6 +636,9 @@ data class MdlPresentationStateUpdate (
     result = 31 * result + MdlPresentationPigeonUtils.deepHash(this.readerName)
     result = 31 * result + MdlPresentationPigeonUtils.deepHash(this.readerAuthentication)
     result = 31 * result + MdlPresentationPigeonUtils.deepHash(this.readerAuthenticationErrors)
+    result = 31 * result + MdlPresentationPigeonUtils.deepHash(this.step)
+    result = 31 * result + MdlPresentationPigeonUtils.deepHash(this.progress)
+    result = 31 * result + MdlPresentationPigeonUtils.deepHash(this.nfcTapLost)
     return result
   }
 }
@@ -643,45 +735,50 @@ private open class MdlPresentationPigeonCodec : StandardMessageCodec() {
       }
       130.toByte() -> {
         return (readValue(buffer) as Long?)?.let {
-          MdlNfcPhase.ofRaw(it.toInt())
+          MdlPresentationStep.ofRaw(it.toInt())
         }
       }
       131.toByte() -> {
         return (readValue(buffer) as Long?)?.let {
-          MdlNfcAvailability.ofRaw(it.toInt())
+          MdlNfcPhase.ofRaw(it.toInt())
         }
       }
       132.toByte() -> {
         return (readValue(buffer) as Long?)?.let {
-          MdlReaderAuthenticationStatus.ofRaw(it.toInt())
+          MdlNfcAvailability.ofRaw(it.toInt())
         }
       }
       133.toByte() -> {
-        return (readValue(buffer) as? List<Any?>)?.let {
-          MdlNamespaceItem.fromList(it)
+        return (readValue(buffer) as Long?)?.let {
+          MdlReaderAuthenticationStatus.ofRaw(it.toInt())
         }
       }
       134.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          MdlNamespaceRequest.fromList(it)
+          MdlNamespaceItem.fromList(it)
         }
       }
       135.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          MdlItemsRequest.fromList(it)
+          MdlNamespaceRequest.fromList(it)
         }
       }
       136.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          MdlPresentationStateUpdate.fromList(it)
+          MdlItemsRequest.fromList(it)
         }
       }
       137.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          MdlPresentationSuccess.fromList(it)
+          MdlPresentationStateUpdate.fromList(it)
         }
       }
       138.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          MdlPresentationSuccess.fromList(it)
+        }
+      }
+      139.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
           MdlPresentationError.fromList(it)
         }
@@ -695,40 +792,44 @@ private open class MdlPresentationPigeonCodec : StandardMessageCodec() {
         stream.write(129)
         writeValue(stream, value.raw.toLong())
       }
-      is MdlNfcPhase -> {
+      is MdlPresentationStep -> {
         stream.write(130)
         writeValue(stream, value.raw.toLong())
       }
-      is MdlNfcAvailability -> {
+      is MdlNfcPhase -> {
         stream.write(131)
         writeValue(stream, value.raw.toLong())
       }
-      is MdlReaderAuthenticationStatus -> {
+      is MdlNfcAvailability -> {
         stream.write(132)
         writeValue(stream, value.raw.toLong())
       }
-      is MdlNamespaceItem -> {
+      is MdlReaderAuthenticationStatus -> {
         stream.write(133)
-        writeValue(stream, value.toList())
+        writeValue(stream, value.raw.toLong())
       }
-      is MdlNamespaceRequest -> {
+      is MdlNamespaceItem -> {
         stream.write(134)
         writeValue(stream, value.toList())
       }
-      is MdlItemsRequest -> {
+      is MdlNamespaceRequest -> {
         stream.write(135)
         writeValue(stream, value.toList())
       }
-      is MdlPresentationStateUpdate -> {
+      is MdlItemsRequest -> {
         stream.write(136)
         writeValue(stream, value.toList())
       }
-      is MdlPresentationSuccess -> {
+      is MdlPresentationStateUpdate -> {
         stream.write(137)
         writeValue(stream, value.toList())
       }
-      is MdlPresentationError -> {
+      is MdlPresentationSuccess -> {
         stream.write(138)
+        writeValue(stream, value.toList())
+      }
+      is MdlPresentationError -> {
+        stream.write(139)
         writeValue(stream, value.toList())
       }
       else -> super.writeValue(stream, value)

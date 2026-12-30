@@ -185,15 +185,40 @@ add `res/values-xx/strings.xml` for other languages:
 
 ### Reading the state
 
-The NFC detail rides on the existing `MdlPresentationState` values, so a
-`switch` over the enum keeps compiling. Read it through the getters on
-`MdlPresentationStateUpdate`:
+Each `MdlPresentationStateUpdate` has a `step`, with the same values for QR
+and NFC, so a wallet needs one `switch` for both. The usual order is:
 
-| Getter | Main state | Meaning |
-|---|---|---|
-| `isWaitingForNfcTap` | `initializing` | The phone answers reader taps. Show the tap screen. |
-| `isConnectingViaNfc` | `initializing` | The tap delivered the BLE carrier. Connection in progress. |
-| `isNfcUnavailable` | `error` | NFC was turned off while waiting. Fall back to QR. |
+- NFC: `waitingForTap`, `exchanging`, `connecting`
+- QR: `initializing`, `engagingQrCode`
+- then for both: `connected`, `selectingNamespaces`, `sendingResponse`,
+  `success`
+
+The native SDKs report the same steps under these names:
+
+| Step | Dart `MdlPresentationStep` | Kotlin `MdocPresentationState` | Swift `MdocProximityPresentationManager.State` |
+|---|---|---|---|
+| No presentation | `uninitialized` | `Uninitialized` | none (`requestDismissed` after a cancel) |
+| NFC: hold the phone on the reader | `waitingForTap` (`nfcTapLost`) | `WaitingForTap(tapLost)` | none |
+| NFC: the handover is in progress | `exchanging` | `Exchanging` | none |
+| NFC: the phone connects over BLE | `connecting` | `ConnectingViaNfc` | `connectingViaNfc` |
+| QR: Bluetooth starts | `initializing` | `Initializing` | `initializing` |
+| QR: show the code | `engagingQrCode` (`qrCodeUri`) | `Connecting(qrPayload)` | `connecting(qrPayload:)` |
+| The reader connected | `connected` | `Connected` | `connected`, `receivingRequest` |
+| Ask the user what to share | `selectingNamespaces` (`itemsRequests`) | `ReceivedRequest(items, ...)` | `receivedRequest(request:)` |
+| The response is on its way | `sendingResponse` (`progress`) | `SendingResponse(progress)` | `sendingResponse(bytesSoFar:outOfTotalBytes:)` |
+| The full response was sent | `success` | `SentResponse` | `sentResponse` |
+| No reader connected in time | `timeout` (Android) | `Timeout` | none |
+| The reader left too early | `readerDisconnected` | `ReaderDisconnected` | `readerDisconnected` |
+| NFC was turned off | `nfcUnavailable` | `NfcUnavailable` | none |
+| Failure | `error` | `Error(message)` | `error` |
+| Bluetooth is off or not allowed | `bluetoothRequired`, `bluetoothAuthorizationRequired` (iOS) | none | `action(required:)` |
+
+`success` means that the phone sent the full response. It does not mean that
+the reader accepted it.
+
+`state`, `nfcPhase` and the getters `isWaitingForNfcTap`, `isConnectingViaNfc`
+and `isNfcUnavailable` are deprecated. They keep their values, and `step`
+replaces them.
 
 `getNfcAvailability` tells the wallet whether a tap can start, and the reason
 when it cannot:
@@ -212,7 +237,8 @@ the two cases where a tap option makes sense. `isNfcPresentationAvailable` is
 the same as `available`. `initializeNfcPresentation` returns an error with the
 reason in words when the value is not `available`.
 A phone that leaves the reader before the handover finishes stays armed, so
-the user taps again without a restart.
+the user taps again without a restart. The step goes back to `waitingForTap`,
+with `nfcTapLost` set.
 
 ## Verifier authentication
 

@@ -18,6 +18,8 @@ import 'package:pigeon/pigeon.dart';
 )
 /// Presentation state for ISO 18013-5 mDL presentation
 ///
+/// Deprecated: use [MdlPresentationStep], which has the NFC steps too.
+///
 /// An NFC tap based presentation reports its NFC detail in
 /// [MdlPresentationStateUpdate.nfcPhase] and uses the values of this enum
 /// for the main state.
@@ -59,6 +61,68 @@ enum MdlPresentationState {
   error,
 }
 
+/// Each step of an ISO 18013-5 mDL presentation, for QR and NFC
+///
+/// The usual order is:
+///  - QR: [initializing], [engagingQrCode]
+///  - NFC: [waitingForTap], [exchanging], [connecting]
+///  - then for both: [connected], [selectingNamespaces], [sendingResponse],
+///    [success]
+///
+/// [success], [timeout], [readerDisconnected], [nfcUnavailable] and [error]
+/// end the presentation.
+enum MdlPresentationStep {
+  /// No presentation: none started yet, or the user canceled
+  uninitialized,
+
+  /// NFC: ask the user to hold the phone on the reader. After a tap that
+  /// ended too early, [MdlPresentationStateUpdate.nfcTapLost] is true.
+  waitingForTap,
+
+  /// NFC: the phone is on the reader and the handover is in progress
+  exchanging,
+
+  /// NFC: the handover is complete and the phone connects over Bluetooth
+  connecting,
+
+  /// QR: Bluetooth starts
+  initializing,
+
+  /// QR: show [MdlPresentationStateUpdate.qrCodeUri]
+  engagingQrCode,
+
+  /// iOS: Bluetooth needs to be turned on to continue
+  bluetoothRequired,
+
+  /// iOS: Bluetooth authorization is required in Settings
+  bluetoothAuthorizationRequired,
+
+  /// The reader is connected and did not send its request yet
+  connected,
+
+  /// The reader sent its request. Ask the user which fields to share.
+  selectingNamespaces,
+
+  /// The response is on its way, see [MdlPresentationStateUpdate.progress]
+  sendingResponse,
+
+  /// The phone sent the full response. This does not mean that the reader
+  /// accepted it.
+  success,
+
+  /// No reader connected in time
+  timeout,
+
+  /// The reader disconnected before it had the full response
+  readerDisconnected,
+
+  /// NFC was turned off during the wait for the tap. Fall back to QR.
+  nfcUnavailable,
+
+  /// The presentation failed, see [MdlPresentationStateUpdate.error]
+  error,
+}
+
 /// Requested item from a namespace
 class MdlNamespaceItem {
   /// Field name
@@ -93,6 +157,8 @@ class MdlItemsRequest {
 }
 
 /// Where an NFC tap based presentation is, on top of [MdlPresentationState]
+///
+/// Deprecated: use [MdlPresentationStep].
 ///
 /// Set on Android after [MdlPresentation.initializeNfcPresentation]. The
 /// iOS adapter does not emit it. The main state stays within the existing
@@ -161,6 +227,8 @@ enum MdlReaderAuthenticationStatus {
 /// State update event from the presentation session
 class MdlPresentationStateUpdate {
   /// Current state
+  ///
+  /// Deprecated: use [step].
   MdlPresentationState state;
 
   /// QR code URI (only set when state is engagingQrCode)
@@ -173,6 +241,8 @@ class MdlPresentationStateUpdate {
   String? error;
 
   /// NFC detail for an NFC tap based presentation, see [MdlNfcPhase]
+  ///
+  /// Deprecated: use [step].
   MdlNfcPhase? nfcPhase;
 
   /// Common name of the reader certificate (only set together with
@@ -195,6 +265,17 @@ class MdlPresentationStateUpdate {
   /// together with [itemsRequests]). Never an identity to show the user.
   String? readerAuthenticationErrors;
 
+  /// Current step, for QR and NFC. The plugin always sets it.
+  MdlPresentationStep? step;
+
+  /// How much of the response is sent, from 0.0 to 1.0 (only set when [step]
+  /// is sendingResponse)
+  double? progress;
+
+  /// True after a tap that ended before the handover was complete (only set
+  /// when [step] is waitingForTap). Ask the user to hold the phone still.
+  bool? nfcTapLost;
+
   MdlPresentationStateUpdate({
     required this.state,
     this.qrCodeUri,
@@ -204,6 +285,9 @@ class MdlPresentationStateUpdate {
     this.readerName,
     this.readerAuthentication,
     this.readerAuthenticationErrors,
+    this.step,
+    this.progress,
+    this.nfcTapLost,
   });
 }
 

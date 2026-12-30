@@ -25,6 +25,12 @@ class NfcPresentationService : BaseNfcPresentationService() {
         /** True while the service must answer APDUs. See [NfcEngagementCoordinator.Phase]. */
         fun isListening(): Boolean
 
+        /** The first command of a tap arrived. */
+        fun onTapStarted()
+
+        /** The phone left the reader, with or without a complete handover. */
+        fun onTapEnded()
+
         fun onCarrierInfo(carrierInfo: NegotiatedCarrierInfo)
 
         fun onNegotiationFailed(error: NfcPresentationError)
@@ -45,6 +51,14 @@ class NfcPresentationService : BaseNfcPresentationService() {
     override fun processCommandApdu(commandApdu: ByteArray, extras: Bundle?): ByteArray? {
         if (!shouldPerformHandoverEngagement()) return STATUS_FILE_NOT_FOUND
         return super.processCommandApdu(commandApdu, extras)
+    }
+
+    override fun negotiationStarted() {
+        listener?.onTapStarted()
+    }
+
+    override fun negotiationEnded() {
+        listener?.onTapEnded()
     }
 
     override fun negotiationFailed(error: NfcPresentationError) {

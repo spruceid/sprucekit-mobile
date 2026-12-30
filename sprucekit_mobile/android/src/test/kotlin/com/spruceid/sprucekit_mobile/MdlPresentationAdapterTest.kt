@@ -17,6 +17,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MdlPresentationAdapterTest {
@@ -171,5 +172,68 @@ class MdlPresentationAdapterTest {
         assertNull(update.readerName)
         assertEquals(MdlReaderAuthenticationStatus.INVALID, update.readerAuthentication)
         assertEquals("org.iso.18013.5.1.mDL: untrusted chain", update.readerAuthenticationErrors)
+    }
+
+    private val requestUpdate = mapOf<String, Any>("selectNamespaces" to emptyList<ItemsRequest>())
+
+    /** `step` has the detail, and the deprecated `state` keeps its values. */
+    @Test
+    fun `each update carries the step next to the state`() {
+        adapter.tracker.startQr()
+        adapter.handleStateUpdate(mapOf("engagingQRCode" to "mdoc:abc"))
+        adapter.handleStateUpdate(mapOf("connected" to ""))
+        adapter.handleStateUpdate(mapOf("centralDropped" to mapOf("count" to 1, "reason" to "stray")))
+        adapter.handleStateUpdate(mapOf("connected" to ""))
+        adapter.handleStateUpdate(requestUpdate)
+        adapter.handleStateUpdate(mapOf("disconnected" to ""))
+
+        assertEquals(
+            listOf(
+                MdlPresentationState.ENGAGING_QR_CODE to MdlPresentationStep.ENGAGING_QR_CODE,
+                MdlPresentationState.CONNECTED to MdlPresentationStep.CONNECTED,
+                MdlPresentationState.ENGAGING_QR_CODE to MdlPresentationStep.ENGAGING_QR_CODE,
+                MdlPresentationState.CONNECTED to MdlPresentationStep.CONNECTED,
+                MdlPresentationState.SELECTING_NAMESPACES to MdlPresentationStep.SELECTING_NAMESPACES,
+                MdlPresentationState.READER_DISCONNECTED to MdlPresentationStep.READER_DISCONNECTED,
+            ),
+            updates.map { it.state to it.step },
+        )
+        assertEquals("mdoc:abc", updates[2].qrCodeUri)
+    }
+
+    /** A large response has many chunks, and Dart gets an update for each visible change only. */
+    @Test
+    fun `progress goes to Dart without one update per chunk`() {
+        adapter.tracker.startQr()
+        adapter.handleStateUpdate(requestUpdate)
+        adapter.submitNamespaces(
+            mapOf("org.iso.18013.5.1.mDL" to mapOf("org.iso.18013.5.1" to listOf("family_name")))
+        ) {}
+        updates.clear()
+        val chunks = 1000
+        for (curr in 1 until chunks) {
+            adapter.handleStateUpdate(mapOf("uploadProgress" to mapOf("curr" to curr, "max" to chunks)))
+        }
+
+        val progress = updates.map { it.progress!! }
+        assertEquals(progress.sorted(), progress)
+        assertTrue(progress.size in 50..100, "got ${progress.size} updates")
+        assertTrue(updates.all {
+            it.state == MdlPresentationState.SENDING_RESPONSE && it.step == MdlPresentationStep.SENDING_RESPONSE
+        })
+    }
+
+    /** The tap changes the step only. `state` and `nfcPhase` still say that the phone waits. */
+    @Test
+    fun `a lost tap returns to waiting`() {
+        adapter.tracker.startNfc()
+        adapter.nfcListener.onTapStarted()
+        adapter.nfcListener.onTapEnded()
+
+        assertEquals(
+            listOf(MdlPresentationStep.EXCHANGING to null, MdlPresentationStep.WAITING_FOR_TAP to true),
+            updates.map { it.step to it.nfcTapLost },
+        )
+        assertEquals(1, updates.map { it.state to it.nfcPhase }.distinct().size)
     }
 }

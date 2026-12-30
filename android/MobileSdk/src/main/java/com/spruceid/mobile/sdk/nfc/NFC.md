@@ -67,6 +67,27 @@ You must create a class that inherits from SpruceKit's `BaseNfcPresentationServi
 
 > Please note that as this is a Service, the app may be in any state when the callbacks in this class are executed.
 
+### Showing the state
+
+`MdocPresentationState` has each step of a presentation, for NFC and QR. `CredentialsViewModel.presentationState` exposes it as a `StateFlow`. The view model knows the Bluetooth part. Your service tells it about the tap:
+
+```kotlin
+class NfcPresentationService : BaseNfcPresentationService() {
+    override fun negotiationStarted() { tracker?.tapStarted() }
+    override fun negotiationEnded() { tracker?.tapEnded() }
+    // ...
+
+    companion object {
+        // Set to CredentialsViewModel.presentationTracker while your share screen is visible.
+        var tracker: MdocPresentationTracker? = null
+    }
+}
+```
+
+Call `presentationTracker.startNfc()` when the share screen opens. The usual order is `WaitingForTap`, `Exchanging`, `ConnectingViaNfc`, `Connected`, `ReceivedRequest`, `SendingResponse`, `SentResponse`. If the phone leaves the reader too early, the state goes back to `WaitingForTap(tapLost = true)`. `sprucekit_mobile/README.md` has the names of the same steps in Swift and Dart.
+
+An app that uses `IsoMdlPresentation` without the view model can create its own `MdocPresentationTracker` and pass it the updates of its `BLESessionStateDelegate`.
+
 ### Adding the service to the application's manifest
 
 You'll have to add this Service to your application's manifest. In these examples, I will assume your package path is `com.my.wallet` and the fully qualified classpath to your NFC service is `com.my.wallet.presentation.NfcPresentationService`

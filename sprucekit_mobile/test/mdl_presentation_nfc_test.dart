@@ -1,3 +1,6 @@
+// The deprecated getters must keep their values.
+// ignore_for_file: deprecated_member_use_from_same_package
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sprucekit_mobile/sprucekit_mobile.dart';
 

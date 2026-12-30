@@ -68,7 +68,7 @@ import androidx.lifecycle.viewModelScope
 import com.spruceid.mobile.sdk.CredentialPresentData
 import com.spruceid.mobile.sdk.CredentialsViewModel
 import com.spruceid.mobile.sdk.KeyManager
-import com.spruceid.mobile.sdk.PresentmentState
+import com.spruceid.mobile.sdk.MdocPresentationState
 import com.spruceid.mobile.sdk.UserAuthenticationRequiredException
 import com.spruceid.mobile.sdk.authenticateUser
 import com.spruceid.mobile.sdk.getBluetoothManager
@@ -93,10 +93,8 @@ fun QrShareMdocView(
     onCancel: () -> Unit,
 ) {
     val context = LocalContext.current
-    val qrCodeUri by credentialViewModel.qrCodeUri.collectAsState()
-    val currentState by credentialViewModel.currState.collectAsState()
+    val currentState by credentialViewModel.presentationState.collectAsState()
     val credentials by credentialViewModel.credentials.collectAsState()
-    val error by credentialViewModel.error.collectAsState()
     val bluetoothPermissionsGranted by credentialViewModel.bluetoothPermissionsGranted.collectAsState()
     var forceRefresh by remember { mutableStateOf(true) }
     // Set when sharing ends before a response is sent (canceled authentication or a failure).
@@ -139,8 +137,10 @@ fun QrShareMdocView(
         return
     }
 
-    when (currentState) {
-        PresentmentState.UNINITIALIZED -> {
+    when (val state = currentState) {
+        // One branch for both states: the effect that starts the session runs until the end of
+        // Initializing, and Compose cancels it when its branch goes away.
+        MdocPresentationState.Uninitialized, MdocPresentationState.Initializing -> {
 
             LaunchedEffect(key1 = bluetoothPermissionsGranted, forceRefresh) {
                 if (isBluetoothEnabled && bluetoothPermissionsGranted) {
@@ -166,7 +166,7 @@ fun QrShareMdocView(
             }
         }
 
-        PresentmentState.TIMEOUT -> {
+        MdocPresentationState.Timeout -> {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
@@ -200,19 +200,17 @@ fun QrShareMdocView(
             }
         }
 
-        PresentmentState.ENGAGING_QR_CODE -> {
-            if (qrCodeUri.isNotEmpty()) {
-                Image(
-                    painter = rememberQrBitmapPainter(
-                        qrCodeUri,
-                        300.dp,
-                    ),
-                    contentDescription = "Share QRCode",
-                    contentScale = ContentScale.FillBounds,
-                )
-            }
+        is MdocPresentationState.Connecting -> {
+            Image(
+                painter = rememberQrBitmapPainter(
+                    state.qrPayload,
+                    300.dp,
+                ),
+                contentDescription = "Share QRCode",
+                contentScale = ContentScale.FillBounds,
+            )
         }
-        PresentmentState.SELECT_NAMESPACES -> {
+        is MdocPresentationState.ReceivedRequest -> {
             Text(
                 text = "Selecting namespaces...",
                 fontFamily = Inter,
@@ -230,23 +228,38 @@ fun QrShareMdocView(
                 }
             )
         }
-        PresentmentState.SUCCESS ->
-            Text(
-                text = "Successfully presented credential.",
-                fontFamily = Inter,
-                fontWeight = FontWeight.Normal,
-                fontSize = 16.sp,
-                modifier = Modifier.padding(vertical = 20.dp)
-            )
-        PresentmentState.ERROR ->
-            Text(
-                text = "Error: $error",
-                fontFamily = Inter,
-                fontWeight = FontWeight.Normal,
-                fontSize = 16.sp,
-                modifier = Modifier.padding(vertical = 20.dp)
-            )
+        else -> SharedStepView(state)
     }
+}
+
+/** The states that look the same for QR and NFC. */
+@Composable
+private fun SharedStepView(state: MdocPresentationState) {
+    val text = when (state) {
+        MdocPresentationState.Exchanging -> "Keep the phone on the reader..."
+        MdocPresentationState.ConnectingViaNfc -> "Connecting to the reader..."
+        MdocPresentationState.Connected -> "Connected. Waiting for the request..."
+        is MdocPresentationState.SendingResponse -> "Sending... ${(state.progress * 100).toInt()}%"
+        MdocPresentationState.SentResponse -> "Successfully presented credential."
+        MdocPresentationState.ReaderDisconnected -> "The reader disconnected. Please try again."
+        MdocPresentationState.NfcUnavailable -> "NFC is off. Turn it on or use a QR code."
+        is MdocPresentationState.Error -> "Error: ${state.message}"
+        // The QR and NFC views show these themselves.
+        MdocPresentationState.Uninitialized,
+        MdocPresentationState.Initializing,
+        MdocPresentationState.Timeout,
+        is MdocPresentationState.Connecting,
+        is MdocPresentationState.WaitingForTap,
+        is MdocPresentationState.ReceivedRequest -> return
+    }
+    Text(
+        text = text,
+        fontFamily = Inter,
+        fontWeight = FontWeight.Normal,
+        fontSize = 16.sp,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.padding(vertical = 20.dp)
+    )
 }
 
 /** The share screen after sharing ended early: the message and a way to start again. */
@@ -298,9 +311,9 @@ fun NfcShareMdocView(
 ) {
     val context = LocalContext.current
 
-    val currentState by credentialViewModel.currState.collectAsState()
+    val tracker = credentialViewModel.presentationTracker
+    val currentState by credentialViewModel.presentationState.collectAsState()
     val credentials by credentialViewModel.credentials.collectAsState()
-    val error by credentialViewModel.error.collectAsState()
     val bluetoothPermissionsGranted by credentialViewModel.bluetoothPermissionsGranted.collectAsState()
     // See QrShareMdocView.
     var sharingEndedMessage by remember { mutableStateOf<String?>(null) }
@@ -341,11 +354,25 @@ fun NfcShareMdocView(
         }
         val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
         context.registerReceiver(receiver, filter)
+        NfcPresentationService.tapCallback = { onReader ->
+            if (onReader) tracker.tapStarted() else tracker.tapEnded()
+        }
         onDispose {
             NfcPresentationService.shareScreenCallback = null
+            NfcPresentationService.tapCallback = null
+            // A wait for a tap must not stay behind for the QR tab.
+            when (tracker.state.value) {
+                is MdocPresentationState.WaitingForTap, MdocPresentationState.Exchanging -> tracker.reset()
+                else -> {}
+            }
             context.unregisterReceiver(receiver)
             NfcListenManager.userRequested = false
         }
+    }
+
+    // Also after a cancel, which resets the state.
+    LaunchedEffect(currentState) {
+        if (currentState == MdocPresentationState.Uninitialized) tracker.startNfc()
     }
 
     val endedMessage = sharingEndedMessage
@@ -356,8 +383,8 @@ fun NfcShareMdocView(
         return
     }
 
-    when (currentState) {
-        PresentmentState.UNINITIALIZED ->
+    when (val state = currentState) {
+        MdocPresentationState.Uninitialized, is MdocPresentationState.WaitingForTap ->
             if (credentials.isNotEmpty()) {
                 if (!isBluetoothEnabled) {
                     Text(
@@ -369,7 +396,11 @@ fun NfcShareMdocView(
                     )
                 } else {
                     Text(
-                        text = "Please tap the device against a reader.",
+                        text = if ((state as? MdocPresentationState.WaitingForTap)?.tapLost == true) {
+                            "The phone left the reader too early. Please hold it still and try again."
+                        } else {
+                            "Please tap the device against a reader."
+                        },
                         fontFamily = Inter,
                         fontWeight = FontWeight.Normal,
                         fontSize = 16.sp,
@@ -377,10 +408,7 @@ fun NfcShareMdocView(
                     )
                 }
             }
-        PresentmentState.ENGAGING_QR_CODE -> {
-            // Unreachable
-        }
-        PresentmentState.TIMEOUT -> {
+        MdocPresentationState.Timeout -> {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
@@ -398,7 +426,7 @@ fun NfcShareMdocView(
                 )
             }
         }
-        PresentmentState.SELECT_NAMESPACES -> {
+        is MdocPresentationState.ReceivedRequest -> {
             Text(
                 text = "Selecting namespaces...",
                 fontFamily = Inter,
@@ -416,22 +444,7 @@ fun NfcShareMdocView(
                 }
             )
         }
-        PresentmentState.SUCCESS ->
-            Text(
-                text = "Successfully presented credential.",
-                fontFamily = Inter,
-                fontWeight = FontWeight.Normal,
-                fontSize = 16.sp,
-                modifier = Modifier.padding(vertical = 20.dp)
-            )
-        PresentmentState.ERROR ->
-            Text(
-                text = "Error: $error",
-                fontFamily = Inter,
-                fontWeight = FontWeight.Normal,
-                fontSize = 16.sp,
-                modifier = Modifier.padding(vertical = 20.dp)
-            )
+        else -> SharedStepView(state)
     }
 }
 
