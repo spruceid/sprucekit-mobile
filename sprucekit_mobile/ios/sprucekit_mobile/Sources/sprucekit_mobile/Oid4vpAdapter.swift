@@ -123,6 +123,21 @@ class Oid4vpSigner: Oid4vpPresentationSigner {
     }
 }
 
+/// The error for a request overtaken by `createHolder`, `cancel`, `denyPermission` or a newer request.
+let sessionEndedMessage =
+    "The request was cancelled or replaced by a later call"
+
+/// Maps the SDK's verifier authentication to the Pigeon enum.
+func pigeonVerifierAuthentication(
+    _ authentication: VerifierAuthentication
+) -> Oid4vpVerifierAuthentication {
+    switch authentication {
+    case .x509TrustedChain: return .x509TrustedChain
+    case .x509Unverified: return .x509Unverified
+    case .notX509: return .notX509
+    }
+}
+
 /// OID4VP Pigeon Adapter for iOS
 ///
 /// Handles OpenID for Verifiable Presentation flow.
@@ -152,18 +167,28 @@ class Oid4vpAdapter: Oid4vp {
     /// these records are the authoritative ones passed to the Rust session.
     private var dynamicOfferIds: [String] = []
     private var dynamicOffersById: [String: SpruceIDMobileSdkRs.DynamicCredentialOffer] = [:]
+    /// Moves on with every `createHolder`, `cancel` and `denyPermission`, and every request on a
+    /// holder. Work that started at an earlier value must not install its holder or session. A
+    /// request without a holder fails and leaves a `createHolder` in progress alone.
+    private var generation = 0
+    /// Called in `handleAuthorizationRequest` after the session started and before it is
+    /// stored. Tests use it to end the holder at that point.
+    var requestStartedHook: (() -> Void)?
 
-    /// Atomically removes and returns the active session while clearing its cached state.
-    private func clearSession() -> Oid4vpSession? {
+    /// Atomically removes and returns the active session while clearing its cached state, and
+    /// ends the setup or request in progress. Also returns the new generation.
+    @discardableResult
+    private func clearSession() -> (session: Oid4vpSession?, generation: Int) {
         lock.lock()
         defer { lock.unlock() }
         let activeSession = session
+        generation += 1
         holder = nil
         session = nil
         credentialsByKey = [:]
         dynamicOfferIds = []
         dynamicOffersById = [:]
-        return activeSession
+        return (activeSession, generation)
     }
 
     init(credentialPackAdapter: CredentialPackAdapter) {
@@ -207,8 +232,12 @@ class Oid4vpAdapter: Oid4vp {
         trustedDids: [String],
         keyId: String,
         contextMap: [String: String]?,
+        trustedVerifierRoots: [String]?,
         completion: @escaping (Result<Oid4vpResult, any Error>) -> Void
     ) {
+        // Drop the old holder first, so a failed call leaves no holder (with other trusted
+        // verifier roots) in use, and an earlier call that ends later can't install its own.
+        let started = clearSession().generation
         Task {
             do {
                 // Get native credentials from packs
@@ -247,16 +276,24 @@ class Oid4vpAdapter: Oid4vp {
                     keyId: keyId,
                     contextMap: contextMap,
                     keystore: DeviceKeyStore(),
-                    providers: providers
+                    providers: providers,
+                    trustedVerifierRoots: trustedVerifierRoots
                 )
 
                 lock.lock()
-                self.holder = newHolder
+                let current = started == generation
+                if current {
+                    self.holder = newHolder
+                }
                 lock.unlock()
+                guard current else {
+                    completion(.success(Oid4vpError(message: "Cancelled or replaced by a later createHolder call")))
+                    return
+                }
 
                 completion(.success(Oid4vpSuccess(message: "Holder created successfully")))
             } catch {
-                completion(.success(Oid4vpError(message: error.localizedDescription)))
+                completion(.success(Oid4vpError(message: oid4vpErrorMessage(error))))
             }
         }
     }
@@ -266,15 +303,20 @@ class Oid4vpAdapter: Oid4vp {
         supportedVersions: [Oid4vpVersion],
         completion: @escaping (Result<HandleAuthRequestResult, any Error>) -> Void
     ) {
+        // Taken here, not in the task, so the last call from Dart is the newest request.
+        lock.lock()
+        let currentHolder = self.holder
+        if currentHolder != nil {
+            generation += 1
+        }
+        let started = generation
+        lock.unlock()
         Task {
             do {
-                lock.lock()
-                guard let holder = self.holder else {
-                    lock.unlock()
+                guard let holder = currentHolder else {
                     completion(.success(HandleAuthRequestError(message: "Holder not initialized. Call createHolder first.")))
                     return
                 }
-                lock.unlock()
 
                 // Handle URL format (remove "authorize" if present, similar to Showcase)
                 // A JSON authorization-request body must pass through
@@ -317,7 +359,16 @@ class Oid4vpAdapter: Oid4vp {
                 // for non-v1 sessions.
                 let offers = session.dynamicOffers()
 
+                requestStartedHook?()
+
+                // A request that was overtaken must not become the session: the app would submit
+                // to another verifier than the one it shows.
                 lock.lock()
+                guard started == generation else {
+                    lock.unlock()
+                    completion(.success(HandleAuthRequestError(message: sessionEndedMessage)))
+                    return
+                }
                 self.session = session
                 self.credentialsByKey = keyMap
                 self.dynamicOfferIds = offers.map { $0.offerId }
@@ -339,7 +390,8 @@ class Oid4vpAdapter: Oid4vp {
                     domain: session.domain(),
                     purpose: session.purpose(),
                     isMultiCredentialSelection: session.isMultiCredentialSelection(),
-                    isMultiCredentialMatching: session.isMultiCredentialMatching()
+                    isMultiCredentialMatching: session.isMultiCredentialMatching(),
+                    verifierAuthentication: pigeonVerifierAuthentication(session.verifierAuthentication())
                 )
 
                 completion(.success(HandleAuthRequestSuccess(
@@ -347,7 +399,7 @@ class Oid4vpAdapter: Oid4vp {
                     info: info
                 )))
             } catch {
-                completion(.success(HandleAuthRequestError(message: error.localizedDescription)))
+                completion(.success(HandleAuthRequestError(message: oid4vpErrorMessage(error))))
             }
         }
     }
@@ -428,7 +480,7 @@ class Oid4vpAdapter: Oid4vp {
                             message: "Presentation submitted successfully",
                             redirectUrl: redirectUrl)))
             } catch {
-                completion(.success(Oid4vpError(message: error.localizedDescription)))
+                completion(.success(Oid4vpError(message: oid4vpErrorMessage(error))))
             }
         }
     }
@@ -570,13 +622,13 @@ class Oid4vpAdapter: Oid4vp {
 
                 completion(.success(Oid4vpSuccess(message: "Presentation submitted successfully")))
             } catch {
-                completion(.success(Oid4vpError(message: error.localizedDescription)))
+                completion(.success(Oid4vpError(message: oid4vpErrorMessage(error))))
             }
         }
     }
 
     func denyPermission(completion: @escaping (Result<Oid4vpResult, Error>) -> Void) {
-        guard let activeSession = clearSession() else {
+        guard let activeSession = clearSession().session else {
             completion(
                 .success(
                     Oid4vpError(
@@ -601,7 +653,7 @@ class Oid4vpAdapter: Oid4vp {
                 completion(
                     .success(
                         Oid4vpError(
-                            message: error.localizedDescription
+                            message: oid4vpErrorMessage(error)
                         )
                     )
                 )

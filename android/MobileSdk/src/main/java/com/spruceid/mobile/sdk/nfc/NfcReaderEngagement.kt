@@ -245,17 +245,17 @@ class NfcReaderEngagement(
                 }
             }
         } catch (e: TagLostException) {
-            Log.i(TAG, "Tag lost during handover; awaiting next tap", e)
+            Log.i(TAG, "Tag lost during handover; awaiting next tap")
             active.set(true)
             emit(Event.TransientError(e))
             emit(Event.WaitingForTag)
         } catch (e: IOException) {
-            Log.w(TAG, "I/O during handover; awaiting next tap", e)
+            Log.w(TAG, "I/O during handover (${e.javaClass.name}); awaiting next tap")
             active.set(true)
             emit(Event.TransientError(e))
             emit(Event.WaitingForTag)
         } catch (e: ReaderApduHandoverException) {
-            Log.e(TAG, "Handover protocol error", e)
+            Log.e(TAG, "Handover protocol error: ${e.javaClass.name}")
             active.set(true)
             emit(Event.ProtocolError(e))
         }

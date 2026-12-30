@@ -5258,6 +5258,20 @@ public protocol HolderProtocol: AnyObject, Sendable {
     
     func denyPermission(request: PermissionRequest) async throws  -> Url?
     
+    /**
+     * Tell the verifier of the last request refused with
+     * [`PermissionRequestError::NoCredentialsFound`] that the user declined
+     * it, as [`Holder::deny_permission`] does, and return the verifier's
+     * `redirect_uri`, if any.
+     *
+     * Call it only after the user chose to decline: the holder sends nothing
+     * for such a request on its own. The request can be declined once, or
+     * again if sending failed, and only until the next
+     * [`Holder::authorization_request`] call. Otherwise this returns
+     * [`OID4VPError::AuthorizationRequestNotFound`].
+     */
+    func denyUnmatchedRequest() async throws  -> Url?
+    
     func submitPermissionResponse(response: PermissionResponse) async throws  -> Url?
     
 }
@@ -5310,16 +5324,15 @@ open class Holder: HolderProtocol, @unchecked Sendable {
      * Uses VDC collection to retrieve the credentials for a given presentation definition.
      *
      * `trusted_verifier_roots` are the PEM CA certificates that
-     * `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
+     * `x509_san_dns` and `x509_hash` requests are checked against (OID4VP 1.0
      * §5.9.3). With `None` or an empty list, no certificate is trusted.
      * An X.509 request must be a signed Request Object whose `x5c` chain is
      * valid ([`VerifierAuthentication::X509TrustedChain`] lists the
      * checks), with or without trusted roots. An `x509_san_dns` request must also send its
      * response to the host its certificate names, whether or not the chain is
      * trusted. A valid chain that does not lead to a trusted root is accepted
-     * only for `x509_san_dns`, and reported as
-     * [`VerifierAuthentication::X509Unverified`]; an `x509_hash` request is
-     * refused without a trusted chain. A refused verifier is
+     * and reported as [`VerifierAuthentication::X509Unverified`]: warn the
+     * user and let them decide. A refused verifier is
      * [`OID4VPError::UntrustedVerifier`].
      * A certificate that does not parse fails construction with
      * [`OID4VPError::InvalidTrustedVerifierRoots`].
@@ -5455,6 +5468,35 @@ open func denyPermission(request: PermissionRequest)async throws  -> Url?  {
                 uniffi_mobile_sdk_rs_fn_method_holder_deny_permission(
                     self.uniffiCloneHandle(),
                     FfiConverterTypePermissionRequest_lower(request)
+                )
+            },
+            pollFunc: ffi_mobile_sdk_rs_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mobile_sdk_rs_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mobile_sdk_rs_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionTypeUrl.lift,
+            errorHandler: FfiConverterTypeOID4VPError_lift
+        )
+}
+    
+    /**
+     * Tell the verifier of the last request refused with
+     * [`PermissionRequestError::NoCredentialsFound`] that the user declined
+     * it, as [`Holder::deny_permission`] does, and return the verifier's
+     * `redirect_uri`, if any.
+     *
+     * Call it only after the user chose to decline: the holder sends nothing
+     * for such a request on its own. The request can be declined once, or
+     * again if sending failed, and only until the next
+     * [`Holder::authorization_request`] call. Otherwise this returns
+     * [`OID4VPError::AuthorizationRequestNotFound`].
+     */
+open func denyUnmatchedRequest()async throws  -> Url?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mobile_sdk_rs_fn_method_holder_deny_unmatched_request(
+                    self.uniffiCloneHandle()
+                    
                 )
             },
             pollFunc: ffi_mobile_sdk_rs_rust_future_poll_rust_buffer,
@@ -6460,6 +6502,13 @@ public protocol InProgressRequest180137Protocol: AnyObject, Sendable {
     func respond(approvedResponse: ApprovedResponse180137) async throws  -> Url?
     
     /**
+     * The host that the response is sent to. Show it to the user: with
+     * [`VerifierAuthentication::X509Unverified`] it is the only name of the
+     * verifier to rely on.
+     */
+    func responseHost()  -> String?
+    
+    /**
      * How the verifier was authenticated. Only
      * [`VerifierAuthentication::X509TrustedChain`] means an X.509
      * `client_id` was checked against the trusted verifier roots.
@@ -6556,6 +6605,19 @@ open func respond(approvedResponse: ApprovedResponse180137)async throws  -> Url?
             liftFunc: FfiConverterOptionTypeUrl.lift,
             errorHandler: FfiConverterTypeOID4VP180137Error_lift
         )
+}
+    
+    /**
+     * The host that the response is sent to. Show it to the user: with
+     * [`VerifierAuthentication::X509Unverified`] it is the only name of the
+     * verifier to rely on.
+     */
+open func responseHost() -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+    uniffi_mobile_sdk_rs_fn_method_inprogressrequest180137_response_host(
+            self.uniffiCloneHandle(),$0
+    )
+})
 }
     
     /**
@@ -8748,7 +8810,19 @@ public protocol MdlPresentationSessionProtocol: AnyObject, Sendable {
     func handleRequest(request: Data) throws  -> [ItemsRequest]
     
     /**
-     * Return the Reader common name, if available from the session
+     * Return the reader authentication outcome for the request passed to
+     * [`Self::handle_request`].
+     *
+     * Will return an error if no request has been handled yet, or if the session mutex lock
+     * cannot be acquired.
+     */
+    func readerAuthentication() throws  -> ReaderAuthentication
+    
+    /**
+     * Return the reader's common name if reader authentication was
+     * [`ReaderAuthenticationStatus::Valid`], otherwise `"Unknown Reader"`.
+     *
+     * An unverified name is never returned: it is only who the request claims to be from.
      *
      * Will return an error if the session mutex lock cannot be acquired.
      */
@@ -8875,7 +8949,25 @@ open func handleRequest(request: Data)throws  -> [ItemsRequest]  {
 }
     
     /**
-     * Return the Reader common name, if available from the session
+     * Return the reader authentication outcome for the request passed to
+     * [`Self::handle_request`].
+     *
+     * Will return an error if no request has been handled yet, or if the session mutex lock
+     * cannot be acquired.
+     */
+open func readerAuthentication()throws  -> ReaderAuthentication  {
+    return try  FfiConverterTypeReaderAuthentication_lift(try rustCallWithError(FfiConverterTypeSessionError_lift) {
+    uniffi_mobile_sdk_rs_fn_method_mdlpresentationsession_reader_authentication(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+    /**
+     * Return the reader's common name if reader authentication was
+     * [`ReaderAuthenticationStatus::Valid`], otherwise `"Unknown Reader"`.
+     *
+     * An unverified name is never returned: it is only who the request claims to be from.
      *
      * Will return an error if the session mutex lock cannot be acquired.
      */
@@ -10139,16 +10231,15 @@ open class Oid4vp180137: Oid4vp180137Protocol, @unchecked Sendable {
     }
     /**
      * `trusted_verifier_roots` are the PEM CA certificates that
-     * `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
+     * `x509_san_dns` and `x509_hash` requests are checked against (OID4VP 1.0
      * §5.9.3). With `None` or an empty list, no certificate is trusted.
      * An X.509 request must be a signed Request Object whose `x5c` chain is
      * valid ([`VerifierAuthentication::X509TrustedChain`] lists the
      * checks), with or without trusted roots. An `x509_san_dns` request must also send its
      * response to the host its certificate names, whether or not the chain is
      * trusted. A valid chain that does not lead to a trusted root is accepted
-     * only for `x509_san_dns`, and reported as
-     * [`VerifierAuthentication::X509Unverified`]; an `x509_hash` request is
-     * refused without a trusted chain. A refused verifier is
+     * and reported as [`VerifierAuthentication::X509Unverified`]: warn the
+     * user and let them decide. A refused verifier is
      * [`OID4VP180137Error::UntrustedVerifier`].
      * A certificate that does not parse fails construction with
      * [`OID4VP180137Error::Initialization`].
@@ -11445,17 +11536,17 @@ open class Oid4vp180137Facade: Oid4vp180137FacadeProtocol, @unchecked Sendable {
     /**
      * `trusted_verifier_roots` are the PEM CA certificates that X.509
      * requests (`x509_san_dns` and `x509_hash`, and draft 18 `x509_san_uri`)
-     * must chain to (OID4VP 1.0 §5.9.3). With `None` or an empty list, no
+     * are checked against (OID4VP 1.0 §5.9.3). With `None` or an empty list, no
      * certificate is trusted. An X.509 request must be a signed Request
      * Object whose `x5c` chain is valid
      * ([`VerifierAuthentication::X509TrustedChain`] lists the checks), with or
      * without trusted roots. An `x509_san_dns` request must also send its
      * response to the host its certificate names (draft 18 `x509_san_uri`: to
      * the `client_id` URI itself), whether or not the chain is trusted. A
-     * valid chain that does not lead to a trusted root is accepted only for
-     * those two, and reported as [`VerifierAuthentication::X509Unverified`];
-     * an `x509_hash` request is refused without a trusted chain. A refused
-     * verifier is [`Oid4vp180137FacadeError::UntrustedVerifier`].
+     * valid chain that does not lead to a trusted root is accepted and
+     * reported as [`VerifierAuthentication::X509Unverified`]: warn the user
+     * and let them decide. A refused verifier is
+     * [`Oid4vp180137FacadeError::UntrustedVerifier`].
      * A certificate that does not parse fails construction with
      * [`Oid4vp180137FacadeError::Initialization`].
      */
@@ -11576,6 +11667,13 @@ public protocol Oid4vp180137SessionProtocol: AnyObject, Sendable {
     func respond(approvedResponse: ApprovedResponse180137) async throws  -> Url?
     
     /**
+     * The host that the response is sent to. Show it to the user: with
+     * [`VerifierAuthentication::X509Unverified`] it is the only name of the
+     * verifier to rely on.
+     */
+    func responseHost()  -> String?
+    
+    /**
      * How the verifier was authenticated. Only
      * [`VerifierAuthentication::X509TrustedChain`] means an X.509
      * `client_id` was checked against the trusted verifier roots.
@@ -11670,6 +11768,19 @@ open func respond(approvedResponse: ApprovedResponse180137)async throws  -> Url?
 }
     
     /**
+     * The host that the response is sent to. Show it to the user: with
+     * [`VerifierAuthentication::X509Unverified`] it is the only name of the
+     * verifier to rely on.
+     */
+open func responseHost() -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+    uniffi_mobile_sdk_rs_fn_method_oid4vp180137session_response_host(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+    /**
      * How the verifier was authenticated. Only
      * [`VerifierAuthentication::X509TrustedChain`] means an X.509
      * `client_id` was checked against the trusted verifier roots.
@@ -11733,6 +11844,20 @@ public func FfiConverterTypeOid4vp180137Session_lower(_ value: Oid4vp180137Sessi
 
 
 public protocol Oid4vpHolderProtocol: AnyObject, Sendable {
+    
+    /**
+     * Tell the verifier of the last OID4VP 1.0 request that a `start*` call
+     * refused with [`PermissionRequestError::NoCredentialsFound`] that the
+     * user declined it, and return the verifier's `redirect_uri`, if any.
+     * See [`Holder::deny_unmatched_request`].
+     *
+     * Call it only after the user chose to decline: nothing is sent for such
+     * a request on its own. The request can be declined once, or again if
+     * sending failed, and only until the next request starts. Otherwise, and
+     * for Draft 18 / Draft 13 requests, this returns
+     * [`OID4VPError::AuthorizationRequestNotFound`].
+     */
+    func denyUnmatchedRequest() async throws  -> Url?
     
     func newDraft18Holder() async throws  -> Draft18Holder
     
@@ -11799,7 +11924,7 @@ open class Oid4vpHolder: Oid4vpHolderProtocol, @unchecked Sendable {
     }
     /**
      * `trusted_verifier_roots` are the PEM CA certificates that v1
-     * `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
+     * `x509_san_dns` and `x509_hash` requests are checked against (OID4VP 1.0
      * §5.9.3). See [`Holder::new`]. Draft 18 / Draft 13 sessions do not
      * accept X.509 requests. A refused X.509 verifier is
      * [`Oid4vpFacadeError::UntrustedVerifier`].
@@ -11834,7 +11959,7 @@ public convenience init(vdcCollection: VdcCollection, trustedDids: [String], sig
     
     /**
      * `trusted_verifier_roots` are the PEM CA certificates that v1
-     * `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
+     * `x509_san_dns` and `x509_hash` requests are checked against (OID4VP 1.0
      * §5.9.3). See [`Holder::new`].
      */
 public static func newWithCredentials(providedCredentials: [ParsedCredential], trustedDids: [String], signer: Oid4vpPresentationSigner, keyId: String, contextMap: [String: String]?, keystore: KeyStore?, trustedVerifierRoots: [String]? = nil)async throws  -> Oid4vpHolder  {
@@ -11898,6 +12023,35 @@ public static func newWithProviders(vdcCollection: VdcCollection, trustedDids: [
 }
     
 
+    
+    /**
+     * Tell the verifier of the last OID4VP 1.0 request that a `start*` call
+     * refused with [`PermissionRequestError::NoCredentialsFound`] that the
+     * user declined it, and return the verifier's `redirect_uri`, if any.
+     * See [`Holder::deny_unmatched_request`].
+     *
+     * Call it only after the user chose to decline: nothing is sent for such
+     * a request on its own. The request can be declined once, or again if
+     * sending failed, and only until the next request starts. Otherwise, and
+     * for Draft 18 / Draft 13 requests, this returns
+     * [`OID4VPError::AuthorizationRequestNotFound`].
+     */
+open func denyUnmatchedRequest()async throws  -> Url?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mobile_sdk_rs_fn_method_oid4vpholder_deny_unmatched_request(
+                    self.uniffiCloneHandle()
+                    
+                )
+            },
+            pollFunc: ffi_mobile_sdk_rs_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mobile_sdk_rs_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mobile_sdk_rs_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionTypeUrl.lift,
+            errorHandler: FfiConverterTypeOid4vpFacadeError_lift
+        )
+}
     
 open func newDraft18Holder()async throws  -> Draft18Holder  {
     return
@@ -12384,15 +12538,18 @@ public protocol Oid4vpSessionProtocol: AnyObject, Sendable {
     /**
      * How the verifier named by [`Self::client_id`] was authenticated. Only
      * [`VerifierAuthentication::X509TrustedChain`] means an X.509
-     * `client_id` was checked against the trusted verifier roots. An
-     * accepted v1 [`VerifierAuthentication::X509Unverified`] `x509_san_dns`
-     * verifier names the host its response goes to ([`Self::domain`]).
+     * `client_id` was checked against the trusted verifier roots. Name a v1
+     * [`VerifierAuthentication::X509Unverified`] verifier by the host its
+     * response goes to ([`Self::domain`]).
      *
-     * Draft 18 and draft 13 sessions refuse an X.509 `client_id_scheme`
-     * with [`Oid4vpFacadeError::UntrustedVerifier`] (the SDK does not check
-     * the signature of a pre-parsed or draft 13 request object), so they never
-     * report [`VerifierAuthentication::X509Unverified`] or
-     * [`VerifierAuthentication::X509TrustedChain`].
+     * Draft 18 and draft 13 sessions never report
+     * [`VerifierAuthentication::X509Unverified`] or
+     * [`VerifierAuthentication::X509TrustedChain`]: a request with an X.509
+     * `client_id_scheme` is refused. A draft 13 request and a pre-parsed
+     * draft 18 request fail with [`Oid4vpFacadeError::UntrustedVerifier`] (the
+     * SDK does not check their signature). A draft 18 request by URL fails
+     * with [`Oid4vpFacadeError::Draft18`] `RequestValidation`, because the
+     * draft 18 holder supports no X.509 scheme.
      */
     func verifierAuthentication()  -> VerifierAuthentication
     
@@ -12620,15 +12777,18 @@ open func submitPermissionResponse(response: Oid4vpPermissionResponse)async thro
     /**
      * How the verifier named by [`Self::client_id`] was authenticated. Only
      * [`VerifierAuthentication::X509TrustedChain`] means an X.509
-     * `client_id` was checked against the trusted verifier roots. An
-     * accepted v1 [`VerifierAuthentication::X509Unverified`] `x509_san_dns`
-     * verifier names the host its response goes to ([`Self::domain`]).
+     * `client_id` was checked against the trusted verifier roots. Name a v1
+     * [`VerifierAuthentication::X509Unverified`] verifier by the host its
+     * response goes to ([`Self::domain`]).
      *
-     * Draft 18 and draft 13 sessions refuse an X.509 `client_id_scheme`
-     * with [`Oid4vpFacadeError::UntrustedVerifier`] (the SDK does not check
-     * the signature of a pre-parsed or draft 13 request object), so they never
-     * report [`VerifierAuthentication::X509Unverified`] or
-     * [`VerifierAuthentication::X509TrustedChain`].
+     * Draft 18 and draft 13 sessions never report
+     * [`VerifierAuthentication::X509Unverified`] or
+     * [`VerifierAuthentication::X509TrustedChain`]: a request with an X.509
+     * `client_id_scheme` is refused. A draft 13 request and a pre-parsed
+     * draft 18 request fail with [`Oid4vpFacadeError::UntrustedVerifier`] (the
+     * SDK does not check their signature). A draft 18 request by URL fails
+     * with [`Oid4vpFacadeError::Draft18`] `RequestValidation`, because the
+     * draft 18 holder supports no X.509 scheme.
      */
 open func verifierAuthentication() -> VerifierAuthentication  {
     return try!  FfiConverterTypeVerifierAuthentication_lift(try! rustCall() {
@@ -20291,6 +20451,91 @@ public func FfiConverterTypeReaderApduHandoverDriverInit_lower(_ value: ReaderAp
 
 
 /**
+ * Reader authentication for the request being handled.
+ */
+public struct ReaderAuthentication: Equatable, Hashable {
+    /**
+     * The outcome, aggregated over every document request: `Invalid` if any is invalid, `Valid`
+     * only if all are valid, `Unchecked` otherwise.
+     */
+    public var status: ReaderAuthenticationStatus
+    /**
+     * The common name of the reader certificate. Only set when `status` is `Valid`: the name is
+     * read before the certificate is verified, so otherwise it is only who the request claims
+     * to be from.
+     */
+    public var commonName: String?
+    /**
+     * Why the status is not `Valid`, for logs and support. Never an identity to show the user.
+     */
+    public var errors: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The outcome, aggregated over every document request: `Invalid` if any is invalid, `Valid`
+         * only if all are valid, `Unchecked` otherwise.
+         */status: ReaderAuthenticationStatus, 
+        /**
+         * The common name of the reader certificate. Only set when `status` is `Valid`: the name is
+         * read before the certificate is verified, so otherwise it is only who the request claims
+         * to be from.
+         */commonName: String?, 
+        /**
+         * Why the status is not `Valid`, for logs and support. Never an identity to show the user.
+         */errors: String?) {
+        self.status = status
+        self.commonName = commonName
+        self.errors = errors
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ReaderAuthentication: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeReaderAuthentication: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ReaderAuthentication {
+        return
+            try ReaderAuthentication(
+                status: FfiConverterTypeReaderAuthenticationStatus.read(from: &buf), 
+                commonName: FfiConverterOptionString.read(from: &buf), 
+                errors: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ReaderAuthentication, into buf: inout [UInt8]) {
+        FfiConverterTypeReaderAuthenticationStatus.write(value.status, into: &buf)
+        FfiConverterOptionString.write(value.commonName, into: &buf)
+        FfiConverterOptionString.write(value.errors, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReaderAuthentication_lift(_ buf: RustBuffer) throws -> ReaderAuthentication {
+    return try FfiConverterTypeReaderAuthentication.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReaderAuthentication_lower(_ value: ReaderAuthentication) -> RustBuffer {
+    return FfiConverterTypeReaderAuthentication.lower(value)
+}
+
+
+/**
  * The ISO/IEC 18013-5 Annex B reader-certificate checks, parameterised.
  */
 public struct ReaderProfileConfig: Equatable, Hashable {
@@ -24300,9 +24545,8 @@ public enum DcApiError: Swift.Error, Equatable, Hashable, Foundation.LocalizedEr
     )
     /**
      * The request uses an X.509 Client Identifier Prefix and its verifier is
-     * not trusted: the request is not signed, its `x5c` chain is not valid,
-     * or the chain does not lead to a trusted verifier root and the expected
-     * origins are not all on the host the certificate names.
+     * refused: the request is not signed or its `x5c` chain is not valid. A
+     * valid chain that leads to no trusted verifier root is not an error.
      */
     case UntrustedVerifier(String
     )
@@ -28511,9 +28755,9 @@ public enum Oid4vp180137Error: Swift.Error, Equatable, Hashable, Foundation.Loca
     )
     /**
      * The request uses an X.509 Client Identifier Prefix and its verifier is
-     * not trusted: the request is not signed, its `x5c` chain is not valid,
-     * or the chain does not lead to a trusted verifier root and the response
-     * goes to a host the certificate does not name.
+     * refused: the request is not signed, its `x5c` chain is not valid, or an
+     * `x509_san_dns` chain does not lead to a trusted verifier root and the
+     * response goes to a host the certificate does not name.
      */
     case UntrustedVerifier(String
     )
@@ -28663,9 +28907,9 @@ public enum Oid4vpError: Swift.Error, Equatable, Hashable, Foundation.LocalizedE
     )
     /**
      * The request uses an X.509 Client Identifier Prefix and its verifier is
-     * not trusted: the request is not signed, its `x5c` chain is not valid,
-     * or the chain does not lead to a trusted verifier root and the response
-     * goes to a host the certificate does not name.
+     * refused: the request is not signed, its `x5c` chain is not valid, or an
+     * `x509_san_dns` chain does not lead to a trusted verifier root and the
+     * response goes to a host the certificate does not name.
      */
     case UntrustedVerifier(String
     )
@@ -29489,9 +29733,9 @@ public enum Oid4vp180137FacadeError: Swift.Error, Equatable, Hashable, Foundatio
     )
     /**
      * The request uses an X.509 Client Identifier Prefix and its verifier is
-     * not trusted: the request is not signed, its `x5c` chain is not valid,
-     * or the chain does not lead to a trusted verifier root and the response
-     * goes to a host the certificate does not name.
+     * refused: the request is not signed, its `x5c` chain is not valid, or an
+     * `x509_san_dns` chain does not lead to a trusted verifier root and the
+     * response goes to a host the certificate does not name.
      */
     case UntrustedVerifier(String
     )
@@ -30942,6 +31186,98 @@ public func FfiConverterTypeReaderApduProgress_lift(_ buf: RustBuffer) throws ->
 #endif
 public func FfiConverterTypeReaderApduProgress_lower(_ value: ReaderApduProgress) -> RustBuffer {
     return FfiConverterTypeReaderApduProgress.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * The outcome of ISO/IEC 18013-5 reader authentication (9.1.4) for a request.
+ *
+ * Informational: the SDK does not filter the requested items on it. Per 7.2.1 an mDL shall not
+ * require reader authentication for mandatory data elements, so what to do with an
+ * unauthenticated reader is the app's decision.
+ */
+
+public enum ReaderAuthenticationStatus: Equatable, Hashable {
+    
+    /**
+     * The reader signed the request with a certificate that chains to a configured reader trust
+     * anchor, and the signature verified.
+     */
+    case valid
+    /**
+     * The reader signed the request, but the signature or its certificate chain did not verify.
+     */
+    case invalid
+    /**
+     * Reader authentication was not checked: the reader did not sign the request, or no reader
+     * trust anchors were configured.
+     */
+    case unchecked
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ReaderAuthenticationStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeReaderAuthenticationStatus: FfiConverterRustBuffer {
+    typealias SwiftType = ReaderAuthenticationStatus
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ReaderAuthenticationStatus {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .valid
+        
+        case 2: return .invalid
+        
+        case 3: return .unchecked
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ReaderAuthenticationStatus, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .valid:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .invalid:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .unchecked:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReaderAuthenticationStatus_lift(_ buf: RustBuffer) throws -> ReaderAuthenticationStatus {
+    return try FfiConverterTypeReaderAuthenticationStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReaderAuthenticationStatus_lower(_ value: ReaderAuthenticationStatus) -> RustBuffer {
+    return FfiConverterTypeReaderAuthenticationStatus.lower(value)
 }
 
 
@@ -33041,13 +33377,13 @@ public enum VerifierAuthentication: Equatable, Hashable {
      */
     case x509TrustedChain
     /**
-     * An `x509_san_dns` (or draft 18 `x509_san_uri`) request whose signed
-     * chain is sound but does not lead to a configured trust root (or none
-     * are configured), accepted only because the response goes to the host
-     * the certificate names (OID4VP 1.0 §5.9.3, which itself requires a
-     * trusted chain). No trusted root vouches for this verifier, so treat it
-     * as unauthenticated: name it by the host its response goes to, not by
-     * its `client_id`.
+     * An X.509 request whose signed chain is sound but does not lead to a
+     * configured trust root (or none are configured). OID4VP 1.0 §5.9.3
+     * itself requires a trusted chain; the SDK accepts the request so that
+     * the user can decide. No trusted root vouches for this verifier, so warn
+     * the user and treat it as unauthenticated: name it by the host its
+     * response goes to (over the DC API, the calling origin), not by its
+     * `client_id`.
      *
      * Also reported for an X.509 prefix by a [`PermissionRequest`] built
      * with [`PermissionRequest::new`], which does not know whether the
@@ -38111,6 +38447,8 @@ public func verifyJwtVp(jwtVp: String)async throws   {
  * mdoc_id: unique identifier for the credential to present, to be looked up
  * in the VDC collection
  * uuid:    the Bluetooth Low Energy Client Central Mode UUID to be used
+ * reader_trust_anchors: PEM-encoded reader CA certificates to authenticate the reader's
+ * request against. See [`initialize_mdl_presentation_from_bytes`].
  *
  * Returns:
  * A Result, with the `Ok` containing a tuple consisting of an enum representing
@@ -38118,11 +38456,11 @@ public func verifyJwtVp(jwtVp: String)async throws   {
  * String containing the BLE ident.
 
  */
-public func initializeMdlPresentation(mdocId: Uuid, uuid: Uuid, engagement: DeviceEngagementData, storageManager: StorageManagerInterface)async throws  -> MdlPresentationSession  {
+public func initializeMdlPresentation(mdocId: Uuid, uuid: Uuid, engagement: DeviceEngagementData, storageManager: StorageManagerInterface, readerTrustAnchors: [String]? = nil)async throws  -> MdlPresentationSession  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_mobile_sdk_rs_fn_func_initialize_mdl_presentation(FfiConverterTypeUuid_lower(mdocId),FfiConverterTypeUuid_lower(uuid),FfiConverterTypeDeviceEngagementData_lower(engagement),FfiConverterTypeStorageManagerInterface_lower(storageManager)
+                uniffi_mobile_sdk_rs_fn_func_initialize_mdl_presentation(FfiConverterTypeUuid_lower(mdocId),FfiConverterTypeUuid_lower(uuid),FfiConverterTypeDeviceEngagementData_lower(engagement),FfiConverterTypeStorageManagerInterface_lower(storageManager),FfiConverterOptionSequenceString.lower(readerTrustAnchors)
                 )
             },
             pollFunc: ffi_mobile_sdk_rs_rust_future_poll_u64,
@@ -38143,6 +38481,11 @@ public func initializeMdlPresentation(mdocId: Uuid, uuid: Uuid, engagement: Devi
  * mdoc: the Mdoc to be presented, as an [Mdoc] object
  * central_client_mode: optional BLE Central Client Mode engagement details
  * peripheral_server_mode: optional BLE Peripheral Server Mode engagement details
+ * reader_trust_anchors: PEM-encoded reader CA certificates to authenticate the reader's
+ * request against (ISO/IEC 18013-5 9.1.4). The SDK ships none: per 9.3.3 they are
+ * the issuing authority's to provide. With `None` or an empty list every request is
+ * reported as [`ReaderAuthenticationStatus::Unchecked`]. A certificate that does not
+ * parse is an error.
  *
  * Note: At least one engagement mode must be provided.
  *
@@ -38152,13 +38495,14 @@ public func initializeMdlPresentation(mdocId: Uuid, uuid: Uuid, engagement: Devi
  * String containing the BLE ident.
 
  */
-public func initializeMdlPresentationFromBytes(mdoc: Mdoc, centralClientMode: CentralClientDetails?, peripheralServerMode: PeripheralServerDetails?, engagement: DeviceEngagementData)throws  -> MdlPresentationSession  {
+public func initializeMdlPresentationFromBytes(mdoc: Mdoc, centralClientMode: CentralClientDetails?, peripheralServerMode: PeripheralServerDetails?, engagement: DeviceEngagementData, readerTrustAnchors: [String]? = nil)throws  -> MdlPresentationSession  {
     return try  FfiConverterTypeMdlPresentationSession_lift(try rustCallWithError(FfiConverterTypeSessionError_lift) {
     uniffi_mobile_sdk_rs_fn_func_initialize_mdl_presentation_from_bytes(
         FfiConverterTypeMdoc_lower(mdoc),
         FfiConverterOptionTypeCentralClientDetails.lower(centralClientMode),
         FfiConverterOptionTypePeripheralServerDetails.lower(peripheralServerMode),
-        FfiConverterTypeDeviceEngagementData_lower(engagement),$0
+        FfiConverterTypeDeviceEngagementData_lower(engagement),
+        FfiConverterOptionSequenceString.lower(readerTrustAnchors),$0
     )
 })
 }
@@ -38328,16 +38672,15 @@ public func getOid4vpVersion(request: String) -> Oid4vpVersion  {
  * Supports OpenID4VP v1.0 using DCQL for mDL only.
  *
  * `trusted_verifier_roots` are the PEM CA certificates that `x509_san_dns`
- * and `x509_hash` requests must chain to (OID4VP 1.0 §5.9.3). With `None` or
+ * and `x509_hash` requests are checked against (OID4VP 1.0 §5.9.3). With `None` or
  * an empty list, no certificate is trusted. An X.509 request must be signed,
  * with a valid `x5c` chain ([`VerifierAuthentication::X509TrustedChain`]
  * lists the checks), with or without trusted roots. A valid chain that does
- * not lead to a root is accepted only when every `expected_origins` entry,
- * and so the calling `origin`, is on the host it names (`x509_san_dns`), and
- * is reported as [`VerifierAuthentication::X509Unverified`]; otherwise, and
- * always for `x509_hash`, the request is refused with
- * [`DcApiError::UntrustedVerifier`]. A certificate that does not parse fails
- * the call with [`DcApiError::InvalidTrustedVerifierRoots`].
+ * not lead to a root is accepted and reported as
+ * [`VerifierAuthentication::X509Unverified`]: warn the user, name the
+ * verifier by the calling `origin`, and let them decide. A refused verifier
+ * is [`DcApiError::UntrustedVerifier`]. A certificate that does not parse
+ * fails the call with [`DcApiError::InvalidTrustedVerifierRoots`].
  */
 public func handleDcApiRequest(dcqlCredentialId: String, mdoc: Mdoc, origin: String, requestJson: String, trustedVerifierRoots: [String]? = nil)async throws  -> InProgressRequestDcApi  {
     return
@@ -38565,10 +38908,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_func_verify_jwt_vp() != 24055) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_func_initialize_mdl_presentation() != 7751) {
+    if (uniffi_mobile_sdk_rs_checksum_func_initialize_mdl_presentation() != 2837) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_func_initialize_mdl_presentation_from_bytes() != 43986) {
+    if (uniffi_mobile_sdk_rs_checksum_func_initialize_mdl_presentation_from_bytes() != 48044) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_func_device_response_verification_as_json_string() != 22202) {
@@ -38607,7 +38950,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_func_get_oid4vp_version() != 38672) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_func_handle_dc_api_request() != 65037) {
+    if (uniffi_mobile_sdk_rs_checksum_func_handle_dc_api_request() != 27462) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_func_build_annex_c_response() != 28837) {
@@ -39021,7 +39364,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_mdlpresentationsession_handle_request() != 38324) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_mdlpresentationsession_reader_name() != 52886) {
+    if (uniffi_mobile_sdk_rs_checksum_method_mdlpresentationsession_reader_authentication() != 33687) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_method_mdlpresentationsession_reader_name() != 58540) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_mdlpresentationsession_submit_response() != 23133) {
@@ -39354,6 +39700,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_dynamiccredentialprovider_issue() != 18116) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_mobile_sdk_rs_checksum_method_oid4vpholder_deny_unmatched_request() != 65519) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vpholder_new_draft18_holder() != 23738) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -39429,7 +39778,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_submit_permission_response() != 29028) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_verifier_authentication() != 55161) {
+    if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_verifier_authentication() != 28064) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vpsession_version() != 55766) {
@@ -39439,6 +39788,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_holder_deny_permission() != 37955) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_method_holder_deny_unmatched_request() != 62466) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_holder_submit_permission_response() != 15226) {
@@ -39451,6 +39803,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_inprogressrequest180137_respond() != 46651) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_method_inprogressrequest180137_response_host() != 23109) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_inprogressrequest180137_verifier_authentication() != 47803) {
@@ -39472,6 +39827,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vp180137session_respond() != 32178) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_sdk_rs_checksum_method_oid4vp180137session_response_host() != 48914) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_method_oid4vp180137session_verifier_authentication() != 65082) {
@@ -39789,10 +40147,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_constructor_draft18delegatedverifier_new_client() != 39564) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new() != 30747) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new() != 65290) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new_with_credentials() != 57648) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new_with_credentials() != 15352) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new_with_credentials_and_providers() != 20897) {
@@ -39801,7 +40159,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vpholder_new_with_providers() != 55022) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new() != 36307) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new() != 5788) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new_with_credentials() != 53783) {
@@ -39813,10 +40171,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_sdk_rs_checksum_constructor_holder_new_with_providers() != 41853) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vp180137_new() != 13717) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vp180137_new() != 64846) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vp180137facade_new() != 33516) {
+    if (uniffi_mobile_sdk_rs_checksum_constructor_oid4vp180137facade_new() != 40214) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_sdk_rs_checksum_constructor_delegatedverifier_new_client() != 46518) {

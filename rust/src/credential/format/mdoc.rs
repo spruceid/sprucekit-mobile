@@ -35,7 +35,7 @@ use crate::{
         error::OID4VPError,
         iso_18013_7::prepare_response::{
             build_device_response, ensure_mdoc_algs_accepted, handover_from_request,
-            response_encryption_jwk_thumbprint,
+            response_encryption_jwk_thumbprint, SigningCurve,
         },
         permission_request::RequestedField,
         presentation::PresentationOptions,
@@ -290,6 +290,61 @@ impl Mdoc {
             RegisteredLabelWithPrivate::Assigned(alg) => Some(alg.to_i64()),
             RegisteredLabelWithPrivate::PrivateUse(alg) => Some(*alg),
             RegisteredLabelWithPrivate::Text(_) => None,
+        }
+    }
+
+    /// The curve of the IssuerAuth signing key, from the leaf certificate of
+    /// the `x5chain` header (unprotected, or protected). `None` when there is
+    /// no such header, the certificate does not parse, or the key is on
+    /// another curve.
+    pub(crate) fn issuer_auth_curve(&self) -> Option<SigningCurve> {
+        use isomdl::definitions::x509::x5chain::X5CHAIN_COSE_HEADER_LABEL;
+        use ssi::claims::cose::coset::{cbor::Value, Label};
+        use x509_cert::{
+            der::{asn1::ObjectIdentifier, Decode},
+            Certificate,
+        };
+
+        const EC_PUBLIC_KEY: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
+        const P256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7");
+        const P384: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.34");
+        const P521: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.35");
+        const ED25519: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.112");
+        const ED448: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.113");
+
+        let issuer_auth = &self.inner.issuer_auth.inner;
+        let x5chain = issuer_auth
+            .unprotected
+            .rest
+            .iter()
+            .chain(&issuer_auth.protected.header.rest)
+            .find(|(label, _)| *label == Label::Int(X5CHAIN_COSE_HEADER_LABEL))
+            .map(|(_, value)| value)?;
+        // A single certificate, or an array with the leaf first.
+        let leaf = match x5chain {
+            Value::Bytes(der) => der,
+            Value::Array(certificates) => match certificates.first()? {
+                Value::Bytes(der) => der,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let algorithm = Certificate::from_der(leaf)
+            .ok()?
+            .tbs_certificate
+            .subject_public_key_info
+            .algorithm;
+
+        match algorithm.oid {
+            EC_PUBLIC_KEY => match algorithm.parameters?.decode_as::<ObjectIdentifier>().ok()? {
+                P256 => Some(SigningCurve::P256),
+                P384 => Some(SigningCurve::P384),
+                P521 => Some(SigningCurve::P521),
+                _ => None,
+            },
+            ED25519 => Some(SigningCurve::Ed25519),
+            ED448 => Some(SigningCurve::Ed448),
+            _ => None,
         }
     }
 
@@ -894,5 +949,143 @@ mod tests {
             .retain(|(label, _)| label != &coset::Label::Int(X5CHAIN_COSE_HEADER_LABEL));
 
         assert_eq!(mdoc.validity_status(), MdocValidityStatus::Invalid);
+    }
+}
+
+#[cfg(test)]
+mod issuer_auth_curve_tests {
+    use std::sync::Arc;
+
+    use isomdl::definitions::x509::x5chain::X5CHAIN_COSE_HEADER_LABEL;
+    use ssi::claims::cose::coset::{cbor::Value, Label};
+    use x509_cert::{
+        der::{asn1::ObjectIdentifier, Any, Decode, Encode},
+        spki::AlgorithmIdentifierOwned,
+        Certificate,
+    };
+
+    use super::Mdoc;
+    use crate::{
+        crypto::{KeyAlias, RustTestKeyManager},
+        oid4vp::iso_18013_7::prepare_response::SigningCurve,
+    };
+
+    const EC_PUBLIC_KEY: &str = "1.2.840.10045.2.1";
+
+    /// A test mDL: IssuerAuth by a P-256 key, its certificate as a single
+    /// bstr in the unprotected `x5chain` header.
+    async fn test_mdl() -> Mdoc {
+        let key_manager = Arc::new(RustTestKeyManager::default());
+        let alias = KeyAlias("issuer_auth_curve".to_string());
+        key_manager
+            .generate_p256_signing_key(alias.clone())
+            .await
+            .unwrap();
+        crate::mdl::util::generate_test_mdl(key_manager, alias).unwrap()
+    }
+
+    fn take_x5chain(mdoc: &mut Mdoc) -> Value {
+        let rest = &mut mdoc.inner.issuer_auth.inner.unprotected.rest;
+        let index = rest
+            .iter()
+            .position(|(label, _)| *label == Label::Int(X5CHAIN_COSE_HEADER_LABEL))
+            .expect("the test mDL has an unprotected x5chain");
+        rest.remove(index).1
+    }
+
+    fn set_x5chain(mdoc: &mut Mdoc, x5chain: Value) {
+        mdoc.inner
+            .issuer_auth
+            .inner
+            .unprotected
+            .rest
+            .push((Label::Int(X5CHAIN_COSE_HEADER_LABEL), x5chain));
+    }
+
+    /// The leaf certificate with its key algorithm replaced. Only the
+    /// subject public key info is read, so the signature need not match.
+    fn with_key_algorithm(leaf: &Value, oid: &str, curve: Option<&str>) -> Value {
+        let Value::Bytes(der) = leaf else {
+            panic!("expected a single certificate")
+        };
+        let mut certificate = Certificate::from_der(der).unwrap();
+        certificate
+            .tbs_certificate
+            .subject_public_key_info
+            .algorithm = AlgorithmIdentifierOwned {
+            oid: ObjectIdentifier::new_unwrap(oid),
+            parameters: curve
+                .map(|curve| Any::encode_from(&ObjectIdentifier::new_unwrap(curve)).unwrap()),
+        };
+        Value::Bytes(certificate.to_der().unwrap())
+    }
+
+    #[tokio::test]
+    async fn curve_is_read_from_the_leaf_certificate() {
+        let mut mdoc = test_mdl().await;
+        assert_eq!(mdoc.issuer_auth_curve(), Some(SigningCurve::P256));
+
+        let leaf = take_x5chain(&mut mdoc);
+        let cases = [
+            (
+                EC_PUBLIC_KEY,
+                Some("1.3.132.0.34"),
+                Some(SigningCurve::P384),
+            ),
+            (
+                EC_PUBLIC_KEY,
+                Some("1.3.132.0.35"),
+                Some(SigningCurve::P521),
+            ),
+            ("1.3.101.112", None, Some(SigningCurve::Ed25519)),
+            ("1.3.101.113", None, Some(SigningCurve::Ed448)),
+            // secp256k1 has no fully specified COSE id here.
+            (EC_PUBLIC_KEY, Some("1.3.132.0.10"), None),
+            // An EC key without a named curve.
+            (EC_PUBLIC_KEY, None, None),
+        ];
+        for (oid, curve, expected) in cases {
+            set_x5chain(&mut mdoc, with_key_algorithm(&leaf, oid, curve));
+            assert_eq!(mdoc.issuer_auth_curve(), expected, "{oid} {curve:?}");
+            take_x5chain(&mut mdoc);
+        }
+    }
+
+    #[tokio::test]
+    async fn x5chain_shapes_and_headers() {
+        let mut mdoc = test_mdl().await;
+        let leaf = take_x5chain(&mut mdoc);
+
+        // An array, leaf first; what follows it is not read.
+        set_x5chain(
+            &mut mdoc,
+            Value::Array(vec![leaf.clone(), Value::Bytes(vec![0x30, 0x00])]),
+        );
+        assert_eq!(mdoc.issuer_auth_curve(), Some(SigningCurve::P256));
+        take_x5chain(&mut mdoc);
+
+        // In the protected header.
+        mdoc.inner
+            .issuer_auth
+            .inner
+            .protected
+            .header
+            .rest
+            .push((Label::Int(X5CHAIN_COSE_HEADER_LABEL), leaf));
+        assert_eq!(mdoc.issuer_auth_curve(), Some(SigningCurve::P256));
+        mdoc.inner.issuer_auth.inner.protected.header.rest.clear();
+
+        // No x5chain, or one that does not parse: no curve.
+        assert_eq!(mdoc.issuer_auth_curve(), None);
+        for x5chain in [
+            Value::Bytes(vec![0x30, 0x00]),
+            Value::Array(vec![]),
+            Value::Array(vec![Value::Text("leaf".into())]),
+            Value::Text("leaf".into()),
+        ] {
+            set_x5chain(&mut mdoc, x5chain);
+            assert_eq!(mdoc.issuer_auth_curve(), None);
+            take_x5chain(&mut mdoc);
+        }
     }
 }

@@ -2,6 +2,8 @@ package com.spruceid.mobile.sdk.dcapi
 
 
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.compose.setContent
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Card
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -61,6 +64,10 @@ import kotlin.coroutines.cancellation.CancellationException
  *             </intent-filter>
  *         </activity>
  *
+ * The activity is exported, so any app can start it. Only the system credential selector may:
+ * [isTrustedCaller] refuses every other caller before the request is read, since a request built
+ * by another app can carry a forged calling app and origin.
+ *
  * @param allowedAuthenticators set the allowed authenticators for approving the transaction. By
  * default, `BIOMETRIC_STRONG` or `DEVICE_CREDENTIAL` are allowed. Consider using only
  * `BIOMETRIC_STRONG` for high-assurance use-cases.
@@ -68,6 +75,9 @@ import kotlin.coroutines.cancellation.CancellationException
 open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_CREDENTIAL) :
     FragmentActivity() {
     private val storageManager by lazy { StorageManager(application) }
+    /** The [scope] read when the request arrived. */
+    private var requestScope: String? = null
+
     private var activityState: MutableStateFlow<ActivityState> =
         MutableStateFlow(ActivityState.Processing())
 
@@ -110,12 +120,48 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
         null
 
     /**
+     * Whether [callingPackage], the app that started this activity as the system reports it, may
+     * send it a request.
+     *
+     * By default only the system credential selector of Google Play services qualifies: the
+     * package must be in [trustedCallerPackages] and installed as a system app, so an app that
+     * takes one of those names on a device without them is still refused.
+     *
+     * Override to accept another selector. [isSystemApp] is available to keep the system app
+     * requirement.
+     */
+    open fun isTrustedCaller(callingPackage: String?): Boolean =
+        isTrustedCaller(callingPackage, trustedCallerPackages, ::isSystemApp)
+
+    /**
+     * The storage scope to load credential packs from. Defaults to [ActiveScope], which is null
+     * until the app sets it; null loads the packs saved without a scope.
+     */
+    open val scope: String?
+        get() = ActiveScope.get(this)
+
+    /**
+     * Whether a request needs a [scope]. Defaults to [ActiveScope.isRequired]: once the app has
+     * set a scope, no scope means that no user is signed in, and every request is refused.
+     */
+    open val scopeRequired: Boolean
+        get() = ActiveScope.isRequired(this)
+
+    /** Whether [packageName] is installed as a system app. */
+    protected fun isSystemApp(packageName: String): Boolean = try {
+        val info = packageManager.getApplicationInfo(packageName, 0)
+        (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+    } catch (_: PackageManager.NameNotFoundException) {
+        false
+    }
+
+    /**
      * The consent view, with how the verifier was authenticated.
      *
      * [VerifierAuthentication.X509_UNVERIFIED] means the verifier signed the request with an
-     * X.509 certificate (`x509_san_dns`) that does not chain to [trustedVerifierRoots] (or there
-     * are none), and was accepted only because its expected origins are on the host the
-     * certificate names. Show such a verifier as unverified.
+     * X.509 certificate (`x509_san_dns`, `x509_hash`) that does not chain to
+     * [trustedVerifierRoots] (or there are none). Show such a verifier as unverified, named by
+     * its [origin], and let the user decide.
      *
      * By default, this calls the [ConsentView] without [verifierAuthentication]. Override this one
      * instead to show the verifier's authentication.
@@ -134,11 +180,10 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
     /**
      * PEM CA certificates of the verifiers this wallet trusts for requests signed with X.509
      * (`x509_san_dns`, `x509_hash`). A request whose `x5c` chain leads to one of them is
-     * authenticated. Otherwise, and when this returns `null` (the default) or an empty list, an
-     * `x509_san_dns` request is accepted only when every expected origin is on the host its
-     * certificate names, and is reported as [VerifierAuthentication.X509_UNVERIFIED] to
-     * [ConsentView]; any other X.509 request is rejected (OpenID4VP 1.0 §5.9.3). Unsigned
-     * requests are unaffected.
+     * authenticated. Otherwise, and when this returns `null` (the default) or an empty list, a
+     * request with a valid chain is reported as [VerifierAuthentication.X509_UNVERIFIED] to
+     * [ConsentView]. An invalid or expired chain is rejected either way. Requests that don't use
+     * X.509 are unaffected.
      *
      * To trust verifiers, override [trustedVerifierRoots]. It is called once per request, on the
      * main thread: move any storage access to a background dispatcher.
@@ -158,6 +203,22 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        if (!isTrustedCaller(callingPackage)) {
+            Log.w(TAG, "refusing a request from an untrusted caller: $callingPackage")
+            setResult(RESULT_CANCELED)
+            finish()
+            return
+        }
+
+        // Read once, so a sign-out during the request cannot switch the packs it loads.
+        requestScope = scope
+        if (scopeRequired && requestScope == null) {
+            Log.w(TAG, "refusing a request while no user is signed in")
+            setResult(RESULT_CANCELED)
+            finish()
+            return
+        }
 
         activityState = MutableStateFlow(ActivityState.Processing())
 
@@ -188,13 +249,13 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
             try {
                 // On cold start the combo ID map is empty. Load persisted packs
                 // to rebuild it so processIntent can resolve short IDs.
-                Registry.ensureComboIdMap(CredentialPack.loadPacks(storageManager))
+                Registry.ensureComboIdMap(CredentialPack.loadPacks(storageManager, requestScope))
 
                 requests = processIntent();
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "an error occurred while processing the intent", e)
+                Log.w(TAG, "an error occurred while processing the intent: ${describe(e)}")
                 val resultData = Intent()
                 PendingIntentHandler.setGetCredentialException(
                     resultData, GetCredentialUnknownException()
@@ -209,7 +270,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
                     respond(request)
                     return@launch
                 } catch (e: Exception) {
-                    Log.w(TAG, "an error occurred while responding to a request", e)
+                    Log.w(TAG, "an error occurred while responding to a request: ${describe(e)}")
                     onRequestFailed(e)
                     Log.i(TAG, "attempting to respond to the next request")
                 }
@@ -228,22 +289,18 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
     @OptIn(ExperimentalDigitalCredentialApi::class)
     private fun processIntent(): List<OpenID4VPRequest> {
         val request = PendingIntentHandler.retrieveProviderGetCredentialRequest(intent)
-            ?: throw Exception("missing request")
+            ?: throw StepException("missing request")
 
         val selectedCredentialSet = request.selectedCredentialSet
-            ?: throw Exception("selectedCredentialSet not available")
-
-        Log.d(TAG, "credentialSetId: ${selectedCredentialSet.credentialSetId}")
+            ?: throw StepException("selectedCredentialSet not available")
 
         val credentials = selectedCredentialSet.credentials
         if (credentials.isEmpty()) {
-            throw Exception("selectedCredentialSet has no credentials")
+            throw StepException("selectedCredentialSet has no credentials")
         }
 
         // Use the first credential (for now we support single credential selection)
         val selectedCred = credentials.first()
-        Log.d(TAG, "credentialId: ${selectedCred.credentialId}")
-        Log.d(TAG, "metadata: ${selectedCred.metadata}")
 
         // credentialId is our combo ID (packId~credId)
         val comboId = Registry.idsFromComboId(selectedCred.credentialId)
@@ -257,31 +314,28 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
                 val metadataJson = JSONObject(metadata)
                 metadataJson.optString("dcql_cred_id", "")
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to parse metadata as JSON: $metadata")
+                Log.w(TAG, "failed to parse the credential metadata as JSON")
                 ""
             }
         } else {
             ""
         }
-        Log.d(TAG, "dcqlCredId from metadata: $dcqlCredId")
 
         // TODO: Support requests originating from apps.
         val origin =
             request.callingAppInfo.getOrigin(Registry.defaultTrustedApps)?.substringBefore(":443")
-                ?: throw Exception("unknown origin")
-        Log.d(TAG, "origin: $origin")
+                ?: throw StepException("unknown origin")
 
         return request.credentialOptions.mapNotNull { option ->
             if (option is GetDigitalCredentialOption) {
                 option
             } else {
-                Log.d(TAG, "unsupported option: $option")
+                Log.d(TAG, "unsupported option: ${option.javaClass.name}")
                 null
             }
         }.map { option -> option.requestJson }
             .flatMap { requestJson -> parseOid4vpRequestJson(requestJson) }
             .map { parsed ->
-                Log.d(TAG, "openid4vp request: ${JSONObject(parsed.requestData)}")
                 // Use the extracted dcql_cred_id if we don't have one from the entry metadata
                 val effectiveDcqlCredId = if (dcqlCredId.isEmpty() && parsed.dcqlCredId != null) {
                     parsed.dcqlCredId
@@ -302,26 +356,13 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
 
     @OptIn(ExperimentalDigitalCredentialApi::class)
     private suspend fun respond(request: OpenID4VPRequest) {
-        Log.i(TAG, "  Looking for packId: ${request.credentialPackId}")
-        Log.i(TAG, "  Looking for credentialId: ${request.credentialId}")
-
-        val allPacks = CredentialPack.loadPacks(storageManager)
-        Log.i(TAG, "  Found ${allPacks.size} packs in storage:")
-        allPacks.forEach { p ->
-            Log.i(TAG, "    Pack ID: ${p.id()}")
-            p.list().forEach { c ->
-                val m = c.asMsoMdoc()
-                val adminNum = m?.details()?.get("org.iso.18013.5.1")?.find { it.identifier == "administrative_number" }?.value
-                Log.i(TAG, "      Cred ID: ${c.id()}, admin_num: $adminNum")
-            }
-        }
-
+        val allPacks = CredentialPack.loadPacks(storageManager, requestScope)
         val pack = allPacks.firstOrNull { it.id().toString() == request.credentialPackId }
-        Log.i(TAG, "  Pack found: ${pack != null}")
+        Log.i(TAG, "selected pack found among ${allPacks.size} in storage: ${pack != null}")
 
         val credential = pack?.getCredentialById(request.credentialId)
 
-        val mdoc = credential?.asMsoMdoc() ?: throw Exception("selected credential not found")
+        val mdoc = credential?.asMsoMdoc() ?: throw StepException("selected credential not found")
 
         val responder =
             handleDcApiRequest(
@@ -343,7 +384,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
 
         val consentOutcome = consent.filterNotNull().first()
         val approvedFields = when (consentOutcome) {
-            is ConsentOutcome.Cancelled -> throw Exception("user cancelled on the consent screen")
+            is ConsentOutcome.Cancelled -> throw StepException("user cancelled on the consent screen")
             is ConsentOutcome.Approved -> consentOutcome.approvedFields
         }
         val deviceSigned = deviceSignedElements(responder.getMatch(), origin)
@@ -359,7 +400,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
             allowedAuthenticators = allowedAuthenticators,
         )
         if (!authenticated) {
-            throw Exception("biometric authentication failed")
+            throw StepException("biometric authentication failed")
         }
 
         val openid4vpResponse = responder.respond(KeyManager(), approvedFields, deviceSigned)
@@ -373,8 +414,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
         }
         val response = JSONObject().put("protocol", request.protocol).put("data", data).toString()
 
-        Log.d(TAG, "Legacy: $data")
-        Log.d(TAG, "Modern: $response")
+        Log.d(TAG, "returning the ${request.protocol} response")
 
         val resultData = Intent()
 
@@ -398,6 +438,9 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
         setResult(RESULT_OK, resultData)
         finish()
     }
+
+    /** A failed step of this activity. The [message] is fixed text, so it can be logged. */
+    internal class StepException(message: String) : Exception(message)
 
     private data class OpenID4VPRequest(
         val credentialPackId: String,
@@ -427,7 +470,13 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
 
     @Composable
     private fun BottomSheet(content: @Composable (ColumnScope.() -> Unit)) {
-        Column(modifier = Modifier.fillMaxHeight(), verticalArrangement = Arrangement.Bottom) {
+        // On Android 15 and later the window is edge to edge: keep the sheet clear of the system bars.
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .safeDrawingPadding(),
+            verticalArrangement = Arrangement.Bottom
+        ) {
             Card {
                 content()
             }
@@ -435,6 +484,24 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
     }
 
     companion object {
+        /** The package of the system credential selector on devices with Google Play services. */
+        const val GOOGLE_PLAY_SERVICES = "com.google.android.gms"
+
+        /** The callers [isTrustedCaller] accepts by default. */
+        val trustedCallerPackages: Set<String> = setOf(GOOGLE_PLAY_SERVICES)
+
+        /**
+         * Whether [callingPackage] is one of [trusted] and a system app according to
+         * [isSystemApp]. A caller the system does not report, as when the activity was started
+         * without asking for a result, is refused.
+         */
+        internal fun isTrustedCaller(
+            callingPackage: String?,
+            trusted: Set<String>,
+            isSystemApp: (String) -> Boolean,
+        ): Boolean = callingPackage != null && callingPackage in trusted &&
+            isSystemApp(callingPackage)
+
         // Supported OpenID4VP v1.0 protocols
         private val SUPPORTED_PROTOCOLS = setOf(
             "openid4vp-v1-unsigned",    // v1.0 unsigned
@@ -444,7 +511,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
         /**
          * Parsed OID4VP request data from DC API.
          */
-        private data class ParsedOid4vpRequest(
+        internal data class ParsedOid4vpRequest(
             val requestData: String,
             val dcqlCredId: String?,
             val protocol: String
@@ -453,14 +520,13 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
         /**
          * Parse OID4VP request JSON and extract request data.
          */
-        private fun parseOid4vpRequestJson(requestJson: String): List<ParsedOid4vpRequest> {
+        internal fun parseOid4vpRequestJson(requestJson: String): List<ParsedOid4vpRequest> {
             try {
                 val request = JSONObject(requestJson)
-                Log.d(TAG, "request: $request")
-
                 val requests = request.optJSONArray("requests")
 
                 if (requests != null) {
+                    Log.d(TAG, "received ${requests.length()} request(s)")
                     return List(requests.length()) { requests[it] as JSONObject }.mapNotNull {
                         val protocol = it.getString("protocol")
                         if (protocol in SUPPORTED_PROTOCOLS) {
@@ -478,7 +544,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
                                 null
                             }
                         } else {
-                            Log.d(TAG, "unsupported protocol: $protocol")
+                            Log.d(TAG, "skipping a request with an unsupported protocol")
                             null
                         }
                     }
@@ -487,7 +553,7 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
                 Log.d(TAG, "failed to match request to an expected format")
                 return emptyList()
             } catch (e: Exception) {
-                Log.e(TAG, "an error occurred while parsing the DC-API request", e)
+                Log.e(TAG, "an error occurred while parsing the DC-API request: ${describe(e)}")
                 return emptyList()
             }
         }
@@ -507,10 +573,18 @@ open class Activity(val allowedAuthenticators: Int = BIOMETRIC_STRONG or DEVICE_
                     null
                 }
             } catch (e: Exception) {
-                Log.d(TAG, "could not extract dcql_credential_id: ${e.message}")
+                Log.d(TAG, "could not extract dcql_credential_id: ${describe(e)}")
                 null
             }
         }
+
+        /**
+         * The text to log for [e]: its class, and its message only for a [StepException]. Other
+         * messages can quote the request or the credential (a JSON error contains the parsed
+         * text).
+         */
+        internal fun describe(e: Exception): String =
+            if (e is StepException) "${e.message}" else e.javaClass.name
 
         private const val TAG = "dcapi.Activity"
     }

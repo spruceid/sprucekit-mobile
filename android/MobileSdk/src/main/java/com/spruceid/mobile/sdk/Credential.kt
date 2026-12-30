@@ -41,7 +41,7 @@ private fun Mdoc.jsonEncodedDetailsInternal(elementIdentifiers: List<String>?): 
                         val jsonElement = JSONTokener(jsonString).nextValue()
                         return@map Pair(id, jsonElement)
                     } catch (e: JSONException) {
-                        print("failed to decode '$id' as JSON: $e")
+                        print("failed to decode an mdoc element as JSON: ${e.javaClass.name}")
                     }
                 }
 

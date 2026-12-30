@@ -53,6 +53,10 @@ fun ErrorView(
     errorTitle: String,
     errorDetails: String,
     closeButtonLabel: String = "Close",
+    note: String? = null,
+    declineButtonLabel: String = "Decline request",
+    declineEnabled: Boolean = true,
+    onDecline: (() -> Unit)? = null,
     onClose: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -81,6 +85,17 @@ fun ErrorView(
                 color = ColorRose600,
                 textAlign = TextAlign.Center
             )
+            if (note != null) {
+                Text(
+                    note,
+                    fontFamily = Inter,
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 16.sp,
+                    color = ColorStone600,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 30.dp, vertical = 8.dp)
+                )
+            }
             Text(
                 "View technical details",
                 fontFamily = Inter,
@@ -97,6 +112,34 @@ fun ErrorView(
 
         Column {
             Spacer(Modifier.weight(1f))
+            if (onDecline != null) {
+                Button(
+                    onClick = { onDecline() },
+                    enabled = declineEnabled,
+                    shape = RoundedCornerShape(6.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.Transparent,
+                        contentColor = ColorStone950,
+                        disabledContainerColor = Color.Transparent,
+                        disabledContentColor = ColorStone300,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 30.dp)
+                        .border(
+                            width = 1.dp,
+                            color = ColorStone300,
+                            shape = RoundedCornerShape(6.dp)
+                        )
+                ) {
+                    Text(
+                        text = declineButtonLabel,
+                        fontFamily = Inter,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (declineEnabled) ColorStone950 else ColorStone300,
+                    )
+                }
+            }
             Button(
                 onClick = {
                     onClose()

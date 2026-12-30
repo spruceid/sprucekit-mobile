@@ -11,7 +11,6 @@ import android.bluetooth.BluetoothSocket
 import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import android.os.Build
-import com.spruceid.mobile.sdk.byteArrayToHex
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.lang.reflect.InvocationTargetException
@@ -297,7 +296,7 @@ class GattClient(
              * Terminates connection on mismatch to prevent man-in-middle attacks.
              */
             if (characteristic.uuid.equals(identUuid)) {
-                reportLog("Received identValue: ${byteArrayToHex(value)}.")
+                reportLog("Received identValue: ${value.size} bytes.")
 
                 if (!BleSecurityUtils.secureEquals(value, identValue, config)) {
                     reportError("Ident mismatch - rejecting connection per ISO 18013-5 section 8.3.3.1.1.3.")

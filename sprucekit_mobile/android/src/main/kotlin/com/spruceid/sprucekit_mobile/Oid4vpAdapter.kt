@@ -6,6 +6,7 @@ import com.spruceid.mobile.sdk.UserAuthenticationRequiredException
 import com.spruceid.mobile.sdk.UserAuthenticationUnavailableException
 import com.spruceid.mobile.sdk.rs.DidMethod
 import com.spruceid.mobile.sdk.rs.DidMethodUtils
+import com.spruceid.mobile.sdk.rs.DynamicCredentialProvider
 import com.spruceid.mobile.sdk.rs.DynamicCredentialOffer as RsDynamicCredentialOffer
 import com.spruceid.mobile.sdk.rs.Oid4vpException
 import com.spruceid.mobile.sdk.rs.Oid4vpFacadeException
@@ -15,6 +16,7 @@ import com.spruceid.mobile.sdk.rs.Oid4vpPresentationSigner
 import com.spruceid.mobile.sdk.rs.Oid4vpSession
 import com.spruceid.mobile.sdk.rs.ParsedCredential
 import com.spruceid.mobile.sdk.rs.PresentationException
+import com.spruceid.mobile.sdk.rs.VerifierAuthentication
 import com.spruceid.mobile.sdk.rs.Oid4vpVersion as RsOid4vpVersion
 import com.spruceid.mobile.sdk.rs.Oid4vpResponseOptions as RsResponseOptions
 import kotlinx.coroutines.CoroutineScope
@@ -104,6 +106,32 @@ class Oid4vpSigner(private val keyId: String) : Oid4vpPresentationSigner {
     }
 }
 
+/** Creates the SDK holder; [Oid4vpAdapter] takes another one in tests. */
+internal fun interface Oid4vpHolderFactory {
+    suspend fun create(
+        credentials: List<ParsedCredential>,
+        trustedDids: List<String>,
+        signer: Oid4vpPresentationSigner,
+        keyId: String,
+        contextMap: Map<String, String>?,
+        providers: List<DynamicCredentialProvider>,
+        trustedVerifierRoots: List<String>?
+    ): Oid4vpHolder
+}
+
+/** The error for a request overtaken by `createHolder`, `cancel`, `denyPermission` or a newer request. */
+internal const val SESSION_ENDED_MESSAGE =
+    "The request was cancelled or replaced by a later call"
+
+/** Maps the SDK's verifier authentication to the Pigeon enum. */
+internal fun pigeonVerifierAuthentication(
+    authentication: VerifierAuthentication
+): Oid4vpVerifierAuthentication = when (authentication) {
+    VerifierAuthentication.X509_TRUSTED_CHAIN -> Oid4vpVerifierAuthentication.X509TRUSTED_CHAIN
+    VerifierAuthentication.X509_UNVERIFIED -> Oid4vpVerifierAuthentication.X509UNVERIFIED
+    VerifierAuthentication.NOT_X509 -> Oid4vpVerifierAuthentication.NOT_X509
+}
+
 /**
  * OID4VP Pigeon Adapter for Android
  *
@@ -116,7 +144,21 @@ class Oid4vpSigner(private val keyId: String) : Oid4vpPresentationSigner {
  */
 internal class Oid4vpAdapter(
     private val context: Context,
-    private val credentialPackAdapter: CredentialPackAdapter
+    private val credentialPackAdapter: CredentialPackAdapter,
+    private val newSigner: (String) -> Oid4vpSigner = ::Oid4vpSigner,
+    private val holderFactory: Oid4vpHolderFactory = Oid4vpHolderFactory {
+            credentials, trustedDids, signer, keyId, contextMap, providers, trustedVerifierRoots ->
+        Oid4vpHolder.newWithCredentialsAndProviders(
+            credentials,
+            trustedDids,
+            signer,
+            keyId,
+            contextMap,
+            KeyManager(),
+            providers,
+            trustedVerifierRoots
+        )
+    }
 ) : Oid4vp {
 
     // Session state
@@ -141,9 +183,20 @@ internal class Oid4vpAdapter(
      */
     private var dynamicOffersById: Map<String, RsDynamicCredentialOffer> = emptyMap()
 
-    /** Atomically removes and returns the active session while clearing its cached state. */
+    /**
+     * Moves on with every `createHolder`, `cancel` and `denyPermission`, and every request on a
+     * holder. Work that started at an earlier value must not install its holder or session. A
+     * request without a holder fails and leaves a `createHolder` in progress alone.
+     */
+    private var generation = 0L
+
+    /**
+     * Atomically removes and returns the active session while clearing its cached state, and ends
+     * the setup or request in progress.
+     */
     private fun clearSession(): Oid4vpSession? = synchronized(this) {
         val activeSession = session
+        generation++
         holder = null
         session = null
         credentialsByKey = emptyMap()
@@ -181,8 +234,15 @@ internal class Oid4vpAdapter(
         trustedDids: List<String>,
         keyId: String,
         contextMap: Map<String, String>?,
+        trustedVerifierRoots: List<String>?,
         callback: (Result<Oid4vpResult>) -> Unit
     ) {
+        // Drop the old holder first, so a failed call leaves no holder (with other trusted
+        // verifier roots) in use, and an earlier call that ends later can't install its own.
+        val started = synchronized(this) {
+            clearSession()
+            generation
+        }
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 // Get native credentials from packs
@@ -205,7 +265,7 @@ internal class Oid4vpAdapter(
                 // Create the fallback key now, so a protected key the device can't support fails
                 // here ("User authentication unavailable") and not in the signer's non-throwing
                 // callbacks.
-                val signer = Oid4vpSigner(keyId)
+                val signer = newSigner(keyId)
                 try {
                     signer.prepareFallbackKey()
                 } catch (e: Exception) {
@@ -214,23 +274,29 @@ internal class Oid4vpAdapter(
                 }
 
                 // Create holder (version-agnostic facade)
-                val newHolder = Oid4vpHolder.newWithCredentialsAndProviders(
+                val newHolder = holderFactory.create(
                     credentials,
                     trustedDids,
                     signer,
                     keyId,
                     contextMap,
-                    KeyManager(),
-                    providers
+                    providers,
+                    trustedVerifierRoots
                 )
 
-                synchronized(this@Oid4vpAdapter) {
-                    this@Oid4vpAdapter.holder = newHolder
+                val current = synchronized(this@Oid4vpAdapter) {
+                    (started == generation).also {
+                        if (it) this@Oid4vpAdapter.holder = newHolder
+                    }
+                }
+                if (!current) {
+                    callback(Result.success(Oid4vpError(message = "Cancelled or replaced by a later createHolder call")))
+                    return@launch
                 }
 
                 callback(Result.success(Oid4vpSuccess(message = "Holder created successfully")))
             } catch (e: Exception) {
-                callback(Result.success(Oid4vpError(message = e.localizedMessage ?: "Failed to create holder")))
+                callback(Result.success(Oid4vpError(message = oid4vpErrorMessage(e, "Failed to create holder"))))
             }
         }
     }
@@ -240,9 +306,13 @@ internal class Oid4vpAdapter(
         supportedVersions: List<Oid4vpVersion>,
         callback: (Result<HandleAuthRequestResult>) -> Unit
     ) {
+        // Taken here, not in the coroutine, so the last call from Dart is the newest request.
+        val (currentHolder, started) = synchronized(this) {
+            if (holder != null) generation++
+            holder to generation
+        }
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val currentHolder = synchronized(this@Oid4vpAdapter) { holder }
                 if (currentHolder == null) {
                     callback(Result.success(HandleAuthRequestError(
                         message = "Holder not initialized. Call createHolder first."
@@ -287,12 +357,22 @@ internal class Oid4vpAdapter(
                 // for non-v1 sessions.
                 val offers = session.dynamicOffers()
 
-                synchronized(this@Oid4vpAdapter) {
-                    this@Oid4vpAdapter.session = session
-                    this@Oid4vpAdapter.credentialsByKey = keyMap
-                    // First record wins on duplicate offerIds.
-                    this@Oid4vpAdapter.dynamicOffersById =
-                        offers.distinctBy { it.offerId }.associateBy { it.offerId }
+                // A request that was overtaken must not become the session: the app would submit
+                // to another verifier than the one it shows.
+                val current = synchronized(this@Oid4vpAdapter) {
+                    (started == generation).also {
+                        if (it) {
+                            this@Oid4vpAdapter.session = session
+                            this@Oid4vpAdapter.credentialsByKey = keyMap
+                            // First record wins on duplicate offerIds.
+                            this@Oid4vpAdapter.dynamicOffersById =
+                                offers.distinctBy { it.offerId }.associateBy { it.offerId }
+                        }
+                    }
+                }
+                if (!current) {
+                    callback(Result.success(HandleAuthRequestError(message = SESSION_ENDED_MESSAGE)))
+                    return@launch
                 }
 
                 if (credentialData.isEmpty() && offers.isEmpty()) {
@@ -307,7 +387,8 @@ internal class Oid4vpAdapter(
                     domain = session.domain(),
                     purpose = session.purpose(),
                     isMultiCredentialSelection = session.isMultiCredentialSelection(),
-                    isMultiCredentialMatching = session.isMultiCredentialMatching()
+                    isMultiCredentialMatching = session.isMultiCredentialMatching(),
+                    verifierAuthentication = pigeonVerifierAuthentication(session.verifierAuthentication())
                 )
 
                 callback(Result.success(HandleAuthRequestSuccess(
@@ -316,7 +397,7 @@ internal class Oid4vpAdapter(
                 )))
             } catch (e: Exception) {
                 callback(Result.success(HandleAuthRequestError(
-                    message = e.localizedMessage ?: "Failed to handle authorization request"
+                    message = oid4vpErrorMessage(e, "Failed to handle authorization request")
                 )))
             }
         }
@@ -391,7 +472,7 @@ internal class Oid4vpAdapter(
                 )))
             } catch (e: Exception) {
                 callback(Result.success(Oid4vpError(
-                    message = e.localizedMessage ?: "Failed to submit response"
+                    message = oid4vpErrorMessage(e, "Failed to submit response")
                 )))
             }
         }
@@ -522,7 +603,7 @@ internal class Oid4vpAdapter(
                 callback(Result.success(Oid4vpSuccess(message = "Presentation submitted successfully")))
             } catch (e: Exception) {
                 callback(Result.success(Oid4vpError(
-                    message = e.localizedMessage ?: "Failed to submit response"
+                    message = oid4vpErrorMessage(e, "Failed to submit response")
                 )))
             }
         }
@@ -541,7 +622,7 @@ internal class Oid4vpAdapter(
                 )))
             } catch (e: Exception) {
                 callback(Result.success(Oid4vpError(
-                    message = e.localizedMessage ?: "Failed to notify verifier of permission denial"
+                    message = oid4vpErrorMessage(e, "Failed to notify verifier of permission denial")
                 )))
             }
         }

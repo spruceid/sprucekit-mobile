@@ -13,6 +13,8 @@ class BLEInternalL2CAPConnection: NSObject, StreamDelegate, @unchecked Sendable 
     private var incomingData = Data()
     private var incomingTime = Date(timeIntervalSinceNow: 0)
     private var incomingDelivered = false
+    /// Set by `close()`. A closed connection delivers nothing more, not even data it already buffered.
+    private var closed = false
     private var openCount = 0
     private var totalBytesWritten = 0
     private var originalOutputDataSize = 0
@@ -87,6 +89,10 @@ class BLEInternalL2CAPConnection: NSObject, StreamDelegate, @unchecked Sendable 
 
     /// Close the stream.
     public func close() {
+        // The delivery scheduled by `readBytes(from:)` may still be pending: it checks this flag.
+        closed = true
+        incomingData.removeAll()
+
         if let chn = channel {
             chn.outputStream.close()
             chn.inputStream.close()
@@ -139,7 +145,7 @@ class BLEInternalL2CAPConnection: NSObject, StreamDelegate, @unchecked Sendable 
         incomingTime = Date(timeIntervalSinceNow: 0)
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { // Half second delay.
-            if self.incomingDelivered {
+            if self.closed || self.incomingDelivered {
                 return
             }
 

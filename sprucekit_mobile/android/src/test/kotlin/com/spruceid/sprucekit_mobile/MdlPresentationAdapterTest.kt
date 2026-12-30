@@ -1,5 +1,8 @@
 package com.spruceid.sprucekit_mobile
 
+import com.spruceid.mobile.sdk.rs.ItemsRequest
+import com.spruceid.mobile.sdk.rs.ReaderAuthentication
+import com.spruceid.mobile.sdk.rs.ReaderAuthenticationStatus
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.unmockkAll
@@ -13,10 +16,12 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MdlPresentationAdapterTest {
-    private val states = mutableListOf<MdlPresentationState>()
+    private val updates = mutableListOf<MdlPresentationStateUpdate>()
+    private val states get() = updates.map { it.state }
     private lateinit var adapter: MdlPresentationAdapter
 
     @BeforeTest
@@ -25,7 +30,7 @@ class MdlPresentationAdapterTest {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         val flutterCallback = mockk<MdlPresentationCallback>()
         every { flutterCallback.onStateChange(any(), any()) } answers {
-            states.add(firstArg<MdlPresentationStateUpdate>().state)
+            updates.add(firstArg<MdlPresentationStateUpdate>())
         }
         adapter = MdlPresentationAdapter(mockk(relaxed = true), mockk(relaxed = true))
         adapter.setCallback(flutterCallback)
@@ -64,5 +69,80 @@ class MdlPresentationAdapterTest {
             listOf(MdlPresentationState.SENDING_RESPONSE, MdlPresentationState.SUCCESS),
             states
         )
+    }
+
+    private val request = listOf(
+        ItemsRequest(
+            docType = "org.iso.18013.5.1.mDL",
+            namespaces = mapOf("org.iso.18013.5.1" to mapOf("given_name" to false))
+        )
+    )
+
+    /** The SDK sends the request and the reader's identity in one update. */
+    @Test
+    fun `a verified reader is reported with its name`() {
+        adapter.handleStateUpdate(
+            mapOf(
+                "selectNamespaces" to request,
+                "readerName" to "Test Reader",
+                "readerAuthentication" to ReaderAuthentication(
+                    status = ReaderAuthenticationStatus.VALID,
+                    commonName = "Test Reader",
+                    errors = null
+                ),
+            )
+        )
+
+        val update = updates.single()
+        assertEquals(MdlPresentationState.SELECTING_NAMESPACES, update.state)
+        assertEquals("org.iso.18013.5.1.mDL", update.itemsRequests?.single()?.docType)
+        assertEquals("Test Reader", update.readerName)
+        assertEquals(MdlReaderAuthenticationStatus.VALID, update.readerAuthentication)
+        assertNull(update.readerAuthenticationErrors)
+    }
+
+    /** "Unknown Reader" is the SDK's display fallback, not a name to pass on to Dart. */
+    @Test
+    fun `an unchecked reader is reported without a name`() {
+        adapter.handleStateUpdate(
+            mapOf(
+                "selectNamespaces" to request,
+                "readerName" to "Unknown Reader",
+                "readerAuthentication" to ReaderAuthentication(
+                    status = ReaderAuthenticationStatus.UNCHECKED,
+                    commonName = null,
+                    errors = "org.iso.18013.5.1.mDL: no reader trust anchors were configured"
+                ),
+            )
+        )
+
+        val update = updates.single()
+        assertEquals(MdlPresentationState.SELECTING_NAMESPACES, update.state)
+        assertNull(update.readerName)
+        assertEquals(MdlReaderAuthenticationStatus.UNCHECKED, update.readerAuthentication)
+        assertEquals(
+            "org.iso.18013.5.1.mDL: no reader trust anchors were configured",
+            update.readerAuthenticationErrors
+        )
+    }
+
+    @Test
+    fun `an invalid reader is reported without a name`() {
+        adapter.handleStateUpdate(
+            mapOf(
+                "selectNamespaces" to request,
+                "readerName" to "Unknown Reader",
+                "readerAuthentication" to ReaderAuthentication(
+                    status = ReaderAuthenticationStatus.INVALID,
+                    commonName = null,
+                    errors = "org.iso.18013.5.1.mDL: untrusted chain"
+                ),
+            )
+        )
+
+        val update = updates.single()
+        assertNull(update.readerName)
+        assertEquals(MdlReaderAuthenticationStatus.INVALID, update.readerAuthentication)
+        assertEquals("org.iso.18013.5.1.mDL: untrusted chain", update.readerAuthenticationErrors)
     }
 }

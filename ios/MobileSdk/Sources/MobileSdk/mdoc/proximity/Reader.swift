@@ -231,7 +231,7 @@ public class MdocProximityReader {
         func peripheralDidUpdate(state: PeripheralManager.State) {
             backgroundQueue.async {
                 switch state {
-                case .initializing, .ready:
+                case .initializing, .ready, .centralLost:
                     break
                 case .connected:
                     guard case let .connecting(transport) = self.state else { return }

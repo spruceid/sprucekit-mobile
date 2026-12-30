@@ -57,9 +57,9 @@ pub enum OID4VPError {
     #[error("Invalid trusted verifier roots: {0}")]
     InvalidTrustedVerifierRoots(String),
     /// The request uses an X.509 Client Identifier Prefix and its verifier is
-    /// not trusted: the request is not signed, its `x5c` chain is not valid,
-    /// or the chain does not lead to a trusted verifier root and the response
-    /// goes to a host the certificate does not name.
+    /// refused: the request is not signed, its `x5c` chain is not valid, or an
+    /// `x509_san_dns` chain does not lead to a trusted verifier root and the
+    /// response goes to a host the certificate does not name.
     #[error("The verifier is not trusted: {0}")]
     UntrustedVerifier(String),
     #[error(transparent)]

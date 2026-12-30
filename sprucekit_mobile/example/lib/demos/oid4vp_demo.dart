@@ -3,6 +3,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:sprucekit_mobile/sprucekit_mobile.dart';
 
 import '../widgets/selective_disclosure_fields.dart';
+import '../widgets/verifier_roots.dart';
 
 enum _ScanPurpose { issuance, presentation }
 
@@ -343,6 +344,7 @@ class _Oid4vpDemoState extends State<Oid4vpDemo> {
         _trustedDids,
         _keyId,
         null,
+        trustedVerifierRoots: await VerifierRootsStore.load(),
       );
 
       if (createResult is Oid4vpError) {
@@ -497,6 +499,7 @@ class _Oid4vpDemoState extends State<Oid4vpDemo> {
       appBar: AppBar(
         title: const Text('OID4VP Demo'),
         actions: [
+          const VerifierRootsAction(),
           if (_issuedCredentials.isNotEmpty)
             IconButton(
               icon: const Icon(Icons.refresh),
@@ -759,8 +762,7 @@ class _Oid4vpDemoState extends State<Oid4vpDemo> {
                     'Verifier Request',
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
-                  if (_requestInfo!.domain != null)
-                    Text('Domain: ${_requestInfo!.domain}'),
+                  _buildVerifierHeader(),
                   if (_requestInfo!.purpose != null)
                     Text('Purpose: ${_requestInfo!.purpose}'),
                 ],
@@ -795,10 +797,34 @@ class _Oid4vpDemoState extends State<Oid4vpDemo> {
     );
   }
 
+  /// The verifier's name and how it was authenticated. Only a verifier whose
+  /// certificate chains to a trusted CA is named by its client ID; any other
+  /// one by the host its response goes to.
+  Widget _buildVerifierHeader() {
+    final info = _requestInfo!;
+    final state = verifierState(info.verifierAuthentication);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (state == VerifierAuthenticationState.trusted &&
+            info.clientId != null)
+          Text('Verifier: ${verifierName(info.clientId!)}'),
+        if (info.domain != null) Text('Domain: ${info.domain}'),
+        const SizedBox(height: 8),
+        VerifierAuthenticationBanner(state: state),
+      ],
+    );
+  }
+
   Widget _buildFieldSelector() {
     return SafeArea(
       child: Column(
         children: [
+          if (_requestInfo != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+              child: _buildVerifierHeader(),
+            ),
           Expanded(
             child: SelectiveDisclosureFieldsList(
               fields: _requestedFields,

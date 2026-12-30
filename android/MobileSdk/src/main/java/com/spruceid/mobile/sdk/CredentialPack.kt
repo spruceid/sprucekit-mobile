@@ -504,10 +504,7 @@ class CredentialPack {
             list().forEach {
                 val stored = vdcCollection.get(it.id())
                 if (stored == null) {
-                    Log.d(
-                        "sprucekit", "Saving credential '${it.id()}' " +
-                                "to the VdcCollection"
-                    )
+                    Log.d("sprucekit", "saving a credential to the VdcCollection")
                     // The FFI call copies the payload into Rust, so this copy can be zeroed.
                     val credential = it.intoGenericForm()
                     try {
@@ -517,10 +514,7 @@ class CredentialPack {
                     }
                 } else {
                     stored.payload.fill(0)
-                    Log.d(
-                        "sprucekit", "Skipped saving credential '${it.id()}' " +
-                                "to the VdcCollection as it already exists"
-                    )
+                    Log.d("sprucekit", "skipped a credential that is already in the VdcCollection")
                 }
             }
         } catch (e: CredentialEncodingException) {
@@ -593,12 +587,11 @@ class CredentialPack {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        // Log the pack id only: a scoped key embeds the scope, which can
-                        // identify the user.
-                        val packId = key.substringAfter(CredentialPackContents.STORAGE_PREFIX)
+                        // Don't log the key: a scoped key embeds the scope, which can identify
+                        // the user.
                         Log.w(
-                            "sprucekit", "skipping CredentialPack '$packId' that could not be" +
-                                    " loaded: ${e.javaClass.name}"
+                            "sprucekit", "skipping a CredentialPack that could not be read:" +
+                                    " ${e.javaClass.name}"
                         )
                         null
                     }
@@ -622,12 +615,101 @@ class CredentialPack {
                         throw e
                     } catch (e: Exception) {
                         Log.w(
-                            "sprucekit", "skipping CredentialPack '${it.id}' that could not be" +
-                                    " loaded: ${e.javaClass.name}"
+                            "sprucekit", "skipping a CredentialPack that could not be loaded:" +
+                                    " ${e.javaClass.name}"
                         )
                         null
                     }
                 }
+        }
+
+        /**
+         * Removes every CredentialPack saved without a scope.
+         *
+         * Credentials are shared between packs by id, so a credential that a scoped pack still
+         * lists stays in storage. Only the unscoped packs and the credentials no scoped pack
+         * uses are removed. If a scoped pack cannot be read, every credential stays, since that
+         * pack could list any of them.
+         *
+         * @return The number of packs removed.
+         */
+        suspend fun removeUnscoped(storage: StorageManagerInterface): Int =
+            removeKeepingSharedCredentials(storage, scope = null)
+
+        internal suspend fun removeUnscoped(
+            storage: StorageManagerInterface,
+            deleteCredential: suspend (Uuid) -> Unit,
+        ): Int = removeKeepingSharedCredentials(storage, null, emptySet(), deleteCredential)
+
+        /**
+         * Removes the CredentialPacks under [scope] whose id is not in [keep].
+         *
+         * Unlike [remove], a credential that another stored pack lists, under any scope, stays.
+         * If another pack cannot be read, every credential stays.
+         *
+         * @param scope When null, removes only packs saved without a scope.
+         * @return The number of packs removed.
+         */
+        suspend fun removeKeepingSharedCredentials(
+            storage: StorageManagerInterface,
+            scope: String?,
+            keep: Set<UUID> = emptySet(),
+        ): Int {
+            val vdcCollection = VdcCollection(storage)
+            return removeKeepingSharedCredentials(storage, scope, keep) { vdcCollection.delete(it) }
+        }
+
+        internal suspend fun removeKeepingSharedCredentials(
+            storage: StorageManagerInterface,
+            scope: String?,
+            keep: Set<UUID>,
+            deleteCredential: suspend (Uuid) -> Unit,
+        ): Int {
+            val keys = storage.list()
+            val prefix = CredentialPackContents.storagePrefix(scope)
+            val keptKeys = keep.map { CredentialPackContents.storageKey(it, scope) }.toSet()
+            val removedKeys = keys.filter {
+                CredentialPackContents.matches(it, prefix, scope) && it !in keptKeys
+            }
+            if (removedKeys.isEmpty()) return 0
+            val removedKeySet = removedKeys.toSet()
+
+            var keepEveryCredential = false
+            val otherCredentials = mutableSetOf<Uuid>()
+            for (key in keys) {
+                if (key in removedKeySet || !CredentialPackContents.isPackKey(key)) continue
+                try {
+                    storage.get(key)?.let { otherCredentials += CredentialPackContents(it).credentials }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    keepEveryCredential = true
+                }
+            }
+
+            for (key in removedKeys) {
+                val credentials = try {
+                    storage.get(key)?.let { CredentialPackContents(it).credentials } ?: emptyList()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emptyList()
+                }
+                if (!keepEveryCredential) {
+                    for (credential in credentials) {
+                        if (credential in otherCredentials) continue
+                        try {
+                            deleteCredential(credential)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w("sprucekit", "failed to remove a credential: ${e.javaClass.name}")
+                        }
+                    }
+                }
+                storage.remove(key)
+            }
+            return removedKeys.size
         }
 
         /**
@@ -693,6 +775,11 @@ class CredentialPackContents {
             if (scope == null && key.startsWith("user-")) return false
             return true
         }
+
+        /** Whether [key] is the key of a CredentialPack, under any scope or none. */
+        internal fun isPackKey(key: String): Boolean =
+            key.startsWith(STORAGE_PREFIX) ||
+                (key.startsWith("user-") && key.contains("-$STORAGE_PREFIX"))
     }
 
     val id: UUID
@@ -749,26 +836,20 @@ class CredentialPackContents {
                         throw e
                     } catch (e: Exception) {
                         Log.w(
-                            "sprucekit", "credential '$it' could not be loaded from" +
-                                    " storage: ${e.javaClass.name}"
+                            "sprucekit", "a credential could not be loaded from storage:" +
+                                    " ${e.javaClass.name}"
                         )
                         unloadedCredentialIds.add(it)
                         return@mapNotNull null
                     }
                     if (credential == null) {
-                        Log.w(
-                            "sprucekit", "credential '$it' in pack '${id}'" +
-                                    " could not be found"
-                        )
+                        Log.w("sprucekit", "a credential of a pack could not be found")
                         return@mapNotNull null
                     }
                     try {
                         return@mapNotNull ParsedCredential.parseFromCredential(credential)
                     } catch (e: CredentialDecodingException) {
-                        Log.w(
-                            "sprucekit", "failed to parse credential '${credential.id}'" +
-                                    " as a known variant"
-                        )
+                        Log.w("sprucekit", "failed to parse a credential as a known variant")
                         unloadedCredentialIds.add(it)
                         return@mapNotNull null
                     } finally {
@@ -798,10 +879,9 @@ class CredentialPackContents {
         val vdcCollection = VdcCollection(storage)
         credentials.forEach {
             try {
-                Log.d("sprucekit", "removing Credential '$it'")
                 vdcCollection.delete(it)
             } catch (e: Exception) {
-                Log.w("sprucekit", "failed to remove Credential '$it': $e")
+                Log.w("sprucekit", "failed to remove a credential: ${e.javaClass.name}")
             }
         }
 

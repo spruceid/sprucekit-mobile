@@ -432,4 +432,68 @@ final class CredentialPackLoadingTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - removeKeepingSharedCredentials
+
+    private func addCredential(_ storage: FakeStorageManager) async throws -> Uuid {
+        let id = UUID().uuidString
+        try await VdcCollection(engine: storage).add(
+            credential: Credential(
+                id: id,
+                format: .jwtVcJson,
+                type: "VehicleTitleCredential",
+                payload: Data(jwtVc.utf8),
+                keyAlias: nil
+            )
+        )
+        return id
+    }
+
+    func testRemoveKeepingSharedCredentialsKeepsTheCredentialsOfThePacksOfTheApp() async throws {
+        let storage = FakeStorageManager()
+        let unscopedCredential = try await addCredential(storage)
+        let scopedCredential = try await addCredential(storage)
+        let orphan = try await addCredential(storage)
+        let kept = try await addCredential(storage)
+        // The app's packs.
+        let unscoped = try await savePack(storage, credentials: [unscopedCredential])
+        let scoped = try await savePack(storage, credentials: [scopedCredential], scope: "a")
+        // Their DC API copies, plus an orphan credential and a copy to keep.
+        _ = try await savePack(storage, credentials: [unscopedCredential, orphan], scope: "dcapi-a")
+        _ = try await savePack(storage, credentials: [scopedCredential], scope: "dcapi-a")
+        let keptCopy = try await savePack(storage, credentials: [kept], scope: "dcapi-a")
+
+        let removed = try await CredentialPack.removeKeepingSharedCredentials(
+            storageManager: storage,
+            scope: "dcapi-a",
+            keep: [keptCopy]
+        )
+
+        XCTAssertEqual(removed, 2)
+        for credential in [unscopedCredential, scopedCredential, kept] {
+            XCTAssertTrue(storage.contains(key: credentialKey(credential)), "credential '\(credential)' removed")
+        }
+        XCTAssertFalse(storage.contains(key: credentialKey(orphan)))
+        XCTAssertTrue(storage.contains(key: CredentialPackContents.storageKey(id: unscoped, scope: nil)))
+        XCTAssertTrue(storage.contains(key: CredentialPackContents.storageKey(id: scoped, scope: "a")))
+        let copies = try await CredentialPackContents.list(storageManager: storage, scope: "dcapi-a")
+        XCTAssertEqual(copies.map(\.id), [keptCopy])
+    }
+
+    func testRemoveKeepingSharedCredentialsKeepsEveryCredentialWhenAnotherPackCannotBeRead() async throws {
+        let storage = FakeStorageManager()
+        let orphan = try await addCredential(storage)
+        _ = try await savePack(storage, credentials: [orphan], scope: "dcapi-a")
+        storage.addFailingGet(key: key(scope: nil))
+
+        let removed = try await CredentialPack.removeKeepingSharedCredentials(
+            storageManager: storage,
+            scope: "dcapi-a"
+        )
+
+        XCTAssertEqual(removed, 1)
+        XCTAssertTrue(storage.contains(key: credentialKey(orphan)))
+        let copies = try await CredentialPackContents.list(storageManager: storage, scope: "dcapi-a")
+        XCTAssertTrue(copies.isEmpty)
+    }
 }

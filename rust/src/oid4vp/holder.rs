@@ -3,6 +3,7 @@
 use super::client_auth;
 use super::dynamic_credential::{DynamicCredentialOffer, DynamicCredentialProvider};
 use super::error::OID4VPError;
+use super::latest_unmatched::{LatestUnmatched, Ticket};
 use super::permission_request::*;
 use super::presentation::PresentationSigner;
 use super::type_values;
@@ -16,6 +17,7 @@ use openid4vp::core::dcql_query::CredentialTypes;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use futures::StreamExt;
@@ -25,14 +27,14 @@ use openid4vp::core::dcql_query::DcqlQuery;
 use openid4vp::{
     core::{
         authorization_request::{
-            parameters::ResponseMode,
+            parameters::{ClientMetadata, ResponseMode, ResponseType, TransactionData},
             verification::{
-                did::verify_with_resolver, verifier::P256Verifier, x509::X509Trust, x509_hash,
-                x509_san, RequestVerifier,
+                did::verify_with_resolver, verifier::P256Verifier, x509_san, RequestVerifier,
             },
-            AuthorizationRequestObject,
+            AuthorizationRequest, AuthorizationRequestObject, RequestIndirection,
         },
-        metadata::WalletMetadata,
+        metadata::{parameters::wallet::ClientIdPrefixesSupported, WalletMetadata},
+        object::TypedParameter,
     },
     wallet::Wallet as OID4VPWallet,
 };
@@ -44,11 +46,67 @@ use uniffi::deps::anyhow;
 use url::Url;
 use x509_cert::Certificate;
 
+/// An Authorization Error Response (OID4VP 1.0 §8.5), form-encoded.
+///
+/// `error_description` is a fixed text about the request: RFC 6749
+/// §4.1.2.1 limits its characters, and OID4VP 1.0 §15.9 asks that errors
+/// disclose nothing about the user.
 #[derive(serde::Serialize)]
-struct AccessDeniedResponse {
+struct AuthorizationErrorResponse {
     error: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    error_description: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<String>,
+}
+
+/// How long the holder waits for the verifier to take an error response it
+/// sends on its own, so a slow verifier does not hold up the refusal.
+const ERROR_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The `enc` values the `direct_post.jwt` response can be encrypted with:
+/// the content encryptions SpruceID's josekit fork registers.
+const SUPPORTED_ENC_VALUES: &[&str] = &["A128GCM", "A256GCM"];
+
+/// `scope` (OID4VP 1.0 §5.1, §5.5). The holder supports no scope values, so
+/// only its presence matters.
+#[derive(Debug, Clone)]
+struct Scope(serde_json::Value);
+
+impl TypedParameter for Scope {
+    const KEY: &'static str = "scope";
+}
+
+impl TryFrom<serde_json::Value> for Scope {
+    type Error = anyhow::Error;
+
+    fn try_from(value: serde_json::Value) -> Result<Self, Self::Error> {
+        Ok(Self(value))
+    }
+}
+
+impl From<Scope> for serde_json::Value {
+    fn from(value: Scope) -> Self {
+        value.0
+    }
+}
+
+/// A request refused after client authentication: the error response to
+/// send (OID4VP 1.0 §8.5) and the error returned to the caller.
+struct Refusal {
+    error: &'static str,
+    description: &'static str,
+    cause: OID4VPError,
+}
+
+impl Refusal {
+    fn new(error: &'static str, description: &'static str, cause: OID4VPError) -> Self {
+        Self {
+            error,
+            description,
+            cause,
+        }
+    }
 }
 
 pub enum AuthRequest {
@@ -120,6 +178,11 @@ pub struct Holder {
     /// requests (OID4VP 1.0 §5.9.3). `None` and empty both trust no
     /// certificate.
     pub(crate) trusted_verifier_roots: Option<Vec<Certificate>>,
+
+    /// The last request refused with `NoCredentialsFound`, kept until the
+    /// user declines it ([`Holder::deny_unmatched_request`]) or the next
+    /// request.
+    unmatched_request: LatestUnmatched<AuthorizationRequestObject>,
 }
 
 impl std::fmt::Debug for Holder {
@@ -168,16 +231,15 @@ impl Holder {
     /// Uses VDC collection to retrieve the credentials for a given presentation definition.
     ///
     /// `trusted_verifier_roots` are the PEM CA certificates that
-    /// `x509_san_dns` and `x509_hash` requests must chain to (OID4VP 1.0
+    /// `x509_san_dns` and `x509_hash` requests are checked against (OID4VP 1.0
     /// §5.9.3). With `None` or an empty list, no certificate is trusted.
     /// An X.509 request must be a signed Request Object whose `x5c` chain is
     /// valid ([`VerifierAuthentication::X509TrustedChain`] lists the
     /// checks), with or without trusted roots. An `x509_san_dns` request must also send its
     /// response to the host its certificate names, whether or not the chain is
     /// trusted. A valid chain that does not lead to a trusted root is accepted
-    /// only for `x509_san_dns`, and reported as
-    /// [`VerifierAuthentication::X509Unverified`]; an `x509_hash` request is
-    /// refused without a trusted chain. A refused verifier is
+    /// and reported as [`VerifierAuthentication::X509Unverified`]: warn the
+    /// user and let them decide. A refused verifier is
     /// [`OID4VPError::UntrustedVerifier`].
     /// A certificate that does not parse fails construction with
     /// [`OID4VPError::InvalidTrustedVerifierRoots`].
@@ -236,6 +298,7 @@ impl Holder {
             keystore,
             providers,
             trusted_verifier_roots: parse_trusted_verifier_roots(trusted_verifier_roots)?,
+            unmatched_request: LatestUnmatched::default(),
         }))
     }
 
@@ -301,6 +364,7 @@ impl Holder {
             keystore,
             providers,
             trusted_verifier_roots: parse_trusted_verifier_roots(trusted_verifier_roots)?,
+            unmatched_request: LatestUnmatched::default(),
         }))
     }
 
@@ -314,6 +378,8 @@ impl Holder {
         req: AuthRequest,
         // Callback here to allow for review of untrusted DIDs.
     ) -> Result<Arc<PermissionRequest>, OID4VPError> {
+        let ticket = self.unmatched_request.start();
+
         let (request, verifier_authentication) = match req {
             AuthRequest::Url(mut url) => {
                 require_https_request_uri(&url)
@@ -331,16 +397,23 @@ impl Holder {
                     VerifierAuthentication::authenticated(client_id_scheme(&request), x509_trust);
                 (request, verifier_authentication)
             }
-            // The signature of a pre-parsed request object is not checked, so
-            // nothing about its `client_id` can be trusted: an X.509 one is refused.
+            // The signature of a request object passed already parsed is not
+            // checked, so an X.509 one is refused. Any other goes through the
+            // same Client Identifier Prefix verification as a URL request, so
+            // only a bound `redirect_uri` request passes.
             AuthRequest::Request(req) => {
                 verifier_trust::check_unverified_x509_request(client_id_scheme(&req))
                     .map_err(OID4VPError::request_validation)?;
-                client_auth::refuse_redirect_uri_with_response_uri(&req)
-                    .map_err(OID4VPError::request_validation)?;
                 let verifier_authentication =
                     VerifierAuthentication::unauthenticated(client_id_scheme(&req));
-                (*req, verifier_authentication)
+                let request = AuthorizationRequest {
+                    client_id: None,
+                    request_indirection: RequestIndirection::Direct((*req).into()),
+                }
+                .validate(self)
+                .await
+                .map_err(OID4VPError::request_validation)?;
+                (request, verifier_authentication)
             }
         };
 
@@ -348,7 +421,7 @@ impl Holder {
             ResponseMode::DirectPost | ResponseMode::DirectPostJwt => {
                 require_https(request.return_uri(), "response_uri")
                     .map_err(|e| OID4VPError::RequestValidation(e.to_string()))?;
-                self.permission_request(request, verifier_authentication)
+                self.permission_request(request, verifier_authentication, ticket)
                     .await
             }
             mode => Err(OID4VPError::UnsupportedResponseMode(mode.to_string())),
@@ -372,6 +445,28 @@ impl Holder {
     ) -> Result<Option<Url>, OID4VPError> {
         self.submit_permission_denial(&request.request).await
     }
+
+    /// Tell the verifier of the last request refused with
+    /// [`PermissionRequestError::NoCredentialsFound`] that the user declined
+    /// it, as [`Holder::deny_permission`] does, and return the verifier's
+    /// `redirect_uri`, if any.
+    ///
+    /// Call it only after the user chose to decline: the holder sends nothing
+    /// for such a request on its own. The request can be declined once, or
+    /// again if sending failed, and only until the next
+    /// [`Holder::authorization_request`] call. Otherwise this returns
+    /// [`OID4VPError::AuthorizationRequestNotFound`].
+    pub async fn deny_unmatched_request(&self) -> Result<Option<Url>, OID4VPError> {
+        let (ticket, request) = self
+            .unmatched_request
+            .take()
+            .ok_or(OID4VPError::AuthorizationRequestNotFound)?;
+        let result = self.submit_permission_denial(&request).await;
+        if result.is_err() {
+            self.unmatched_request.keep(ticket, request);
+        }
+        result
+    }
 }
 
 // Internal methods for the Holder.
@@ -389,6 +484,22 @@ impl Holder {
         &self,
         request: &AuthorizationRequestObject,
     ) -> Result<Option<Url>, OID4VPError> {
+        self.submit_authorization_error(request, "access_denied", None)
+            .await
+    }
+
+    /// Send an Authorization Error Response (OID4VP 1.0 §8.5) with `error`
+    /// and `error_description` to the request's response URI, echoing its
+    /// `state`, and return the verifier's `redirect_uri`, if any.
+    ///
+    /// Only for a request that passed client authentication: a response URI
+    /// not bound to the Client Identifier is not one to post to.
+    async fn submit_authorization_error(
+        &self,
+        request: &AuthorizationRequestObject,
+        error: &'static str,
+        error_description: Option<&'static str>,
+    ) -> Result<Option<Url>, OID4VPError> {
         match request.response_mode() {
             ResponseMode::DirectPost | ResponseMode::DirectPostJwt => {}
             mode => return Err(OID4VPError::UnsupportedResponseMode(mode.to_string())),
@@ -400,8 +511,9 @@ impl Holder {
             .map_err(|e| OID4VPError::ResponseSubmission(format!("{e:?}")))?
             .map(|state| state.0);
 
-        let body = serde_urlencoded::to_string(AccessDeniedResponse {
-            error: "access_denied",
+        let body = serde_urlencoded::to_string(AuthorizationErrorResponse {
+            error,
+            error_description,
             state,
         })
         .map_err(|e| OID4VPError::ResponseSubmission(format!("{e:?}")))?;
@@ -437,6 +549,159 @@ impl Holder {
             .map(Url::parse)
             .transpose()
             .map_err(|e| OID4VPError::ResponseSubmission(format!("{e:?}")))
+    }
+
+    /// Tell the verifier why the request is refused (OID4VP 1.0 §8.5), then
+    /// return the refusal's cause.
+    ///
+    /// Sending is best effort and waits at most [`ERROR_RESPONSE_TIMEOUT`]:
+    /// the response lets the verifier stop waiting, and a failure to send it
+    /// does not change why the request was refused. A `redirect_uri` in the
+    /// verifier's reply is dropped.
+    async fn refuse<T>(
+        &self,
+        request: &AuthorizationRequestObject,
+        refusal: Refusal,
+    ) -> Result<T, OID4VPError> {
+        let Refusal {
+            error,
+            description,
+            cause,
+        } = refusal;
+        log::warn!("refusing the authorization request with `{error}`");
+        match tokio::time::timeout(
+            ERROR_RESPONSE_TIMEOUT,
+            self.submit_authorization_error(request, error, Some(description)),
+        )
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) => log::warn!("the verifier did not accept the `{error}` error response"),
+            Err(_) => log::warn!("the `{error}` error response timed out"),
+        }
+        Err(cause)
+    }
+
+    /// Checks a request that passed client authentication, before any
+    /// credential is looked up, and returns its DCQL query.
+    ///
+    /// `response_mode` is not checked here: the `openid4vp` crate refuses a
+    /// request without one (§5.1).
+    fn check_request(request: &AuthorizationRequestObject) -> Result<DcqlQuery, Refusal> {
+        // Only the `vp_token` Response Type (§5.6) is supported.
+        if *request.response_type() != ResponseType::VpToken {
+            let response_type = String::from(request.response_type().clone());
+            return Err(Refusal::new(
+                "unsupported_response_type",
+                "response_type must be vp_token",
+                OID4VPError::RequestValidation(format!(
+                    "response_type `{response_type}` is not supported"
+                )),
+            ));
+        }
+
+        // "Either a dcql_query or a scope parameter representing a DCQL
+        // Query MUST be present in the Authorization Request, but not both"
+        // (§5.1). The holder supports no scope values.
+        let dcql_query = match (request.dcql_query(), request.get::<Scope>().is_some()) {
+            (Some(_), true) => {
+                return Err(Refusal::new(
+                    "invalid_request",
+                    "dcql_query and scope must not both be present",
+                    OID4VPError::RequestValidation(
+                        "the request has both dcql_query and scope".into(),
+                    ),
+                ))
+            }
+            (None, true) => {
+                return Err(Refusal::new(
+                    "invalid_scope",
+                    "scope values are not supported",
+                    OID4VPError::RequestValidation("scope values are not supported".into()),
+                ))
+            }
+            (None, false) => {
+                return Err(Refusal::new(
+                    "invalid_request",
+                    "dcql_query is missing",
+                    OID4VPError::DcqlQueryResolution(
+                        "request object does not contain a dcql_query".into(),
+                    ),
+                ))
+            }
+            (Some(Err(e)), false) => {
+                return Err(Refusal::new(
+                    "invalid_request",
+                    "dcql_query is invalid",
+                    OID4VPError::DcqlQueryResolution(format!("{e:?}")),
+                ))
+            }
+            (Some(Ok(dcql_query)), false) => dcql_query,
+        };
+
+        // "If the Wallet does not support transaction_data parameter, it
+        // MUST return an error upon receiving a request that includes it"
+        // (§8.4), whatever its shape. See §5.1, Appendix B.2.1 (mdoc) and
+        // B.3.3 (SD-JWT) to support it.
+        if request.get::<TransactionData>().is_some() {
+            return Err(Refusal::new(
+                "invalid_transaction_data",
+                "transaction_data is not supported",
+                OID4VPError::RequestValidation("transaction_data is not supported".into()),
+            ));
+        }
+
+        // A `direct_post.jwt` response must be encryptable before the user
+        // consents (§8.3).
+        if *request.response_mode() == ResponseMode::DirectPostJwt {
+            Self::check_response_encryption(request).map_err(|e| {
+                Refusal::new(
+                    "invalid_request",
+                    "the response cannot be encrypted with the offered keys and enc values",
+                    OID4VPError::RequestValidation(format!(
+                        "the response cannot be encrypted: {e:#}"
+                    )),
+                )
+            })?;
+        }
+
+        Ok(dcql_query)
+    }
+
+    /// Whether the `direct_post.jwt` response can be encrypted (OID4VP 1.0
+    /// §8.3), with the key and `enc` that `openid4vp`'s
+    /// `build_encrypted_response` picks: the first usable P-256 `ECDH-ES`
+    /// key, and the first `encrypted_response_enc_values_supported` value,
+    /// `A128GCM` by default.
+    fn check_response_encryption(request: &AuthorizationRequestObject) -> anyhow::Result<()> {
+        let client_metadata = ClientMetadata::resolve(request)?;
+        let jwks = client_metadata
+            .jwks()
+            .context("client_metadata has no jwks")??;
+        let key = openid4vp::core::jwe::find_encryption_jwk(jwks.keys.iter())?;
+        josekit::jwe::ECDH_ES
+            .encrypter_from_jwk::<p256::NistP256>(&key.jwk)
+            .context("the response encryption key is not a usable P-256 key")?;
+
+        let enc_values = client_metadata.encrypted_response_enc_values_supported()?;
+        let enc = enc_values
+            .0
+            .first()
+            .map(String::as_str)
+            .unwrap_or(openid4vp::core::jwe::DEFAULT_ENC);
+        anyhow::ensure!(
+            SUPPORTED_ENC_VALUES.contains(&enc),
+            "enc `{enc}` is not supported"
+        );
+        Ok(())
+    }
+
+    /// Whether the holder presents credentials in `format`: the formats in
+    /// its `vp_formats_supported`, and mdocs (Appendix B.2), which it
+    /// presents whether or not the metadata lists `mso_mdoc`.
+    fn presents_format(&self, format: &ClaimFormatDesignation) -> bool {
+        *format == ClaimFormatDesignation::MsoMDoc
+            || self.metadata.vp_formats_supported().0.contains_key(format)
     }
 
     /// Return the static metadata for the holder.
@@ -475,24 +740,26 @@ impl Holder {
             })),
         );
 
-        // ISO mdoc (mso_mdoc), presented with ES256 DeviceAuth (COSE -7).
-        // Per OID4VP v1.0 Appendix B.2.4.
+        // ISO mdoc (mso_mdoc), presented with ES256 DeviceAuth on a P-256
+        // device key: COSE -7, and -9 (ESP256), its fully specified id
+        // (OID4VP v1.0 Appendix B.2.2). IssuerAuth is the issuer's choice,
+        // so the wallet lists no `issuerauth_alg_values`.
         metadata.vp_formats_supported_mut().0.insert(
             ClaimFormatDesignation::MsoMDoc,
             ClaimFormatPayload::Other(serde_json::json!({
-                "deviceauth_alg_values": [-7]
+                "deviceauth_alg_values": [-7, -9]
             })),
         );
 
-        metadata
-            // Insert support for client ID prefixes.
-            .add_client_id_prefixes_supported(&[
-                ClientIdScheme(ClientIdScheme::DECENTRALIZED_IDENTIFIER.to_string()),
-                ClientIdScheme(ClientIdScheme::REDIRECT_URI.to_string()),
-                ClientIdScheme(ClientIdScheme::X509_SAN_DNS.to_string()),
-                ClientIdScheme(ClientIdScheme::X509_HASH.to_string()),
-            ])
-            .map_err(|e| OID4VPError::MetadataInitialization(format!("{e:?}")))?;
+        // The Client Identifier Prefixes the holder accepts. Set, not appended
+        // to: the crate's default lists `pre-registered`, which the holder
+        // does not support.
+        metadata.insert(ClientIdPrefixesSupported(vec![
+            ClientIdScheme(ClientIdScheme::DECENTRALIZED_IDENTIFIER.to_string()),
+            ClientIdScheme(ClientIdScheme::REDIRECT_URI.to_string()),
+            ClientIdScheme(ClientIdScheme::X509_SAN_DNS.to_string()),
+            ClientIdScheme(ClientIdScheme::X509_HASH.to_string()),
+        ]));
 
         // `request_object_signing_alg_values_supported` is ES256 only, from
         // the static metadata. `none` is not a signing algorithm: unsigned
@@ -557,21 +824,34 @@ impl Holder {
         &self,
         request: AuthorizationRequestObject,
         verifier_authentication: VerifierAuthentication,
+        ticket: Ticket,
     ) -> Result<Arc<PermissionRequest>, OID4VPError> {
-        // TODO(transaction_data): not supported yet, so the parameter is
-        // ignored, while OID4VP 1.0 §8.4 requires an error then. Start here;
-        // see §5.1, §8.4, Appendix B.2.1 (mdoc) and B.3.3 (SD-JWT). The
-        // `openid4vp` crate already parses it (`parameters::TransactionData`).
+        // The request passed client authentication, so a refusal from here on
+        // is reported to the verifier (OID4VP 1.0 §8.5).
+        let dcql_query = match Self::check_request(&request) {
+            Ok(dcql_query) => dcql_query,
+            Err(refusal) => return self.refuse(&request, refusal).await,
+        };
 
-        // Resolve the DCQL query from the request.
-        let dcql_query = request
-            .dcql_query()
-            .ok_or_else(|| {
-                OID4VPError::DcqlQueryResolution(
-                    "request object does not contain a dcql_query".into(),
-                )
-            })?
-            .map_err(|e| OID4VPError::DcqlQueryResolution(format!("{e:?}")))?;
+        // `vp_formats_not_supported` is decided before the credential search,
+        // so that whether an error is sent, and which one, never depends on
+        // what the wallet holds. A provider can offer in any format, so with
+        // providers the formats cannot be judged from the request.
+        if self.providers.is_empty()
+            && !dcql_query
+                .credentials()
+                .iter()
+                .any(|query| self.presents_format(query.format()))
+        {
+            let refusal = Refusal::new(
+                "vp_formats_not_supported",
+                "none of the requested credential formats is supported",
+                OID4VPError::RequestValidation(
+                    "none of the requested credential formats is supported".into(),
+                ),
+            );
+            return self.refuse(&request, refusal).await;
+        }
 
         let matched_credentials = self.search_credentials_vs_dcql_query(&dcql_query).await?;
 
@@ -618,6 +898,10 @@ impl Holder {
             )
             .collect();
         if matched_query_ids.is_empty() || !is_satisfiable(&dcql_query, &matched_query_ids) {
+            // Nothing is sent: an automatic answer would tell the verifier
+            // which credentials the wallet holds. The request is kept for
+            // `deny_unmatched_request`.
+            self.unmatched_request.keep(ticket, request);
             return Err(OID4VPError::PermissionRequest(
                 PermissionRequestError::NoCredentialsFound,
             ));
@@ -735,15 +1019,15 @@ impl RequestVerifier for Holder {
 
         client_auth::ensure_signed(&request_jwt)?;
 
-        // OID4VP 1.0 §5.9.3: the chain must lead to the trusted verifier
-        // roots. A hash names no host to fall back on.
-        x509_hash::validate::<P256Verifier>(
+        // A chain that leads to no trusted verifier root is accepted as
+        // unauthenticated.
+        let trust = verifier_trust::validate_x509_hash(
             &self.metadata,
             decoded_request,
             request_jwt,
             self.trusted_verifier_roots.as_deref(),
         )?;
-        verifier_trust::record_x509_trust(X509Trust::TrustedChain);
+        verifier_trust::record_x509_trust(trust);
 
         Ok(())
     }
@@ -1368,9 +1652,18 @@ pub(crate) mod tests {
         credential: Arc<ietf_sd_jwt_vc::IetfSdJwtVc>,
         require_holder_binding: bool,
     ) -> Option<String> {
+        // The response URI is a loopback verifier, reached over plain http.
+        let _dev = crate::https::test_support::DevHttp::set(true).await;
+        let verifier = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(200))
+            .mount(&verifier)
+            .await;
+        let response_uri = format!("{}/callback", verifier.uri());
+
         let request: AuthorizationRequestObject = serde_json::from_value(serde_json::json!({
-            "client_id": "redirect_uri:https://wallet.example/callback",
-            "response_uri": "https://wallet.example/callback",
+            "client_id": format!("redirect_uri:{response_uri}"),
+            "response_uri": response_uri,
             "response_type": "vp_token",
             "response_mode": "direct_post",
             "state": "state-kb",
@@ -2593,17 +2886,33 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_bound_redirect_uri_request_passes_client_auth() {
+        // The holder answers the verifier once client authentication passes:
+        // a loopback verifier, reached over plain http.
+        let _dev = crate::https::test_support::DevHttp::set(true).await;
+        let verifier = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(200))
+            .mount(&verifier)
+            .await;
+        let response_uri = format!("{}/post", verifier.uri());
+        let mut params = redirect_uri_params(&response_uri);
+        params[0].1 = format!("redirect_uri:{response_uri}");
+
         let holder = bare_holder().await;
-        let url = url_from(&redirect_uri_params("https://verifier.example/post"));
+        let url = url_from(&params);
 
         // The DCQL query is resolved after client authentication. Plain URL
         // parameters are strings, and the crate does not parse a JSON string
-        // as a DCQL query.
+        // as a DCQL query, so the request is answered with `invalid_request`.
         let err = refused(&holder, url).await;
         assert!(
             matches!(err, OID4VPError::DcqlQueryResolution(_)),
             "{err:?}"
         );
+        let received = verifier.received_requests().await.unwrap();
+        assert_eq!(received.len(), 1);
+        let body = String::from_utf8(received[0].body.clone()).unwrap();
+        assert!(body.starts_with("error=invalid_request&"), "{body}");
     }
 
     #[tokio::test]
@@ -2848,11 +3157,11 @@ pub(crate) mod tests {
         assert!(holder.x509_san_dns(&request, Some(other)).await.is_err());
     }
 
-    /// A hash names no host to fall back on: a self-signed certificate is
-    /// refused even when the response goes to its own host, and a certificate
-    /// chained to a configured root is accepted.
+    /// An `x509_hash` certificate is accepted whether or not it chains to a
+    /// configured root, but a tampered signature or another certificate is
+    /// refused in both cases.
     #[tokio::test]
-    async fn an_x509_hash_request_needs_a_trusted_chain_and_a_tampered_one_is_refused() {
+    async fn an_x509_hash_request_is_accepted_and_a_tampered_one_is_refused() {
         use base64::prelude::{Engine as _, BASE64_URL_SAFE_NO_PAD};
         use sha2::Digest as _;
 
@@ -2863,11 +3172,20 @@ pub(crate) mod tests {
         let request: AuthorizationRequestObject =
             serde_json::from_value(claims.clone()).expect("invalid request");
         let jwt = sign_with_leaf(&certificate, &key, &claims);
-        let err = holder
-            .x509_hash(&request, Some(jwt))
+        holder
+            .x509_hash(&request, Some(jwt.clone()))
             .await
-            .expect_err("a self-signed x509_hash certificate was accepted");
-        assert!(format!("{err:#}").contains("not trusted"), "{err:#}");
+            .expect("a self-signed x509_hash certificate must be accepted");
+
+        let err = holder
+            .x509_hash(&request, Some(tamper_signature(&jwt)))
+            .await
+            .expect_err("a tampered signature must be refused");
+        assert!(format!("{err:#}").contains("signature"), "{err:#}");
+
+        let (other_certificate, other_key) = self_signed_leaf("verifier.example");
+        let other = sign_with_leaf(&other_certificate, &other_key, &claims);
+        assert!(holder.x509_hash(&request, Some(other)).await.is_err());
 
         let pki = TestPki::new("verifier.example");
         let holder = holder_with_roots(Some(vec![pki.root.pem()])).await.unwrap();
@@ -3125,11 +3443,11 @@ pub(crate) mod tests {
         format!("x509_hash:{}", leaf.x509_hash())
     }
 
-    /// An `x509_hash` request whose response goes to another host is accepted
-    /// only with a chain to a configured root, and is then flagged trusted. An
-    /// `x509_san_dns` one is refused even then (OID4VP 1.0 §5.9.3, no trusted
-    /// `client_id` list), and accepted as trusted when its response goes to
-    /// the certificate's host.
+    /// An `x509_hash` request whose response goes to another host is flagged
+    /// trusted with a chain to a configured root, and unverified otherwise. An
+    /// `x509_san_dns` one is refused in both cases (OID4VP 1.0 §5.9.3, no
+    /// trusted `client_id` list), and accepted as trusted when its response
+    /// goes to the certificate's host.
     #[tokio::test]
     async fn x509_requests_report_verifier_authentication() {
         let pki = TestPki::new("bank.example");
@@ -3141,17 +3459,30 @@ pub(crate) mod tests {
         ] {
             let request = || x509_request(&client_id, &[&pki.leaf]);
 
-            // No roots: nothing is trusted, and the response goes to another
-            // host than the certificate names.
-            let err = holder_with_roots(None)
-                .await
-                .unwrap()
-                .authorization_request(request())
-                .await
-                .expect_err("an untrusted x509 request was accepted");
-            assert!(format!("{err}").contains("not trusted"), "{err}");
-
             let is_san_dns = client_id.starts_with("x509_san_dns:");
+
+            // No roots, an unrelated CA as the only root, or an empty list:
+            // nothing is trusted, and the response goes to another host than
+            // the certificate names.
+            for roots in [None, Some(vec![pki.other_root.pem()]), Some(vec![])] {
+                let result = holder_with_roots(roots)
+                    .await
+                    .unwrap()
+                    .authorization_request(request())
+                    .await;
+                if is_san_dns {
+                    let err = result.expect_err("an untrusted x509_san_dns request was accepted");
+                    assert!(matches!(err, OID4VPError::UntrustedVerifier(_)), "{err}");
+                } else {
+                    assert_eq!(
+                        result
+                            .expect("an unverified x509_hash request was refused")
+                            .verifier_authentication(),
+                        VerifierAuthentication::X509Unverified
+                    );
+                }
+            }
+
             if is_san_dns {
                 let err = holder_with_roots(trusted.clone())
                     .await
@@ -3193,28 +3524,15 @@ pub(crate) mod tests {
                 ))
                 .await
                 .expect("a request with a trusted chain was refused");
-
-            // An unrelated CA as the only root, or an empty list: refused.
-            for roots in [vec![pki.other_root.pem()], vec![]] {
-                let err = holder_with_roots(Some(roots))
-                    .await
-                    .unwrap()
-                    .authorization_request(x509_request(&client_id, &[&pki.leaf]))
-                    .await
-                    .expect_err("a request with an untrusted chain was accepted");
-                assert!(
-                    format!("{err}").contains("trusted root"),
-                    "unexpected error: {err}"
-                );
-            }
         }
     }
 
     /// A certificate that does not chain to a configured root (self-signed, or
-    /// issued by another CA) is refused when the response goes to another host,
-    /// even when its SAN / hash matches.
+    /// issued by another CA) and whose response goes to another host: refused
+    /// for `x509_san_dns`, which would show a name nothing vouches for, and
+    /// unverified for `x509_hash`.
     #[tokio::test]
-    async fn x509_requests_with_untrusted_certificates_are_refused() {
+    async fn untrusted_certificates_with_a_foreign_response_uri() {
         let pki = TestPki::new("bank.example");
         let holder = holder_with_roots(Some(vec![pki.root.pem()])).await.unwrap();
 
@@ -3223,19 +3541,23 @@ pub(crate) mod tests {
             vec![&pki.other_leaf],
             vec![&pki.other_leaf, &pki.other_root],
         ] {
-            for client_id in [
-                "x509_san_dns:bank.example".to_string(),
-                x509_hash_client_id(x5c[0]),
-            ] {
-                let err = holder
-                    .authorization_request(x509_request(&client_id, &x5c))
-                    .await
-                    .expect_err("a request from an untrusted certificate was accepted");
-                assert!(
-                    format!("{err}").contains("trusted root"),
-                    "unexpected error: {err}"
-                );
-            }
+            let err = holder
+                .authorization_request(x509_request("x509_san_dns:bank.example", &x5c))
+                .await
+                .expect_err("a request from an untrusted certificate was accepted");
+            assert!(
+                format!("{err}").contains("trusted root"),
+                "unexpected error: {err}"
+            );
+
+            let permission_request = holder
+                .authorization_request(x509_request(&x509_hash_client_id(x5c[0]), &x5c))
+                .await
+                .expect("an unverified x509_hash request was refused");
+            assert_eq!(
+                permission_request.verifier_authentication(),
+                VerifierAuthentication::X509Unverified
+            );
         }
 
         // The crate's error, through the holder's verifier.
@@ -3243,16 +3565,6 @@ pub(crate) mod tests {
         let request: AuthorizationRequestObject = serde_json::from_value(claims.clone()).unwrap();
         let err = holder
             .x509_san_dns(
-                &request,
-                Some(signed_request(&claims, &[&pki.self_signed_leaf])),
-            )
-            .await
-            .expect_err("a self-signed verifier certificate was accepted");
-        assert_untrusted_chain(&err);
-        let claims = x509_request_claims(&x509_hash_client_id(&pki.self_signed_leaf));
-        let request: AuthorizationRequestObject = serde_json::from_value(claims.clone()).unwrap();
-        let err = holder
-            .x509_hash(
                 &request,
                 Some(signed_request(&claims, &[&pki.self_signed_leaf])),
             )

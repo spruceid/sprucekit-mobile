@@ -12,8 +12,7 @@ let INVALID_TRUSTED_VERIFIER_ROOTS_HINT =
 
 /// Shown on the consent screen when the verifier uses X.509 but its
 /// certificate does not chain to a trusted verifier (or the Trusted Verifiers
-/// list is empty), and the SDK accepted it because the response goes to the
-/// host the certificate names.
+/// list is empty).
 let UNVERIFIED_VERIFIER_NOTE =
     "Unverified verifier: its X.509 certificate was not checked against a trusted root. To check it, add the verifier's CA in Wallet settings > Trusted Verifiers."
 

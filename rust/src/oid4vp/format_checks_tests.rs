@@ -238,17 +238,39 @@ async fn dc_sd_jwt_algs_must_be_listed() {
     );
 }
 
-// ---- mso_mdoc: issuerauth_alg_values and deviceauth_alg_values (Appendix B.2.4) ----
+// ---- mso_mdoc: issuerauth_alg_values and deviceauth_alg_values (Appendix B.2.2) ----
+
+/// Which test mDL `present_mdl_issued_by` presents.
+#[derive(Clone, Copy)]
+enum MdlIssuer {
+    /// IssuerAuth ES256 (COSE -7) with a P-256 key.
+    P256,
+    /// IssuerAuth ES384 (COSE -35) with a P-384 key.
+    P384,
+}
 
 async fn present_mdl(mso_mdoc_formats: Json) -> Result<Json, OID4VPError> {
+    present_mdl_issued_by(MdlIssuer::P256, mso_mdoc_formats).await
+}
+
+/// Present a test mDL. Its DeviceAuth is always ES256 (COSE -7) with a
+/// P-256 device key.
+async fn present_mdl_issued_by(
+    issuer: MdlIssuer,
+    mso_mdoc_formats: Json,
+) -> Result<Json, OID4VPError> {
     let key_manager = Arc::new(RustTestKeyManager::default());
     let alias = KeyAlias("format_checks".to_string());
     key_manager
         .generate_p256_signing_key(alias.clone())
         .await
         .unwrap();
-    // IssuerAuth and DeviceAuth are both ES256 (COSE -7).
-    let mdoc = crate::mdl::util::generate_test_mdl(key_manager.clone(), alias).unwrap();
+    let mdoc = match issuer {
+        MdlIssuer::P256 => crate::mdl::util::generate_test_mdl(key_manager.clone(), alias).unwrap(),
+        MdlIssuer::P384 => {
+            crate::mdl::util::generate_test_mdl_p384_issuer(key_manager.clone(), alias).unwrap()
+        }
+    };
     let query = json!({
         "id": "q",
         "format": "mso_mdoc",
@@ -279,6 +301,41 @@ async fn mdoc_algs_must_be_listed() {
     assert_refused(
         present_mdl(json!({ "deviceauth_alg_values": [-35] })).await,
         "deviceauth_alg_values",
+    );
+}
+
+#[tokio::test]
+async fn mdoc_algs_match_the_fully_specified_id_for_the_curve() {
+    // ES256 (-7) with a P-256 key is ESP256 (-9), for both signatures.
+    present_mdl(json!({
+        "issuerauth_alg_values": [-9],
+        "deviceauth_alg_values": [-9]
+    }))
+    .await
+    .expect("-9 is ES256 on P-256");
+
+    // ESP384 (-51) names P-384, not the P-256 keys of this mDL.
+    assert_refused(
+        present_mdl(json!({ "issuerauth_alg_values": [-51] })).await,
+        "issuerauth_alg_values",
+    );
+    assert_refused(
+        present_mdl(json!({ "deviceauth_alg_values": [-51] })).await,
+        "deviceauth_alg_values",
+    );
+}
+
+#[tokio::test]
+async fn p384_issuer_auth_matches_es384_and_esp384() {
+    present_mdl_issued_by(MdlIssuer::P384, json!({ "issuerauth_alg_values": [-35] }))
+        .await
+        .expect("-35 is the IssuerAuth alg");
+    present_mdl_issued_by(MdlIssuer::P384, json!({ "issuerauth_alg_values": [-51] }))
+        .await
+        .expect("-51 is ES384 on P-384");
+    assert_refused(
+        present_mdl_issued_by(MdlIssuer::P384, json!({ "issuerauth_alg_values": [-9] })).await,
+        "issuerauth_alg_values",
     );
 }
 
@@ -549,12 +606,13 @@ async fn vcdm2_sd_jwt_claims_path_without_the_array_index_does_not_match() {
 }
 
 /// The wallet metadata states the algorithms the wallet presents with, for
-/// every format it presents (OID4VP 1.0 §10, Appendix B.2.4).
+/// every format it presents (OID4VP 1.0 §10, Appendix B.2.2): DeviceAuth is
+/// ES256 on a P-256 key, so both -7 and its fully specified id -9.
 #[test]
 fn wallet_metadata_lists_the_mdoc_deviceauth_algorithm() {
     let metadata = serde_json::to_value(Holder::metadata().unwrap()).unwrap();
     assert_eq!(
         metadata["vp_formats_supported"]["mso_mdoc"],
-        json!({ "deviceauth_alg_values": [-7] })
+        json!({ "deviceauth_alg_values": [-7, -9] })
     );
 }

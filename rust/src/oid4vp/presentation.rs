@@ -368,7 +368,7 @@ fn proof_type_values_accept_suite(values: &[&str], suite: &str) -> bool {
 /// the algorithm `alg` under `key` (`alg_values`, `sd-jwt_alg_values`,
 /// `kb-jwt_alg_values`, `issuerauth_alg_values`, `deviceauth_alg_values`).
 /// No entry for the format, or no such list, imposes no restriction
-/// (OID4VP 1.0 Appendix B.1.3.1.3, B.2.4, B.3.4).
+/// (OID4VP 1.0 Appendix B.1.3.1.3, B.2.2, B.3.4).
 pub(crate) fn vp_formats_accept_alg(
     vp_formats: &ClaimFormatMap,
     format: &ClaimFormatDesignation,
@@ -473,8 +473,7 @@ impl PresentationOptions<'_> {
         // OID4VP 1.0 Appendix B.1.3.2.3 lists proof types
         // (`DataIntegrityProof`) and cryptosuites (`ecdsa-rdfc-2019`) apart,
         // while openid4vp's `VpFormats::supports_security_method` looks for
-        // the suite name among the proof types. It can replace this check
-        // once it reads the two lists as the Appendix defines them.
+        // the suite name among the proof types only.
         if !vp_formats_accept_credential_suite(&vp_formats.0, &format, suite.as_ref()) {
             let err_msg = format!("Cryptographic Suite not supported for this request format: {format:?} and suite: {suite:?}. Supported Cryptographic Suites: {vp_formats:?}");
             return Err(PresentationError::CryptographicSuite(err_msg));
@@ -519,7 +518,7 @@ impl PresentationOptions<'_> {
     /// Refuse a presentation whose algorithm `alg`, a JOSE `alg` string or
     /// a COSE algorithm number, is not listed under `key` in the verifier's
     /// `vp_formats_supported` for `format` (OID4VP 1.0 Appendix B.1.3.1.3,
-    /// B.2.4, B.3.4). Without `vp_formats_supported`, nothing is restricted.
+    /// B.2.2, B.3.4). Without `vp_formats_supported`, nothing is restricted.
     pub(crate) fn ensure_alg_accepted(
         &self,
         format: &ClaimFormatDesignation,

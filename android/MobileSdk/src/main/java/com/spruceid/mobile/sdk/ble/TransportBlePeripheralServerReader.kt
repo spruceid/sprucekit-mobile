@@ -14,7 +14,6 @@
 package com.spruceid.mobile.sdk.ble
 
 import android.Manifest
-import android.bluetooth.BluetoothAdapter
 import android.bluetooth.le.AdvertiseSettings
 import android.content.Context
 import android.util.Log
@@ -35,9 +34,6 @@ class TransportBlePeripheralServerReader(
     private val logger = BleLogger.getInstance("TransportBlePeripheralServerReader")
     private val sessionEnd = ReaderSessionEnd(BleSessionEmitter(callback))
     // Lazy initialization to avoid accessing state machine before it's started
-    private val bluetoothAdapter: BluetoothAdapter by lazy {
-        stateMachine.getBluetoothManager().adapter
-    }
     private lateinit var blePeripheral: BlePeripheral
     private lateinit var gattServer: GattServer
     private lateinit var identValue: ByteArray
@@ -114,14 +110,9 @@ class TransportBlePeripheralServerReader(
 
             override fun onMessageSendProgress(progress: Int, max: Int) {}
             override fun onMessageReceived(data: ByteArray) {
-                // Diagnostic: byte[] .toString() only yields an object hash.
-                // Log size + a short hex prefix so a capture can distinguish
-                // "no/short response over BLE" from "full response that failed
-                // to decrypt/parse downstream".
-                logger.d(
-                    "onMessageReceived: ${data.size} bytes, prefix=" +
-                        data.take(16).joinToString("") { "%02x".format(it) }
-                )
+                // Diagnostic: the size tells "no/short response over BLE" from
+                // "full response that failed to decrypt/parse downstream".
+                logger.d("onMessageReceived: ${data.size} bytes")
 
                 // Before stopping the server, so the disconnect it causes is not reported as the
                 // holder ending the session.
@@ -170,17 +161,6 @@ class TransportBlePeripheralServerReader(
             }
         }
 
-        /**
-         * Setting up device name for easier identification after connection - too large to be in
-         * advertisement data.
-         */
-        try {
-            logger.d("try new name")
-            bluetoothAdapter.name = "mDL $application Device"
-        } catch (error: SecurityException) {
-            logger.e(error.toString())
-        }
-
         logger.d("GattServer")
         gattServer = GattServer(
             gattServerCallback, serviceUUID, true
@@ -198,18 +178,15 @@ class TransportBlePeripheralServerReader(
         }
     }
 
+    /**
+     * Stop advertising and close the GATT server, whatever the state, also if [start] did not
+     * complete. The caller ([Transport.terminate]) updates the state machine.
+     */
     fun stop() {
-        // Transition to disconnecting state
-        if (stateMachine.transitionTo(BleConnectionStateMachine.State.DISCONNECTING)) {
-            blePeripheral.stopAdvertise()
-            gattServer.stop()
-
-            // Transition to disconnected state
-            stateMachine.transitionTo(BleConnectionStateMachine.State.DISCONNECTED)
-        } else {
-            logger.w(
-                "Failed to transition to DISCONNECTING state"
-            )
+        try {
+            if (this::blePeripheral.isInitialized) blePeripheral.stopAdvertise()
+        } finally {
+            if (this::gattServer.isInitialized) gattServer.stop()
         }
     }
 

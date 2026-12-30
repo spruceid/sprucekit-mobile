@@ -495,7 +495,7 @@ private enum Participant {
     func transportDelegate() -> TransportCallback {
         switch self {
         case let .mdoc(inner):
-            inner
+            inner.callback(for: .centralClient)
         case let .reader(inner):
             inner
         }

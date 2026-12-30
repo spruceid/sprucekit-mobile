@@ -139,6 +139,25 @@ enum MdlNfcAvailability {
   serviceNotDeclared,
 }
 
+/// Outcome of ISO 18013-5 reader authentication for a request
+///
+/// Informational: the SDK does not filter the requested items on it, because
+/// ISO 18013-5 7.2.1 says an mDL shall not require reader authentication for
+/// mandatory data elements. The app decides what to show or allow.
+enum MdlReaderAuthenticationStatus {
+  /// The reader signed the request with a certificate that chains to one of
+  /// the reader trust anchors, and the signature verified.
+  valid,
+
+  /// The reader signed the request, but the signature or its certificate
+  /// chain did not verify.
+  invalid,
+
+  /// Not checked: the reader did not sign the request, or no reader trust
+  /// anchors were given.
+  unchecked,
+}
+
 /// State update event from the presentation session
 class MdlPresentationStateUpdate {
   /// Current state
@@ -156,12 +175,35 @@ class MdlPresentationStateUpdate {
   /// NFC detail for an NFC tap based presentation, see [MdlNfcPhase]
   MdlNfcPhase? nfcPhase;
 
+  /// Common name of the reader certificate (only set together with
+  /// [itemsRequests])
+  ///
+  /// Null unless [readerAuthentication] is
+  /// [MdlReaderAuthenticationStatus.valid]: an unverified name is only who the
+  /// request claims to be from.
+  String? readerName;
+
+  /// Reader authentication outcome (only set together with [itemsRequests])
+  ///
+  /// [MdlReaderAuthenticationStatus.unchecked] means the reader did not sign
+  /// the request or no reader trust anchors were given. Informational: the SDK
+  /// does not filter [itemsRequests] on it (ISO 18013-5 7.2.1).
+  MdlReaderAuthenticationStatus? readerAuthentication;
+
+  /// Why [readerAuthentication] is not
+  /// [MdlReaderAuthenticationStatus.valid], for logs and support (only set
+  /// together with [itemsRequests]). Never an identity to show the user.
+  String? readerAuthenticationErrors;
+
   MdlPresentationStateUpdate({
     required this.state,
     this.qrCodeUri,
     this.itemsRequests,
     this.error,
     this.nfcPhase,
+    this.readerName,
+    this.readerAuthentication,
+    this.readerAuthenticationErrors,
   });
 }
 
@@ -198,12 +240,17 @@ abstract class MdlPresentation {
   ///
   /// @param packId The credential pack ID containing the mDL
   /// @param credentialId The credential ID of the mDL to present
+  /// @param readerTrustAnchors PEM-encoded reader CA certificates to
+  ///   authenticate the reader's request against. Null or empty reports
+  ///   reader authentication as unchecked. Per ISO 18013-5 9.3.3 these come
+  ///   from the issuing authority. The SDK ships none.
   /// @return Result indicating success or error
   @async
   MdlPresentationResult initializeQrPresentation(
     String packId,
-    String credentialId,
-  );
+    String credentialId, {
+    List<String>? readerTrustAnchors,
+  });
 
   /// Whether this device can present over an NFC tap
   ///
@@ -229,12 +276,14 @@ abstract class MdlPresentation {
   ///
   /// @param packId The credential pack ID containing the mDL
   /// @param credentialId The credential ID of the mDL to present
+  /// @param readerTrustAnchors See [initializeQrPresentation]
   /// @return Result indicating success or error
   @async
   MdlPresentationResult initializeNfcPresentation(
     String packId,
-    String credentialId,
-  );
+    String credentialId, {
+    List<String>? readerTrustAnchors,
+  });
 
   /// Get the current QR code URI for the presentation
   ///
