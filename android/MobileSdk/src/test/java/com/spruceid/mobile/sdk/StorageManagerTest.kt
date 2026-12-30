@@ -1,6 +1,7 @@
 package com.spruceid.mobile.sdk
 
 import android.content.Context
+import android.os.UserManager
 import android.util.Base64
 import com.spruceid.mobile.sdk.ble.mockAndroidLog
 import com.spruceid.mobile.toolkit.StorageManagerException
@@ -15,8 +16,10 @@ import org.junit.After
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
@@ -24,7 +27,10 @@ import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.nio.file.Files
 import java.security.GeneralSecurityException
+import java.security.KeyStoreException
+import java.security.ProviderException
 import java.util.UUID
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -33,6 +39,7 @@ class StorageManagerTest {
     private val key = "test-key"
     private val filename = "sprucekit:datastore:$key"
     private val context = mockk<Context>()
+    private val userManager = mockk<UserManager>()
     private lateinit var storedFile: File
 
     @Before
@@ -70,9 +77,47 @@ class StorageManagerTest {
         }
     }
 
+    private fun assertInternalError() {
+        assertThrows(StorageManagerException.InternalException::class.java) {
+            runBlocking { StorageManager(context).get(key) }
+        }
+    }
+
+    /** The state of the app's storage: [unlocked] user, and whether the context is device-protected. */
+    private fun storageState(unlocked: Boolean, deviceProtected: Boolean = false) {
+        every { context.getSystemService(Context.USER_SERVICE) } returns userManager
+        every { userManager.isUserUnlocked } returns unlocked
+        every { context.isDeviceProtectedStorage } returns deviceProtected
+    }
+
     @Test
-    fun missingFileReturnsNull() {
-        every { context.openFileInput(filename) } throws FileNotFoundException()
+    fun missingFileReturnsNull() = withStoreDir {
+        storageState(unlocked = true)
+
+        assertNull(runBlocking { StorageManager(context).get(key) })
+    }
+
+    @Test
+    fun fileThatCannotBeOpenedThrowsInternalError() = withStoreDir { dir ->
+        storageState(unlocked = true)
+        File(dir, filename).writeText(legacy())
+        every { context.openFileInput(filename) } throws
+            FileNotFoundException("$filename: open failed: EACCES (Permission denied)")
+
+        assertInternalError()
+    }
+
+    @Test
+    fun missingFileBeforeTheFirstUnlockThrowsInternalError() = withStoreDir {
+        // Credential-encrypted storage hides its files until the user unlocks the device once.
+        storageState(unlocked = false)
+
+        assertInternalError()
+    }
+
+    @Test
+    fun missingFileInDeviceProtectedStorageReturnsNull() = withStoreDir {
+        storageState(unlocked = false, deviceProtected = true)
 
         assertNull(runBlocking { StorageManager(context).get(key) })
     }
@@ -183,21 +228,31 @@ class StorageManagerTest {
     }
 
     @Test
-    fun legacyKeystoreDecryptFailureThrowsCouldNotDecryptValue() {
+    fun legacyKeystoreTagMismatchThrowsCouldNotDecryptValue() {
         every {
             anyConstructed<KeyManager>().decryptPayload(any(), any(), any())
-        } throws GeneralSecurityException("tag mismatch")
+        } throws AEADBadTagException("tag mismatch")
         storeRaw(legacy())
 
         assertCouldNotDecrypt()
     }
 
     @Test
-    fun legacyValueWithoutKeystoreKeyThrowsCouldNotDecryptValue() {
+    fun legacyKeystoreFailureThrowsInternalError() {
+        every {
+            anyConstructed<KeyManager>().decryptPayload(any(), any(), any())
+        } throws KeyStoreException("keystore not available")
+        storeRaw(legacy())
+
+        assertInternalError()
+    }
+
+    @Test
+    fun legacyValueWithoutKeystoreKeyThrowsInternalError() {
         every { anyConstructed<KeyManager>().keyExists(any()) } returns false
         storeRaw(legacy())
 
-        assertCouldNotDecrypt()
+        assertInternalError()
         verify(exactly = 0) { anyConstructed<KeyManager>().decryptPayload(any(), any(), any()) }
     }
 
@@ -224,23 +279,60 @@ class StorageManagerTest {
     }
 
     @Test
-    fun missingKeystoreKeyThrowsCouldNotDecryptValue() {
+    fun missingKeystoreKeyThrowsInternalError() {
         every { anyConstructed<KeyManager>().keyExists(any()) } returns false
         storeRaw(hybrid())
 
-        assertCouldNotDecrypt()
+        assertInternalError()
         verify(exactly = 0) { anyConstructed<KeyManager>().decryptPayload(any(), any(), any()) }
     }
 
     @Test
-    fun keystoreDecryptFailureThrowsCouldNotDecryptValue() {
+    fun keystoreTagMismatchThrowsCouldNotDecryptValue() {
+        every {
+            anyConstructed<KeyManager>().decryptPayload(any(), any(), any())
+        } throws AEADBadTagException("tag mismatch")
+        storeRaw(hybrid())
+
+        assertCouldNotDecrypt()
+        verify(exactly = 1) { anyConstructed<KeyManager>().decryptPayload(any(), any(), any()) }
+    }
+
+    @Test
+    fun keystoreFailureThrowsInternalError() {
         every {
             anyConstructed<KeyManager>().decryptPayload(any(), any(), any())
         } throws GeneralSecurityException("keystore failure")
         storeRaw(hybrid())
 
-        assertCouldNotDecrypt()
+        assertInternalError()
         verify(exactly = 1) { anyConstructed<KeyManager>().decryptPayload(any(), any(), any()) }
+    }
+
+    @Test
+    fun keystoreProviderFailureThrowsInternalError() {
+        every {
+            anyConstructed<KeyManager>().decryptPayload(any(), any(), any())
+        } throws ProviderException("keystore operation failed")
+        storeRaw(hybrid())
+
+        assertInternalError()
+    }
+
+    @Test
+    fun keystoreLookupFailureThrowsInternalError() {
+        every { anyConstructed<KeyManager>().keyExists(any()) } throws KeyStoreException("keystore not loaded")
+        storeRaw(hybrid())
+
+        assertInternalError()
+    }
+
+    @Test
+    fun hybridValueWithShortIvThrowsCouldNotDecryptValue() {
+        storeRaw("HYBRID|${b64(ByteArray(4))}|${b64(ByteArray(48))}|${b64(ByteArray(12))}|${b64(ByteArray(16))}")
+
+        assertCouldNotDecrypt()
+        verify(exactly = 0) { anyConstructed<KeyManager>().decryptPayload(any(), any(), any()) }
     }
 
     @Test
@@ -296,5 +388,62 @@ class StorageManagerTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    /** Runs [block] with the StorageManager's files in a temporary directory. */
+    private fun withStoreDir(block: (File) -> Unit) {
+        val dir = Files.createTempDirectory("storage-manager-test").toFile()
+        try {
+            every { context.filesDir } returns dir
+            every { context.openFileInput(any()) } answers {
+                FileInputStream(File(dir, firstArg<String>()))
+            }
+            block(dir)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun removeUnreadablePackKeepsAPackWhileTheKeystoreFails() = withStoreDir { dir ->
+        val id = UUID.randomUUID()
+        val file = File(dir, "sprucekit:datastore:CredentialPack:$id")
+        file.writeText(legacy())
+        val storage = StorageManager(context)
+        every {
+            anyConstructed<KeyManager>().decryptPayload(any(), any(), any())
+        } throws KeyStoreException("keystore not available")
+
+        assertEquals(listOf(id.toString()), runBlocking { CredentialPack.listUnreadablePacks(storage) })
+        assertFalse(runBlocking { CredentialPack.removeUnreadablePack(storage, id.toString()) })
+        assertTrue(file.exists())
+
+        every { anyConstructed<KeyManager>().keyExists(any()) } returns false
+        assertFalse(runBlocking { CredentialPack.removeUnreadablePack(storage, id.toString()) })
+        assertTrue(file.exists())
+
+        // A tag mismatch means the stored bytes are unusable, so the pack goes.
+        every { anyConstructed<KeyManager>().keyExists(any()) } returns true
+        every {
+            anyConstructed<KeyManager>().decryptPayload(any(), any(), any())
+        } throws AEADBadTagException("tag mismatch")
+        assertTrue(runBlocking { CredentialPack.removeUnreadablePack(storage, id.toString()) })
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun aPackFileThatCannotBeOpenedIsListedAndKept() = withStoreDir { dir ->
+        storageState(unlocked = true)
+        val id = UUID.randomUUID()
+        val name = "sprucekit:datastore:CredentialPack:$id"
+        val file = File(dir, name)
+        file.writeText(legacy())
+        every { context.openFileInput(name) } throws
+            FileNotFoundException("$name: open failed: EMFILE (Too many open files)")
+        val storage = StorageManager(context)
+
+        assertEquals(listOf(id.toString()), runBlocking { CredentialPack.listUnreadablePacks(storage) })
+        assertFalse(runBlocking { CredentialPack.removeUnreadablePack(storage, id.toString()) })
+        assertTrue(file.exists())
     }
 }

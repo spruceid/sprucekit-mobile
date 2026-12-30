@@ -418,4 +418,87 @@ abstract class CredentialPack {
     String? appGroupId,
     String? userHash,
   );
+
+  /// Ids of the credentials that are in a loaded pack's storage but could not
+  /// be read or parsed when it was loaded. Mirrors the native
+  /// `CredentialPack.unloadedCredentialIds`.
+  ///
+  /// A failure can be temporary (storage that is not available yet, such as
+  /// a locked device) or permanent. Loading the pack again shows which ids
+  /// still fail.
+  ///
+  /// @param packId The pack identifier
+  /// @return The ids, empty if the pack loaded fully or is not in memory
+  List<String> unloadedCredentialIds(String packId);
+
+  /// Whether a loaded pack has credentials that could not be read or parsed:
+  /// [unloadedCredentialIds] is not empty.
+  ///
+  /// @param packId The pack identifier
+  /// @return False if the pack loaded fully or is not in memory
+  bool hasUnloadedCredentials(String packId);
+
+  /// Drop credentials that are broken for good from a loaded pack: removes
+  /// their ids from the stored pack and deletes their stored entries. Mirrors
+  /// the native `CredentialPack.removeUnloadedCredentials`.
+  ///
+  /// Only the ids in [credentialIds] that are in [unloadedCredentialIds] are
+  /// considered. Each one is read again first, and removed only when it is
+  /// gone, or its stored bytes were read but cannot be decrypted, decoded or
+  /// parsed. An id that loads now, or whose read fails for another reason
+  /// (such as a locked device), is kept.
+  ///
+  /// The stored pack is read again and only the removed ids are taken out of
+  /// it, so changes to the pack that are not saved yet are not written. Each
+  /// entry is read again just before its delete and kept if it reads now. A
+  /// delete that fails, or that leaves the entry stored, is logged.
+  ///
+  /// The SDK does not lock the storage. Don't run this while the same pack or
+  /// its credentials are saved elsewhere (another call, or an app extension
+  /// that shares the storage): the stored pack is read and then written, so a
+  /// pack saved in between loses its change.
+  ///
+  /// @param packId The pack identifier
+  /// @param credentialIds The ids to drop
+  /// @param appGroupId Optional App Group ID (iOS only) for shared storage
+  /// @param userHash Optional user hash for per-user isolation
+  /// @return The ids that were removed. Fails if the pack is not in memory or
+  ///   could not be saved.
+  @async
+  List<String> removeUnloadedCredentials(
+    String packId,
+    List<String> credentialIds,
+    String? appGroupId,
+    String? userHash,
+  );
+
+  /// Ids of the stored packs that cannot be read or parsed, which
+  /// [loadAllPacks] skips. Mirrors the native
+  /// `CredentialPack.listUnreadablePacks`.
+  ///
+  /// @param appGroupId Optional App Group ID (iOS only) for shared storage
+  /// @param userHash Optional user hash — when non-null, only this user's
+  ///   packs
+  /// @return The pack ids. Fails if the storage cannot be listed.
+  @async
+  List<String> listUnreadablePacks(String? appGroupId, String? userHash);
+
+  /// Delete a stored pack that is broken for good. Mirrors the native
+  /// `CredentialPack.removeUnreadablePack`.
+  ///
+  /// Only a pack that the storage lists is considered. It is read again first,
+  /// and deleted only when its bytes were read but cannot be decrypted or
+  /// parsed. A pack that reads now, is not listed, or whose read fails for
+  /// another reason (such as a locked device) is kept.
+  ///
+  /// @param packId A pack id from [listUnreadablePacks]
+  /// @param appGroupId Optional App Group ID (iOS only) for shared storage
+  /// @param userHash Optional user hash for per-user isolation
+  /// @return True if the pack was deleted. Fails if it could not be deleted.
+  @async
+  bool removeUnreadablePack(
+    String packId,
+    String? appGroupId,
+    String? userHash,
+  );
 }

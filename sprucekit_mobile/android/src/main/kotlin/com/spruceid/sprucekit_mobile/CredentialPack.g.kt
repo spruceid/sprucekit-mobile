@@ -975,6 +975,82 @@ interface CredentialPack {
    * @return CredentialOperationResult indicating success or error
    */
   fun loadPack(packId: String, appGroupId: String?, userHash: String?, callback: (Result<CredentialOperationResult>) -> Unit)
+  /**
+   * Ids of the credentials that are in a loaded pack's storage but could not
+   * be read or parsed when it was loaded. Mirrors the native
+   * `CredentialPack.unloadedCredentialIds`.
+   *
+   * A failure can be temporary (storage that is not available yet, such as
+   * a locked device) or permanent. Loading the pack again shows which ids
+   * still fail.
+   *
+   * @param packId The pack identifier
+   * @return The ids, empty if the pack loaded fully or is not in memory
+   */
+  fun unloadedCredentialIds(packId: String): List<String>
+  /**
+   * Whether a loaded pack has credentials that could not be read or parsed:
+   * [unloadedCredentialIds] is not empty.
+   *
+   * @param packId The pack identifier
+   * @return False if the pack loaded fully or is not in memory
+   */
+  fun hasUnloadedCredentials(packId: String): Boolean
+  /**
+   * Drop credentials that are broken for good from a loaded pack: removes
+   * their ids from the stored pack and deletes their stored entries. Mirrors
+   * the native `CredentialPack.removeUnloadedCredentials`.
+   *
+   * Only the ids in [credentialIds] that are in [unloadedCredentialIds] are
+   * considered. Each one is read again first, and removed only when it is
+   * gone, or its stored bytes were read but cannot be decrypted, decoded or
+   * parsed. An id that loads now, or whose read fails for another reason
+   * (such as a locked device), is kept.
+   *
+   * The stored pack is read again and only the removed ids are taken out of
+   * it, so changes to the pack that are not saved yet are not written. Each
+   * entry is read again just before its delete and kept if it reads now. A
+   * delete that fails, or that leaves the entry stored, is logged.
+   *
+   * The SDK does not lock the storage. Don't run this while the same pack or
+   * its credentials are saved elsewhere (another call, or an app extension
+   * that shares the storage): the stored pack is read and then written, so a
+   * pack saved in between loses its change.
+   *
+   * @param packId The pack identifier
+   * @param credentialIds The ids to drop
+   * @param appGroupId Optional App Group ID (iOS only) for shared storage
+   * @param userHash Optional user hash for per-user isolation
+   * @return The ids that were removed. Fails if the pack is not in memory or
+   *   could not be saved.
+   */
+  fun removeUnloadedCredentials(packId: String, credentialIds: List<String>, appGroupId: String?, userHash: String?, callback: (Result<List<String>>) -> Unit)
+  /**
+   * Ids of the stored packs that cannot be read or parsed, which
+   * [loadAllPacks] skips. Mirrors the native
+   * `CredentialPack.listUnreadablePacks`.
+   *
+   * @param appGroupId Optional App Group ID (iOS only) for shared storage
+   * @param userHash Optional user hash — when non-null, only this user's
+   *   packs
+   * @return The pack ids. Fails if the storage cannot be listed.
+   */
+  fun listUnreadablePacks(appGroupId: String?, userHash: String?, callback: (Result<List<String>>) -> Unit)
+  /**
+   * Delete a stored pack that is broken for good. Mirrors the native
+   * `CredentialPack.removeUnreadablePack`.
+   *
+   * Only a pack that the storage lists is considered. It is read again first,
+   * and deleted only when its bytes were read but cannot be decrypted or
+   * parsed. A pack that reads now, is not listed, or whose read fails for
+   * another reason (such as a locked device) is kept.
+   *
+   * @param packId A pack id from [listUnreadablePacks]
+   * @param appGroupId Optional App Group ID (iOS only) for shared storage
+   * @param userHash Optional user hash for per-user isolation
+   * @return True if the pack was deleted. Fails if it could not be deleted.
+   */
+  fun removeUnreadablePack(packId: String, appGroupId: String?, userHash: String?, callback: (Result<Boolean>) -> Unit)
 
   companion object {
     /** The codec used by CredentialPack. */
@@ -1308,6 +1384,106 @@ interface CredentialPack {
             val appGroupIdArg = args[1] as String?
             val userHashArg = args[2] as String?
             api.loadPack(packIdArg, appGroupIdArg, userHashArg) { result: Result<CredentialOperationResult> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(CredentialPackPigeonUtils.wrapError(error))
+              } else {
+                val data = result.getOrNull()
+                reply.reply(CredentialPackPigeonUtils.wrapResult(data))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.sprucekit_mobile.CredentialPack.unloadedCredentialIds$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val packIdArg = args[0] as String
+            val wrapped: List<Any?> = try {
+              listOf(api.unloadedCredentialIds(packIdArg))
+            } catch (exception: Throwable) {
+              CredentialPackPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.sprucekit_mobile.CredentialPack.hasUnloadedCredentials$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val packIdArg = args[0] as String
+            val wrapped: List<Any?> = try {
+              listOf(api.hasUnloadedCredentials(packIdArg))
+            } catch (exception: Throwable) {
+              CredentialPackPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.sprucekit_mobile.CredentialPack.removeUnloadedCredentials$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val packIdArg = args[0] as String
+            val credentialIdsArg = args[1] as List<String>
+            val appGroupIdArg = args[2] as String?
+            val userHashArg = args[3] as String?
+            api.removeUnloadedCredentials(packIdArg, credentialIdsArg, appGroupIdArg, userHashArg) { result: Result<List<String>> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(CredentialPackPigeonUtils.wrapError(error))
+              } else {
+                val data = result.getOrNull()
+                reply.reply(CredentialPackPigeonUtils.wrapResult(data))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.sprucekit_mobile.CredentialPack.listUnreadablePacks$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val appGroupIdArg = args[0] as String?
+            val userHashArg = args[1] as String?
+            api.listUnreadablePacks(appGroupIdArg, userHashArg) { result: Result<List<String>> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(CredentialPackPigeonUtils.wrapError(error))
+              } else {
+                val data = result.getOrNull()
+                reply.reply(CredentialPackPigeonUtils.wrapResult(data))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.sprucekit_mobile.CredentialPack.removeUnreadablePack$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val packIdArg = args[0] as String
+            val appGroupIdArg = args[1] as String?
+            val userHashArg = args[2] as String?
+            api.removeUnreadablePack(packIdArg, appGroupIdArg, userHashArg) { result: Result<Boolean> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(CredentialPackPigeonUtils.wrapError(error))

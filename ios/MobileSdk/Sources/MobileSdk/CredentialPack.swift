@@ -29,7 +29,8 @@ public enum MdocInvalidationPolicy: Sendable {
 ///
 /// A pack loaded from storage remembers the ids of the credentials it could not load, and keeps
 /// them when it is saved or removes them when it is removed. `list()` shows only the loaded
-/// credentials.
+/// credentials, `unloadedCredentialIds` the others, and `removeUnloadedCredentials` drops the ones
+/// that are broken for good.
 public class CredentialPack {
     /// Document types that are registered with the system identity document provider for
     /// presentation over the Digital Credentials API.
@@ -44,28 +45,44 @@ public class CredentialPack {
 
     public let id: UUID
     private var credentials: [ParsedCredential]
-    /// Ids of the credentials in the stored pack that could not be loaded.
-    private let unloadedCredentialIds: [Uuid]
+    /// Ids of the credentials in the stored pack that could not be loaded, as found by `load`.
+    private var unloaded: [Uuid]
 
     /// Initialize an empty CredentialPack.
     public init() {
         id = UUID()
         credentials = []
-        unloadedCredentialIds = []
+        unloaded = []
     }
 
     /// Initialize a CredentialPack from existing credentials.
     public init(id: UUID, credentials: [ParsedCredential]) {
         self.id = id
         self.credentials = credentials
-        self.unloadedCredentialIds = []
+        self.unloaded = []
     }
 
     /// Initialize a loaded CredentialPack that remembers the credentials it could not load.
     init(id: UUID, credentials: [ParsedCredential], unloadedCredentialIds: [Uuid]) {
         self.id = id
         self.credentials = credentials
-        self.unloadedCredentialIds = unloadedCredentialIds
+        self.unloaded = unloadedCredentialIds
+    }
+
+    /// Ids of the credentials that are in the stored pack but could not be read or parsed when it
+    /// was loaded, without duplicates and without the ids in `list()`. Empty for a pack that was
+    /// not loaded from storage.
+    ///
+    /// A failure can be temporary (storage that is not available yet, such as a locked device) or
+    /// permanent (a corrupt or unsupported entry). Loading the pack again shows which ids still fail.
+    public var unloadedCredentialIds: [Uuid] {
+        var seen = Set(credentials.map { credential in credential.id() })
+        return unloaded.filter { credentialId in seen.insert(credentialId).inserted }
+    }
+
+    /// True when `unloadedCredentialIds` is not empty: the pack loaded only partially.
+    public var hasUnloadedCredentials: Bool {
+        !unloadedCredentialIds.isEmpty
     }
 
     /// Add a JwtVc to the CredentialPack.
@@ -641,7 +658,7 @@ public class CredentialPack {
                 }
                 // A credential that could not be loaded can't be checked for its doctype, but a
                 // registration uses the credential id as its document identifier.
-                for credentialId in self.unloadedCredentialIds {
+                for credentialId in self.unloaded {
                     let isRegistered = storedRegistrations.contains { storedRegistration in
                         storedRegistration.documentIdentifier == credentialId
                     }
@@ -657,9 +674,281 @@ public class CredentialPack {
         try await self.intoContents().remove(storageManager: storageManager, scope: scope)
     }
 
+    /// Drops credentials that are broken for good from this pack: removes their ids from the stored
+    /// pack and deletes their VdcCollection entries. The loaded credentials and the rest of the pack
+    /// are kept.
+    ///
+    /// Only the given ids that are in `unloadedCredentialIds` are considered, so the app decides what
+    /// goes, for example after asking the user. Each one is read again first, and removed only when
+    /// it is gone from the VdcCollection, or its stored bytes were read but cannot be decrypted,
+    /// decoded or parsed. An id that loads now, or whose read fails for another reason (storage that
+    /// is not available yet, such as a locked device), stays in the pack and in
+    /// `unloadedCredentialIds`: load the pack again to use a credential that loads now.
+    ///
+    /// The stored pack is read again, and only the removed ids are taken out of it. Changes to this
+    /// pack that are not saved yet, such as an added credential, stay in memory and are not
+    /// written. Another CredentialPack instance for the same stored pack that saves later writes its
+    /// own list of ids, which can put removed ids back: load the pack again after a cleanup rather
+    /// than saving an instance loaded before it.
+    ///
+    /// The stored pack is saved before the entries are deleted. Each entry is read again just before
+    /// its delete and kept if it reads now. A delete that fails, or that leaves the entry stored, is
+    /// logged. Either way the entry stays, and no pack lists it. On iOS 26, a removed credential's
+    /// identity document registration is removed too.
+    ///
+    /// The SDK does not lock the storage. Don't run this while the same pack or its credentials are
+    /// saved elsewhere (another task, or an app extension that shares the storage): the stored pack
+    /// is read and then written, so a pack saved in between loses its change.
+    ///
+    /// - Parameters:
+    ///   - credentialIds: The ids to drop, from `unloadedCredentialIds`.
+    ///   - scope: Must match the scope used at save time.
+    /// - Returns: The ids that were removed from the pack.
+    /// - Throws: `CredentialPackError.storage` if the stored pack could not be read again (or is no
+    ///   longer stored) or could not be saved. The pack is then unchanged.
+    @discardableResult
+    public func removeUnloadedCredentials(
+        storageManager: StorageManagerInterface,
+        credentialIds: [Uuid],
+        scope: String? = nil
+    ) async throws -> [Uuid] {
+        let vdcCollection = VdcCollection(engine: storageManager)
+        let requested = Set(credentialIds)
+        var removed: [Uuid] = []
+        var toDelete: [Uuid] = []
+        for credentialId in unloadedCredentialIds where requested.contains(credentialId) {
+            switch try await Self.recheck(vdcCollection: vdcCollection, credentialId: credentialId) {
+            case .missing:
+                removed.append(credentialId)
+            case .broken:
+                removed.append(credentialId)
+                toDelete.append(credentialId)
+            case .keep:
+                break
+            }
+        }
+        if removed.isEmpty { return removed }
+
+        let removedSet = Set(removed)
+        let stored = try await storedContents(storageManager: storageManager, scope: scope)
+        try await CredentialPackContents(
+            id: id,
+            credentials: stored.credentials.filter { credentialId in !removedSet.contains(credentialId) }
+        ).save(storageManager: storageManager, scope: scope)
+        unloaded.removeAll { credentialId in removedSet.contains(credentialId) }
+        for credentialId in toDelete {
+            try await Self.deleteIfStillBroken(vdcCollection: vdcCollection, credentialId: credentialId)
+        }
+        await Self.removeRegistrations(documentIdentifiers: removed)
+        return removed
+    }
+
+    /// Deletes a credential that the recheck found broken, if it still is: an entry stored again since
+    /// then is kept. The storage may return from a delete without deleting, so the delete is checked.
+    private static func deleteIfStillBroken(vdcCollection: VdcCollection, credentialId: Uuid) async throws {
+        guard try await recheck(vdcCollection: vdcCollection, credentialId: credentialId) == .broken else {
+            print("kept credential '\(credentialId)': it changed after the recheck")
+            return
+        }
+        do {
+            try await vdcCollection.delete(id: credentialId)
+        } catch {
+            try rethrowIfCancelled(error)
+            print("failed to remove credential '\(credentialId)': \(errorType(error))")
+            return
+        }
+        if try await recheck(vdcCollection: vdcCollection, credentialId: credentialId) != .missing {
+            print("credential '\(credentialId)' is still stored after removing it")
+        }
+    }
+
+    /// Reads this pack's stored contents, so that a cleanup edits what is stored.
+    private func storedContents(
+        storageManager: StorageManagerInterface,
+        scope: String?
+    ) async throws -> CredentialPackContents {
+        let stored: Data?
+        do {
+            stored = try await storageManager.get(key: CredentialPackContents.storageKey(id: id, scope: scope))
+        } catch {
+            try rethrowIfCancelled(error)
+            throw CredentialPackError.storage(reason: error)
+        }
+        guard var data = stored else {
+            throw CredentialPackError.storage(reason: CredentialPackError.notStored)
+        }
+        defer { data.zeroize() }
+        do {
+            return try CredentialPackContents(fromBytes: data)
+        } catch {
+            throw CredentialPackError.storage(reason: error)
+        }
+    }
+
+    private enum Recheck { case missing, broken, keep }
+
+    /// Reads a credential again. `broken` means the stored bytes were read and are unusable, which
+    /// reading again does not change; any other read failure may pass, so the credential is kept.
+    private static func recheck(vdcCollection: VdcCollection, credentialId: Uuid) async throws -> Recheck {
+        var credential: SpruceIDMobileSdkRs.Credential
+        do {
+            guard let stored = try await vdcCollection.get(id: credentialId) else { return .missing }
+            credential = stored
+        } catch VdcCollectionError.DeserializeFailed {
+            return .broken
+        } catch VdcCollectionError.LoadFailed(StorageManagerError.CouldNotDecryptValue) {
+            return .broken
+        } catch {
+            try rethrowIfCancelled(error)
+            return .keep
+        }
+        defer { credential.payload.zeroize() }
+        do {
+            // The parsed credential is not used, so its decoded claims are wiped at once.
+            try ParsedCredential.parseFromCredential(credential: credential).wipe()
+            return .keep
+        } catch is CredentialDecodingError {
+            return .broken
+        } catch {
+            try rethrowIfCancelled(error)
+            return .keep
+        }
+    }
+
+    /// Removes the identity document registrations of credentials that are no longer stored. A
+    /// registration uses the credential id as its document identifier.
+    private static func removeRegistrations(documentIdentifiers: [Uuid]) async {
+        #if canImport(IdentityDocumentServices)
+        if #available(iOS 26.0, *) {
+            let store = IdentityDocumentProviderRegistrationStore()
+            do {
+                let registered = Set(try await store.registrations.map { registration in
+                    registration.documentIdentifier
+                })
+                for documentIdentifier in documentIdentifiers where registered.contains(documentIdentifier) {
+                    try await store.removeRegistration(forDocumentIdentifier: documentIdentifier)
+                }
+            } catch {
+                print("Failed to remove document from document store: \(error)")
+            }
+        }
+        #endif
+    }
+
+    /// Lists the ids of the stored packs under the given scope that cannot be read or parsed: the
+    /// packs that `CredentialPackContents.list` and `loadAll` skip. An id is the part of the storage
+    /// key after the pack prefix, normally the pack's UUID.
+    ///
+    /// A pack can fail for a while (storage that is not available yet, such as a locked device) or
+    /// for good. See `removeUnreadablePack` to delete one that is broken for good.
+    ///
+    /// - Throws: `CredentialPackError.listing` if the storage cannot be listed.
+    public static func listUnreadablePacks(
+        storageManager: StorageManagerInterface,
+        scope: String? = nil
+    ) async throws -> [String] {
+        let prefix = CredentialPackContents.storagePrefix(scope: scope)
+        let files: [Key]
+        do {
+            files = try await storageManager.list()
+        } catch {
+            try rethrowIfCancelled(error)
+            throw CredentialPackError.listing(reason: error)
+        }
+        var unreadable: [String] = []
+        for file in files where CredentialPackContents.matches(key: file, prefix: prefix, scope: scope) {
+            if case .unreadable = try await readPack(storageManager: storageManager, key: file) {
+                unreadable.append(String(file.dropFirst(prefix.count)))
+            }
+        }
+        return unreadable
+    }
+
+    /// Deletes a stored pack file under the given scope that is broken for good.
+    ///
+    /// Only a pack that the storage lists under the scope is considered. It is read again first, and
+    /// deleted only when its bytes were read but cannot be decrypted or parsed. A pack that reads
+    /// now, is not listed, or whose read fails for another reason (storage that is not available
+    /// yet, such as a locked device) is kept. The credentials the pack listed cannot be known, so
+    /// their VdcCollection entries stay.
+    ///
+    /// - Parameters:
+    ///   - packId: An id from `listUnreadablePacks`.
+    ///   - scope: Must match the scope used at save time.
+    /// - Returns: True if the pack file was deleted.
+    /// - Throws: `CredentialPackError.listing` if the storage cannot be listed, and
+    ///   `CredentialPackError.removing` if the pack file could not be deleted or is still listed
+    ///   after the delete.
+    @discardableResult
+    public static func removeUnreadablePack(
+        storageManager: StorageManagerInterface,
+        packId: String,
+        scope: String? = nil
+    ) async throws -> Bool {
+        let key = CredentialPackContents.storagePrefix(scope: scope) + packId
+        guard try await isListed(storageManager: storageManager, key: key) else { return false }
+        guard case .unreadable(broken: true) = try await readPack(storageManager: storageManager, key: key)
+        else { return false }
+        do {
+            try await storageManager.remove(key: key)
+        } catch {
+            try rethrowIfCancelled(error)
+            throw CredentialPackError.removing(reason: error)
+        }
+        // A storage can return from `remove` without deleting (the bundled one ignores delete
+        // errors), so the delete is checked.
+        let stillListed: Bool
+        do {
+            stillListed = try await isListed(storageManager: storageManager, key: key)
+        } catch CredentialPackError.listing(let reason) {
+            throw CredentialPackError.removing(reason: reason)
+        }
+        if stillListed {
+            throw CredentialPackError.removing(reason: CredentialPackError.stillStored)
+        }
+        return true
+    }
+
+    private static func isListed(storageManager: StorageManagerInterface, key: Key) async throws -> Bool {
+        do {
+            return try await storageManager.list().contains(key)
+        } catch {
+            try rethrowIfCancelled(error)
+            throw CredentialPackError.listing(reason: error)
+        }
+    }
+
+    private enum PackRead {
+        case readable, missing
+        /// `broken`: the bytes were read and cannot be decrypted or parsed.
+        case unreadable(broken: Bool)
+    }
+
+    private static func readPack(storageManager: StorageManagerInterface, key: Key) async throws -> PackRead {
+        var data: Data
+        do {
+            guard let stored = try await storageManager.get(key: key) else { return .missing }
+            data = stored
+        } catch StorageManagerError.CouldNotDecryptValue {
+            return .unreadable(broken: true)
+        } catch {
+            try rethrowIfCancelled(error)
+            return .unreadable(broken: false)
+        }
+        defer { data.zeroize() }
+        do {
+            _ = try CredentialPackContents(fromBytes: data)
+            return .readable
+        } catch {
+            return .unreadable(broken: true)
+        }
+    }
+
     /// Loads all CredentialPacks from the StorageManager.
     ///
-    /// A pack that fails to load is logged and skipped, so one bad pack does not hide the others.
+    /// A pack that fails to load is logged and skipped, so one bad pack does not hide the others;
+    /// `listUnreadablePacks` lists them. A pack that loads with some credentials missing reports them
+    /// in `unloadedCredentialIds`.
     ///
     /// - Parameter scope: When non-nil, returns only packs saved under this scope.
     public static func loadAll(storageManager: StorageManagerInterface, scope: String? = nil)
@@ -721,7 +1010,7 @@ public class CredentialPack {
         var seen = Set<Uuid>()
         return CredentialPackContents(
             id: self.id,
-            credentials: (self.credentials.map { credential in credential.id() } + self.unloadedCredentialIds)
+            credentials: (self.credentials.map { credential in credential.id() } + self.unloaded)
                 .filter { credentialId in seen.insert(credentialId).inserted }
         )
     }
@@ -895,7 +1184,7 @@ public struct CredentialPackContents {
     /// Prefix match with legacy-mode exclusion of scoped keys.
     /// When scope is nil we want only "CredentialPack:..." and must reject "user-X-CredentialPack:..."
     /// since the latter also contains the base prefix as a substring.
-    private static func matches(key: String, prefix: String, scope: String?) -> Bool {
+    static func matches(key: String, prefix: String, scope: String?) -> Bool {
         guard key.hasPrefix(prefix) else { return false }
         if scope == nil {
             return !key.hasPrefix("user-")
@@ -1066,6 +1355,10 @@ enum CredentialPackError: Error, Sendable {
     case credentialParsing(reason: String)
     /// Failed to add identity document to store
     case idService(reason: Error)
+    /// The CredentialPack is not in storage.
+    case notStored
+    /// The CredentialPack is still in storage after it was removed.
+    case stillStored
 }
 
 public enum CredentialStatusList: String {

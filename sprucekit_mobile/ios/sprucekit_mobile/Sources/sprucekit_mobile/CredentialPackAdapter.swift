@@ -439,6 +439,86 @@ class CredentialPackAdapter: CredentialPack {
         }
     }
 
+    func unloadedCredentialIds(packId: String) throws -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return packs[packId]?.unloadedCredentialIds ?? []
+    }
+
+    func hasUnloadedCredentials(packId: String) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return packs[packId]?.hasUnloadedCredentials ?? false
+    }
+
+    func removeUnloadedCredentials(
+        packId: String,
+        credentialIds: [String],
+        appGroupId: String?,
+        userHash: String?,
+        completion: @escaping (Result<[String], any Error>) -> Void
+    ) {
+        Task {
+            lock.lock()
+            let pack = packs[packId]
+            lock.unlock()
+            guard let pack else {
+                completion(.failure(CredentialPackPigeonError(
+                    code: "not-found",
+                    message: "Pack not found: \(packId)",
+                    details: nil
+                )))
+                return
+            }
+            do {
+                let removed = try await pack.removeUnloadedCredentials(
+                    storageManager: StorageManager(appGroupId: appGroupId),
+                    credentialIds: credentialIds,
+                    scope: userHash
+                )
+                completion(.success(removed))
+            } catch {
+                completion(.failure(error))
+            }
+        }
+    }
+
+    func listUnreadablePacks(
+        appGroupId: String?,
+        userHash: String?,
+        completion: @escaping (Result<[String], any Error>) -> Void
+    ) {
+        Task {
+            do {
+                completion(.success(try await SpruceIDMobileSdk.CredentialPack.listUnreadablePacks(
+                    storageManager: StorageManager(appGroupId: appGroupId),
+                    scope: userHash
+                )))
+            } catch {
+                completion(.failure(error))
+            }
+        }
+    }
+
+    func removeUnreadablePack(
+        packId: String,
+        appGroupId: String?,
+        userHash: String?,
+        completion: @escaping (Result<Bool, any Error>) -> Void
+    ) {
+        Task {
+            do {
+                completion(.success(try await SpruceIDMobileSdk.CredentialPack.removeUnreadablePack(
+                    storageManager: StorageManager(appGroupId: appGroupId),
+                    packId: packId,
+                    scope: userHash
+                )))
+            } catch {
+                completion(.failure(error))
+            }
+        }
+    }
+
     // MARK: - Internal methods for other adapters
 
     /// Get native ParsedCredential objects for use by other adapters

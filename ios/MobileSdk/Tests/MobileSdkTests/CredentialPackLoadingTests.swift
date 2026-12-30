@@ -13,6 +13,9 @@ private final class FakeStorageManager: StorageManagerInterface, @unchecked Send
     private var values: [Key: Value] = [:]
     private var getErrors: [Key: Error] = [:]
     private var listError: Error?
+    private var removeIgnored = false
+    private var gotKeys: [Key] = []
+    private var addHook: ((Key) -> Void)?
 
     private func sync<T>(_ body: () throws -> T) rethrows -> T {
         lock.lock()
@@ -21,16 +24,26 @@ private final class FakeStorageManager: StorageManagerInterface, @unchecked Send
     }
 
     func add(key: Key, value: Value) async throws {
-        sync {
+        try sync {
+            if let storedAddError {
+                throw storedAddError
+            }
             if values[key] == nil {
                 keys.append(key)
             }
             values[key] = value
         }
+        sync { addHook }?(key)
+    }
+
+    /// Calls `hook` after each `add`, to change the storage between two steps of an operation.
+    func afterAdd(_ hook: @escaping (Key) -> Void) {
+        sync { addHook = hook }
     }
 
     func get(key: Key) async throws -> Value? {
         try sync {
+            gotKeys.append(key)
             if let error = getErrors[key] {
                 throw error
             }
@@ -49,9 +62,25 @@ private final class FakeStorageManager: StorageManagerInterface, @unchecked Send
 
     func remove(key: Key) async throws {
         sync {
+            if removeIgnored { return }
             keys.removeAll { $0 == key }
             values[key] = nil
         }
+    }
+
+    /// Makes `remove` return without removing, as a storage whose delete fails quietly.
+    func ignoreRemove() {
+        sync { removeIgnored = true }
+    }
+
+    /// Stores `value` under `key` without listing it.
+    func addUnlisted(key: Key, value: Value) {
+        sync { values[key] = value }
+    }
+
+    /// The keys `get` was called with, in order.
+    var gets: [Key] {
+        sync { gotKeys }
     }
 
     /// Lists `key`, but makes `get` throw `error` for it.
@@ -63,9 +92,25 @@ private final class FakeStorageManager: StorageManagerInterface, @unchecked Send
     }
 
     /// Makes `get` throw for a key that is already stored, without changing what is listed.
-    func failGet(key: Key) {
-        sync { getErrors[key] = InjectedError() }
+    func failGet(key: Key, error: Error = InjectedError()) {
+        sync { getErrors[key] = error }
     }
+
+    /// Makes `get` read a key normally again.
+    func restoreGet(key: Key) {
+        sync { getErrors[key] = nil }
+    }
+
+    func value(key: Key) -> Value? {
+        sync { values[key] }
+    }
+
+    /// Makes `add` throw.
+    var addError: Error? {
+        get { sync { storedAddError } }
+        set { sync { storedAddError = newValue } }
+    }
+    private var storedAddError: Error?
 
     func contains(key: Key) -> Bool {
         sync { keys.contains(key) }
@@ -353,6 +398,331 @@ final class CredentialPackLoadingTests: XCTestCase {
         // Only the loaded credential is written to the VdcCollection.
         XCTAssertTrue(storage.contains(key: credentialKey(good.id())))
         XCTAssertFalse(storage.contains(key: credentialKey(unloaded)))
+    }
+
+    // MARK: - Partial loads and cleanup
+
+    /// A pack listing a good credential, one whose read fails without reading the bytes
+    /// (`throwing`, as a locked device), one that does not parse, one whose stored bytes do not
+    /// decode, and one whose stored value cannot be decrypted.
+    private struct PartialPack {
+        let stored: StoredPack
+        let garbled: Uuid
+        let undecryptable: Uuid
+    }
+
+    private func savePartialPack(_ storage: FakeStorageManager) async throws -> PartialPack {
+        let stored = try await savePackWithBadCredentials(storage)
+        let garbled = UUID().uuidString
+        try await storage.add(key: credentialKey(garbled), value: Data("not cbor".utf8))
+        let undecryptable = UUID().uuidString
+        try await storage.add(key: credentialKey(undecryptable), value: Data("sealed".utf8))
+        storage.failGet(key: credentialKey(undecryptable), error: StorageManagerError.CouldNotDecryptValue)
+        let contents = try await CredentialPackContents.list(storageManager: storage, scope: "alice")
+        let ids = try XCTUnwrap(contents.first).credentials + [garbled, undecryptable]
+        try await CredentialPackContents(id: stored.pack, credentials: ids)
+            .save(storageManager: storage, scope: "alice")
+        return PartialPack(stored: stored, garbled: garbled, undecryptable: undecryptable)
+    }
+
+    private func load(_ storage: FakeStorageManager, _ pack: UUID) async throws -> CredentialPack {
+        let loaded = try await CredentialPack.load(storageManager: storage, id: pack, scope: "alice")
+        return try XCTUnwrap(loaded)
+    }
+
+    func testPartiallyLoadedPackReportsUnloadedCredentials() async throws {
+        let storage = FakeStorageManager()
+        let partial = try await savePartialPack(storage)
+        let stored = partial.stored
+
+        let pack = try await load(storage, stored.pack)
+
+        XCTAssertEqual(pack.list().map { $0.id() }, [stored.good])
+        XCTAssertTrue(pack.hasUnloadedCredentials)
+        XCTAssertEqual(
+            pack.unloadedCredentialIds,
+            [stored.throwing, stored.unparseable, partial.garbled, partial.undecryptable]
+        )
+        let all = try await CredentialPack.loadAll(storageManager: storage, scope: "alice")
+        XCTAssertEqual(all.first?.unloadedCredentialIds, pack.unloadedCredentialIds)
+    }
+
+    func testUnloadedCredentialIdsHaveNoDuplicatesAndNoLoadedIds() throws {
+        let good = ParsedCredential.newJwtVcJson(jwtVc: try JwtVc.newFromCompactJws(jws: jwtVc))
+        let other = UUID().uuidString
+        let pack = CredentialPack(id: UUID(), credentials: [good], unloadedCredentialIds: [other, good.id(), other])
+
+        XCTAssertEqual(pack.unloadedCredentialIds, [other])
+        XCTAssertFalse(CredentialPack().hasUnloadedCredentials)
+        XCTAssertFalse(CredentialPack(id: UUID(), credentials: [good]).hasUnloadedCredentials)
+    }
+
+    func testRemoveUnloadedCredentialsDropsBrokenOnesAndKeepsTheRest() async throws {
+        let storage = FakeStorageManager()
+        let partial = try await savePartialPack(storage)
+        let stored = partial.stored
+        let pack = try await load(storage, stored.pack)
+        let before = try await CredentialPackContents.list(storageManager: storage, scope: "alice")
+        let storedIds = try XCTUnwrap(before.first).credentials
+
+        let removed = try await pack.removeUnloadedCredentials(
+            storageManager: storage,
+            credentialIds: pack.unloadedCredentialIds,
+            scope: "alice"
+        )
+
+        // A read that fails without reading the stored bytes may pass later, so it is kept.
+        XCTAssertEqual(removed, [stored.unparseable, partial.garbled, partial.undecryptable])
+        XCTAssertEqual(pack.unloadedCredentialIds, [stored.throwing])
+        for credential in removed {
+            XCTAssertFalse(storage.contains(key: credentialKey(credential)), "credential '\(credential)' not removed")
+        }
+        XCTAssertTrue(storage.contains(key: credentialKey(stored.good)))
+        XCTAssertTrue(storage.contains(key: credentialKey(stored.throwing)))
+        let contents = try await CredentialPackContents.list(storageManager: storage, scope: "alice")
+        // Only the removed ids leave the stored pack. The id with no entry at all was never in
+        // unloadedCredentialIds, so it stays, and a load drops it as before.
+        XCTAssertEqual(contents.first?.credentials, storedIds.filter { !removed.contains($0) })
+        XCTAssertEqual(Array(storedIds.filter { !removed.contains($0) }.dropFirst()), [stored.good, stored.throwing])
+
+        // Once the storage is available, a reload shows a clean pack.
+        storage.restoreGet(key: credentialKey(stored.throwing))
+        let reloaded = try await load(storage, stored.pack)
+        XCTAssertEqual(
+            reloaded.list().map { $0.id().lowercased() },
+            [stored.good, stored.throwing].map { $0.lowercased() }
+        )
+        XCTAssertFalse(reloaded.hasUnloadedCredentials)
+    }
+
+    func testRemoveUnloadedCredentialsOnlyTouchesRequestedUnloadedIds() async throws {
+        let storage = FakeStorageManager()
+        let partial = try await savePartialPack(storage)
+        let stored = partial.stored
+        let pack = try await load(storage, stored.pack)
+        let key = CredentialPackContents.storageKey(id: stored.pack, scope: "alice")
+        let saved = storage.value(key: key)
+
+        let none = try await pack.removeUnloadedCredentials(
+            storageManager: storage,
+            credentialIds: [stored.good, UUID().uuidString],
+            scope: "alice"
+        )
+        XCTAssertEqual(none, [])
+        XCTAssertEqual(storage.value(key: key), saved)
+        XCTAssertTrue(storage.contains(key: credentialKey(stored.good)))
+
+        let one = try await pack.removeUnloadedCredentials(
+            storageManager: storage,
+            credentialIds: [partial.garbled],
+            scope: "alice"
+        )
+        XCTAssertEqual(one, [partial.garbled])
+        XCTAssertEqual(pack.unloadedCredentialIds, [stored.throwing, stored.unparseable, partial.undecryptable])
+    }
+
+    func testRemoveUnloadedCredentialsKeepsOneThatLoadsNow() async throws {
+        let storage = FakeStorageManager()
+        let partial = try await savePartialPack(storage)
+        let stored = partial.stored
+        let pack = try await load(storage, stored.pack)
+        storage.restoreGet(key: credentialKey(stored.throwing))
+
+        let removed = try await pack.removeUnloadedCredentials(
+            storageManager: storage,
+            credentialIds: [stored.throwing],
+            scope: "alice"
+        )
+
+        XCTAssertEqual(removed, [])
+        XCTAssertTrue(pack.unloadedCredentialIds.contains(stored.throwing))
+        XCTAssertTrue(storage.contains(key: credentialKey(stored.throwing)))
+    }
+
+    func testRemoveUnloadedCredentialsLeavesPackUnchangedWhenSaveFails() async throws {
+        let storage = FakeStorageManager()
+        let partial = try await savePartialPack(storage)
+        let pack = try await load(storage, partial.stored.pack)
+        let before = pack.unloadedCredentialIds
+        storage.addError = FakeStorageManager.InjectedError()
+
+        do {
+            try await pack.removeUnloadedCredentials(storageManager: storage, credentialIds: before, scope: "alice")
+            XCTFail("expected removeUnloadedCredentials to throw")
+        } catch CredentialPackError.storage {
+            // Expected.
+        }
+
+        XCTAssertEqual(pack.unloadedCredentialIds, before)
+        XCTAssertTrue(storage.contains(key: credentialKey(partial.garbled)))
+    }
+
+    func testUnreadablePacksAreListedAndOnlyBrokenOnesRemoved() async throws {
+        let storage = FakeStorageManager()
+        let good = try await savePack(storage)
+        let notJson = UUID()
+        try await storage.add(
+            key: CredentialPackContents.storageKey(id: notJson, scope: nil),
+            value: Data("not json".utf8)
+        )
+        let undecryptable = UUID()
+        storage.addFailingGet(
+            key: CredentialPackContents.storageKey(id: undecryptable, scope: nil),
+            error: StorageManagerError.CouldNotDecryptValue
+        )
+        let unavailable = UUID()
+        storage.addFailingGet(key: CredentialPackContents.storageKey(id: unavailable, scope: nil))
+        try await storage.add(key: key(scope: "alice"), value: Data("not json".utf8))
+
+        let unreadable = try await CredentialPack.listUnreadablePacks(storageManager: storage)
+        XCTAssertEqual(unreadable, [notJson, undecryptable, unavailable].map(\.uuidString))
+        let aliceUnreadable = try await CredentialPack.listUnreadablePacks(storageManager: storage, scope: "alice")
+        XCTAssertEqual(aliceUnreadable.count, 1)
+
+        var removed = try await CredentialPack.removeUnreadablePack(storageManager: storage, packId: notJson.uuidString)
+        XCTAssertTrue(removed)
+        XCTAssertFalse(storage.contains(key: CredentialPackContents.storageKey(id: notJson, scope: nil)))
+        removed = try await CredentialPack.removeUnreadablePack(storageManager: storage, packId: unavailable.uuidString)
+        XCTAssertFalse(removed)
+        removed = try await CredentialPack.removeUnreadablePack(storageManager: storage, packId: good.uuidString)
+        XCTAssertFalse(removed)
+        removed = try await CredentialPack.removeUnreadablePack(storageManager: storage, packId: UUID().uuidString)
+        XCTAssertFalse(removed)
+        removed = try await CredentialPack.removeUnreadablePack(
+            storageManager: storage,
+            packId: undecryptable.uuidString
+        )
+        XCTAssertTrue(removed)
+
+        let remaining = try await CredentialPack.listUnreadablePacks(storageManager: storage)
+        XCTAssertEqual(remaining, [unavailable.uuidString])
+        let packs = try await CredentialPack.loadAll(storageManager: storage)
+        XCTAssertEqual(packs.map(\.id), [good])
+    }
+
+    func testRemoveUnloadedCredentialsDoesNotStoreUnsavedChanges() async throws {
+        let storage = FakeStorageManager()
+        let partial = try await savePartialPack(storage)
+        let stored = partial.stored
+        let key = CredentialPackContents.storageKey(id: stored.pack, scope: "alice")
+        let listed = try await CredentialPackContents.list(storageManager: storage, scope: "alice")
+        let ids = try XCTUnwrap(listed.first).credentials
+        let pack = try await load(storage, stored.pack)
+        let unsaved = try XCTUnwrap(pack.addJwtVc(jwtVc: try JwtVc.newFromCompactJws(jws: jwtVc)).last).id()
+
+        try await pack.removeUnloadedCredentials(
+            storageManager: storage,
+            credentialIds: [partial.garbled],
+            scope: "alice"
+        )
+
+        // The stored pack loses the removed id only: it does not list a credential that was never saved.
+        let saved = try CredentialPackContents(fromBytes: try XCTUnwrap(storage.value(key: key)))
+        XCTAssertEqual(saved.credentials, ids.filter { $0 != partial.garbled })
+        XCTAssertFalse(storage.contains(key: credentialKey(unsaved)))
+        let reloaded = try await load(storage, stored.pack)
+        XCTAssertEqual(reloaded.list().map { $0.id() }, [stored.good])
+        // The pack in memory keeps its unsaved credential.
+        XCTAssertEqual(pack.list().map { $0.id() }, [stored.good, unsaved])
+    }
+
+    func testRemoveUnloadedCredentialsKeepsIdsSavedSinceTheLoad() async throws {
+        let storage = FakeStorageManager()
+        let partial = try await savePartialPack(storage)
+        let stored = partial.stored
+        let key = CredentialPackContents.storageKey(id: stored.pack, scope: "alice")
+        let pack = try await load(storage, stored.pack)
+        let listed = try await CredentialPackContents.list(storageManager: storage, scope: "alice")
+        let ids = try XCTUnwrap(listed.first).credentials
+        let savedLater = UUID().uuidString
+        try await CredentialPackContents(id: stored.pack, credentials: ids + [savedLater])
+            .save(storageManager: storage, scope: "alice")
+
+        try await pack.removeUnloadedCredentials(
+            storageManager: storage,
+            credentialIds: [partial.garbled],
+            scope: "alice"
+        )
+
+        let saved = try CredentialPackContents(fromBytes: try XCTUnwrap(storage.value(key: key)))
+        XCTAssertEqual(saved.credentials, ids.filter { $0 != partial.garbled } + [savedLater])
+    }
+
+    func testRemoveUnloadedCredentialsThrowsWhenThePackIsNoLongerStored() async throws {
+        let storage = FakeStorageManager()
+        let partial = try await savePartialPack(storage)
+        let key = CredentialPackContents.storageKey(id: partial.stored.pack, scope: "alice")
+        let pack = try await load(storage, partial.stored.pack)
+        let before = pack.unloadedCredentialIds
+        try await storage.remove(key: key)
+
+        do {
+            try await pack.removeUnloadedCredentials(storageManager: storage, credentialIds: before, scope: "alice")
+            XCTFail("expected removeUnloadedCredentials to throw")
+        } catch CredentialPackError.storage {
+            // Expected.
+        }
+
+        XCTAssertNil(storage.value(key: key))
+        XCTAssertEqual(pack.unloadedCredentialIds, before)
+        XCTAssertTrue(storage.contains(key: credentialKey(partial.garbled)))
+    }
+
+    func testRemoveUnloadedCredentialsKeepsACredentialStoredAgainBeforeTheDelete() async throws {
+        let storage = FakeStorageManager()
+        let partial = try await savePartialPack(storage)
+        let pack = try await load(storage, partial.stored.pack)
+        let other = FakeStorageManager()
+        try await VdcCollection(engine: other).add(
+            credential: Credential(
+                id: partial.garbled,
+                format: .jwtVcJson,
+                type: "VehicleTitleCredential",
+                payload: Data(jwtVc.utf8),
+                keyAlias: nil
+            )
+        )
+        let good = try XCTUnwrap(other.value(key: credentialKey(partial.garbled)))
+        // A good credential is stored under the broken id while the cleanup saves the pack.
+        storage.afterAdd { _ in storage.addUnlisted(key: self.credentialKey(partial.garbled), value: good) }
+
+        try await pack.removeUnloadedCredentials(
+            storageManager: storage,
+            credentialIds: [partial.garbled],
+            scope: "alice"
+        )
+
+        XCTAssertEqual(storage.value(key: credentialKey(partial.garbled)), good)
+    }
+
+    func testRemoveUnreadablePackOnlyReadsListedPacks() async throws {
+        let storage = FakeStorageManager()
+        let bad = UUID()
+        try await storage.add(key: CredentialPackContents.storageKey(id: bad, scope: nil), value: Data("not json".utf8))
+        let packId = "\(bad.uuidString)/../\(bad.uuidString)"
+        let unlisted = CredentialPackContents.storagePrefix(scope: nil) + packId
+        storage.addUnlisted(key: unlisted, value: Data("not json".utf8))
+
+        let removedUnlisted = try await CredentialPack.removeUnreadablePack(storageManager: storage, packId: packId)
+        XCTAssertFalse(removedUnlisted)
+        XCTAssertNotNil(storage.value(key: unlisted))
+        XCTAssertFalse(storage.gets.contains(unlisted))
+        let removed = try await CredentialPack.removeUnreadablePack(storageManager: storage, packId: bad.uuidString)
+        XCTAssertTrue(removed)
+    }
+
+    func testRemoveUnreadablePackThrowsWhenThePackIsStillStored() async throws {
+        let storage = FakeStorageManager()
+        let bad = UUID()
+        try await storage.add(key: CredentialPackContents.storageKey(id: bad, scope: nil), value: Data("not json".utf8))
+        storage.ignoreRemove()
+
+        do {
+            try await CredentialPack.removeUnreadablePack(storageManager: storage, packId: bad.uuidString)
+            XCTFail("expected removeUnreadablePack to throw")
+        } catch CredentialPackError.removing {
+            // Expected.
+        }
     }
 
     // MARK: - Cancellation
