@@ -207,19 +207,6 @@ class TransportBleCentralClient(
             }
         }
 
-        /**
-         * Setting up device name for easier identification after connection - too large to be in
-         * advertisement data.
-         */
-        try {
-            if (bluetoothAdapter.name != null) {
-                bluetoothAdapter.name = "mDL $application Device"
-            }
-        } catch (error: SecurityException) {
-            logger.e("${error.message}")
-            bluetoothAdapter.name = stateMachine.getAdapterName()
-        }
-
         gattClient = GattClient(
             gattClientCallback, serviceUUID, isReader
         )

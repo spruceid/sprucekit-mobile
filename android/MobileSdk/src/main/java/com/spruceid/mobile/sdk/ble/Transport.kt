@@ -183,8 +183,8 @@ class Transport(
      * dropped, after an error, and while [initialize] is still running (the transport is then
      * released as soon as it started). Only the first call does anything.
      *
-     * The state machine is shared by every transport of the same type. It is changed, and the
-     * adapter name restored, only if no other transport started on it since this one.
+     * The state machine is shared by every transport of the same type. It is changed only if no
+     * other transport started on it since this one.
      */
     fun terminate() {
         val started = synchronized(lifecycleLock) {
@@ -197,7 +197,6 @@ class Transport(
         }
         logger.i("Terminating transport")
 
-        // Also restores the adapter name, from any state.
         started?.let { stateMachine.transitionToIf(it, BleConnectionStateMachine.State.DISCONNECTING) }
         transportBLE.terminate()
         started?.let {

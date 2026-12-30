@@ -146,9 +146,8 @@ class BleConnectionStateMachine private constructor() {
         }
     }
 
-    /**
-     * Get the stored Context
-     */
+    /** The Bluetooth name of this device when [start] was called. */
+    @Deprecated("The SDK does not change the Bluetooth name. Read it from the BluetoothAdapter.")
     fun getAdapterName(): String {
         synchronized(stateLock) {
             return _originalAdapterName
@@ -178,15 +177,6 @@ class BleConnectionStateMachine private constructor() {
             val current = _connectionState.value.state
             logger.i("Transitioning from $current to ${newState.name}")
             val allowedTransitions = validTransitions[current] ?: emptySet()
-            if (newState == State.ERROR || newState == State.DISCONNECTING) {
-                try {
-                    _bluetoothManager!!.adapter.name = _originalAdapterName
-                } catch (error: SecurityException) {
-                    logger.e(
-                        "Unable to return adapter's name to previous name. $error"
-                    )
-                }
-            }
 
             if (newState in allowedTransitions) {
                 _connectionState.value = ConnectionState(

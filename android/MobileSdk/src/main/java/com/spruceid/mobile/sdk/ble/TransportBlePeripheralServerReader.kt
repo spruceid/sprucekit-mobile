@@ -14,7 +14,6 @@
 package com.spruceid.mobile.sdk.ble
 
 import android.Manifest
-import android.bluetooth.BluetoothAdapter
 import android.bluetooth.le.AdvertiseSettings
 import android.content.Context
 import android.util.Log
@@ -35,9 +34,6 @@ class TransportBlePeripheralServerReader(
     private val logger = BleLogger.getInstance("TransportBlePeripheralServerReader")
     private val sessionEnd = ReaderSessionEnd(BleSessionEmitter(callback))
     // Lazy initialization to avoid accessing state machine before it's started
-    private val bluetoothAdapter: BluetoothAdapter by lazy {
-        stateMachine.getBluetoothManager().adapter
-    }
     private lateinit var blePeripheral: BlePeripheral
     private lateinit var gattServer: GattServer
     private lateinit var identValue: ByteArray
@@ -163,17 +159,6 @@ class TransportBlePeripheralServerReader(
             override fun onState(state: String) {
                 callback?.update(mapOf(Pair("state", state)))
             }
-        }
-
-        /**
-         * Setting up device name for easier identification after connection - too large to be in
-         * advertisement data.
-         */
-        try {
-            logger.d("try new name")
-            bluetoothAdapter.name = "mDL $application Device"
-        } catch (error: SecurityException) {
-            logger.e(error.toString())
         }
 
         logger.d("GattServer")
