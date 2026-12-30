@@ -66,10 +66,17 @@ struct HandleMdocOID4VPView: View {
                 handler = handlerRef
                 request = try await handlerRef.processRequest(url: url)
 
-                if credentials.count > 1 {
+                let matches = request!.matches()
+                if matches.isEmpty {
+                    err = MdocOID4VPError(
+                        title: "No matching credential(s)",
+                        details:
+                            "There are no credentials in your wallet that match the verification request you have scanned"
+                    )
+                    state = .err
+                } else if credentials.count > 1 {
                     state = .selectCredential
                 } else {
-                    let matches = request!.matches()
                     selectedMatch = matches[0]
                     state = .selectiveDisclosure
                 }

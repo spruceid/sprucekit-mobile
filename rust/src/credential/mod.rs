@@ -650,13 +650,19 @@ impl ParsedCredential {
 
         if let ParsedCredentialInner::MsoMdoc(mdoc) = &self.inner {
             return credential_query.select_claims(|claim| {
-                let has = claim
+                let value = claim
                     .mdoc_path()
-                    .map(|(namespace, element)| mdoc.has_element(namespace, element));
-                if !matches!(has, Ok(true)) {
-                    log::debug!("credential {id} lacks claim {:?}: {has:?}", claim.path());
+                    .map(|(namespace, element)| mdoc.element_value(namespace, element));
+                let satisfied = matches!(value, Ok(Some(value))
+                    if claim.matches_values(|expected| expected.matches_cbor(value)));
+                if !satisfied {
+                    log::debug!(
+                        "credential {id} does not satisfy claim {:?}, element present: {:?}",
+                        claim.path(),
+                        value.map(|value| value.is_some())
+                    );
                 }
-                matches!(has, Ok(true))
+                satisfied
             });
         }
 

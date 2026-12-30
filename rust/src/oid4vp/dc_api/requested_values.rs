@@ -8,8 +8,8 @@ use uuid::Uuid;
 use crate::{
     credential::mdoc::Mdoc,
     oid4vp::iso_18013_7::requested_values::{
-        calculate_age_over_mapping, cbor_to_string, FieldId180137, FieldMap, RequestMatch180137,
-        RequestedField180137,
+        calculate_age_over_mapping, cbor_to_string, ensure_requested_values, FieldId180137,
+        FieldMap, RequestMatch180137, RequestedField180137,
     },
 };
 
@@ -65,6 +65,8 @@ pub fn find_match(query: &DcqlCredentialQuery, credential: &Mdoc) -> Result<Requ
             )
         })
         .collect();
+
+    ensure_requested_values(query, &elements_map, &field_map)?;
 
     let mut requested_fields = BTreeMap::new();
     let mut missing_fields = BTreeMap::new();
