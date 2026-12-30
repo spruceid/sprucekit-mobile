@@ -66,8 +66,9 @@ class TransportBleCentralClient(
     // Forwards session events to the host delegate (see BleSessionEmitter).
     private val emitter = BleSessionEmitter(callback)
 
-    // Reader role only: reports the holder ending the session before its response.
-    private val sessionEnd = ReaderSessionEnd(emitter)
+    // Reports the end of the session, once.
+    private val sessionEnd =
+        CentralSessionEnd(emitter, isReader, callback as? CentralLinkListener)
 
     private lateinit var gattClient: GattClient
     private lateinit var identValue: ByteArray
@@ -112,11 +113,9 @@ class TransportBleCentralClient(
         val gattClientCallback: GattClientCallback = object : GattClientCallback() {
             override fun onPeerConnected() {
                 logger.d("Peer Connected")
+                sessionEnd.peerConnected()
                 emitter.connected()
 
-                if (isReader) {
-                    sessionEnd.holderConnected()
-                }
                 // Reader as Central: Send the mDL request to Holder after connection
                 if (isReader && requestData != null) {
                     logger.d("Sending mDL request: ${requestData!!.size} bytes")
@@ -128,11 +127,14 @@ class TransportBleCentralClient(
                 logger.d("Peer Disconnected")
                 // Transition to disconnected state
                 stateMachine.transitionTo(BleConnectionStateMachine.State.DISCONNECTED)
-                emitter.disconnected()
                 gattClient.disconnect()
-                if (isReader) {
-                    sessionEnd.holderEnded()
-                }
+                sessionEnd.peerEnded()
+            }
+
+            override fun onError(error: Throwable) {
+                logger.e("GATT error: ${error.javaClass.name}")
+                gattClient.disconnect()
+                sessionEnd.failed()
             }
 
             override fun onMessageSendProgress(progress: Int, max: Int) {
@@ -143,6 +145,7 @@ class TransportBleCentralClient(
                 if (BleSessionUpdates.isComplete(progress, max)) {
                     // Only send success callback for Holder role, Reader waits for mDL response
                     if (!isReader) {
+                        sessionEnd.finished()
                         emitter.success()
                     } else {
                         logger.d("mDL request sent successfully")
@@ -160,7 +163,7 @@ class TransportBleCentralClient(
                     if (isReader) {
                         // Reader mode: Forward the mDL response to the application
                         logger.d("Received mDL response: ${data.size} bytes")
-                        sessionEnd.responseReceived()
+                        sessionEnd.finished()
                         emitter.mdl(data)
                     } else {
                         // Holder mode: Process the request data
@@ -179,6 +182,7 @@ class TransportBleCentralClient(
                     logger.e("Error handling message: ${e.javaClass.name}")
                     // Transition to error state on exception
                     stateMachine.transitionTo(BleConnectionStateMachine.State.ERROR, e.message)
+                    sessionEnd.finished()
                     emitter.error(e)
                 } catch (e: RequestException) {
                     logger.e("Error handling request: ${e.javaClass.name}")
@@ -193,9 +197,7 @@ class TransportBleCentralClient(
                 )
 
                 gattClient.disconnect()
-                if (isReader) {
-                    sessionEnd.holderEnded()
-                }
+                sessionEnd.peerEnded()
             }
 
             override fun onLog(message: String) {
@@ -235,6 +237,7 @@ class TransportBleCentralClient(
     }
 
     fun disconnect() {
+        sessionEnd.finished()
         gattClient.sendTransportSpecificTermination()
         stopScan()
         gattClient.disconnect()
@@ -362,6 +365,7 @@ class TransportBleCentralClient(
                             when (action) {
                                 ScanTimeoutAction.STOP_SCAN_AND_TEARDOWN -> {
                                     logger.i("connection timeout")
+                                    sessionEnd.finished()
                                     emitter.timeout()
                                     disconnect()
                                 }
@@ -429,6 +433,7 @@ class TransportBleCentralClient(
      * Terminates and resets all connections to ensure a clean state.
      */
     fun hardReset() {
+        sessionEnd.finished()
         stopScan()
         gattClient.disconnect()
         gattClient.reset()

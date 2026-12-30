@@ -71,6 +71,33 @@ class MdlPresentationAdapterTest {
         )
     }
 
+    /** The reader leaves while the user looks at the request. */
+    @Test
+    fun `a disconnect before the response is reported once`() {
+        adapter.handleStateUpdate(mapOf("selectNamespaces" to request))
+        adapter.handleStateUpdate(mapOf("disconnected" to ""))
+        adapter.handleStateUpdate(mapOf("disconnected" to ""))
+
+        assertEquals(
+            listOf(MdlPresentationState.SELECTING_NAMESPACES, MdlPresentationState.READER_DISCONNECTED),
+            states
+        )
+    }
+
+    @Test
+    fun `a disconnect does not replace the outcome of the session`() {
+        val outcomes = mapOf(
+            "success" to MdlPresentationState.SUCCESS,
+            "timeout" to MdlPresentationState.TIMEOUT,
+            "error" to MdlPresentationState.ERROR,
+        )
+        for ((key, state) in outcomes) {
+            adapter.handleStateUpdate(mapOf(key to ""))
+            adapter.handleStateUpdate(mapOf("disconnected" to ""))
+            assertEquals(state, states.last())
+        }
+    }
+
     private val request = listOf(
         ItemsRequest(
             docType = "org.iso.18013.5.1.mDL",

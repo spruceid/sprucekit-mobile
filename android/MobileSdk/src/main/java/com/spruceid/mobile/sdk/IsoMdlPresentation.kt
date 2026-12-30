@@ -6,6 +6,7 @@ import android.content.Context
 import android.util.Log
 import androidx.annotation.RequiresPermission
 import com.spruceid.mobile.sdk.ble.BleConnectionStateMachineInstanceType
+import com.spruceid.mobile.sdk.ble.CentralLinkListener
 import com.spruceid.mobile.sdk.ble.PreSessionController
 import com.spruceid.mobile.sdk.ble.Transport
 import com.spruceid.mobile.sdk.rs.CentralClientDetails
@@ -199,8 +200,23 @@ class IsoMdlPresentation(
             "Central",
             session!!.getBleIdent(),
             { data -> onDataReceived("Central", data) },
-            callback
+            CentralCallback()
         )
+    }
+
+    /**
+     * The host callback, as the central transport sees it. In DUAL_MODE a central link that ends
+     * before the session is established is not the end: the holder still advertises, and the
+     * reader can connect to it.
+     */
+    private inner class CentralCallback : BLESessionStateDelegate(), CentralLinkListener {
+        override fun update(state: Map<String, Any>) = callback.update(state)
+
+        override fun error(error: Exception) = callback.error(error)
+
+        override fun onCentralLinkEnded(): Boolean = synchronized(connectionLock) {
+            connectedMode != null || peripheralTransport == null
+        }
     }
 
     private fun onDataReceived(mode: String, data: ByteArray): Boolean {

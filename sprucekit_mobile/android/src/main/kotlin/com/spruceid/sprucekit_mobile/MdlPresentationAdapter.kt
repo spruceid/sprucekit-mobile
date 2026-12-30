@@ -587,6 +587,14 @@ internal class MdlPresentationAdapter(
                 updateState(MdlPresentationStateUpdate(state = MdlPresentationState.SUCCESS))
             }
 
+            state.containsKey("disconnected") -> {
+                releaseNfcAfterSession()
+                // The reader also disconnects at the normal close of a session.
+                if (currentState.state !in ENDED_STATES) {
+                    updateState(MdlPresentationStateUpdate(state = MdlPresentationState.READER_DISCONNECTED))
+                }
+            }
+
             state.containsKey("error") -> {
                 releaseNfcAfterSession()
                 updateState(MdlPresentationStateUpdate(
@@ -599,6 +607,15 @@ internal class MdlPresentationAdapter(
 
     private companion object {
         const val TAG = "MdlPresentationAdapter"
+
+        /** States without a session, or with the outcome of one. */
+        val ENDED_STATES = setOf(
+            MdlPresentationState.UNINITIALIZED,
+            MdlPresentationState.SUCCESS,
+            MdlPresentationState.TIMEOUT,
+            MdlPresentationState.READER_DISCONNECTED,
+            MdlPresentationState.ERROR,
+        )
 
         /**
          * How long the HCE service keeps answering after the reader's request
