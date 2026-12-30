@@ -10,6 +10,7 @@ import com.spruceid.mobile.sdk.rs.JsonVc
 import com.spruceid.mobile.sdk.rs.JwtVc
 import com.spruceid.mobile.sdk.rs.Mdoc
 import com.spruceid.mobile.sdk.rs.ParsedCredential
+import com.spruceid.mobile.toolkit.StorageManagerException
 import com.spruceid.mobile.toolkit.StorageManagerInterface
 import com.spruceid.mobile.sdk.rs.Uuid
 import com.spruceid.mobile.sdk.rs.Vcdm2SdJwt
@@ -33,19 +34,20 @@ import kotlin.coroutines.cancellation.CancellationException
  *
  * A pack loaded from storage remembers the ids of the credentials it could not load, and keeps
  * them when it is saved or removes them when it is removed. [list] shows only the loaded
- * credentials.
+ * credentials, [unloadedCredentialIds] the others, and [removeUnloadedCredentials] drops the
+ * ones that are broken for good.
  */
 class CredentialPack {
     private val id: UUID
     private val credentials: MutableList<ParsedCredential>
 
-    /** Ids of the credentials in the stored pack that could not be loaded. */
-    private val unloadedCredentialIds: List<Uuid>
+    /** Ids of the credentials in the stored pack that could not be loaded, as found by `load`. */
+    private var unloaded: List<Uuid>
 
     constructor() {
         id = UUID.randomUUID()
         credentials = mutableListOf()
-        unloadedCredentialIds = emptyList()
+        unloaded = emptyList()
     }
 
     constructor(id: UUID, credentialsArray: MutableList<ParsedCredential>) :
@@ -58,12 +60,30 @@ class CredentialPack {
     ) {
         this.id = id
         this.credentials = credentialsArray
-        this.unloadedCredentialIds = unloadedCredentialIds
+        this.unloaded = unloadedCredentialIds
     }
 
     fun id(): UUID {
         return this.id
     }
+
+    /**
+     * Ids of the credentials that are in the stored pack but could not be read or parsed when it
+     * was loaded, without duplicates and without the ids in [list]. Empty for a pack that was not
+     * loaded from storage.
+     *
+     * A failure can be temporary (storage that is not available yet) or permanent (a corrupt or
+     * unsupported entry). Loading the pack again shows which ids still fail.
+     */
+    val unloadedCredentialIds: List<Uuid>
+        get() {
+            val loaded = list().map { it.id() }.toSet()
+            return unloaded.distinct().filter { it !in loaded }
+        }
+
+    /** True when [unloadedCredentialIds] is not empty: the pack loaded only partially. */
+    val hasUnloadedCredentials: Boolean
+        get() = unloadedCredentialIds.isNotEmpty()
 
     /**
      * Try to add a credential and throws a ParsingException if not possible
@@ -539,9 +559,155 @@ class CredentialPack {
         intoContents().remove(storage, scope)
     }
 
+    /**
+     * Drops credentials that are broken for good from this pack: removes their ids from the
+     * stored pack and deletes their VdcCollection entries. The loaded credentials and the rest of
+     * the pack are kept.
+     *
+     * Only the given ids that are in [unloadedCredentialIds] are considered, so the app decides
+     * what goes, for example after asking the user. Each one is read again first, and removed
+     * only when it is gone from the VdcCollection, or its stored bytes were read but cannot be
+     * decrypted, decoded or parsed. An id that loads now, or whose read fails for another reason
+     * (storage that is not available yet, such as a locked device), stays in the pack and in
+     * [unloadedCredentialIds]: load the pack again to use a credential that loads now.
+     *
+     * The stored pack is read again, and only the removed ids are taken out of it. Changes to
+     * this pack that are not saved yet, such as an added credential, stay in memory and are not
+     * written. Another CredentialPack instance for the same stored pack that saves later writes
+     * its own list of ids, which can put removed ids back: load the pack again after a cleanup
+     * rather than saving an instance loaded before it.
+     *
+     * The stored pack is saved before the entries are deleted. Each entry is read again just
+     * before its delete and kept if it reads now. A delete that fails, or that leaves the entry
+     * stored, is logged. Either way the entry stays, and no pack lists it.
+     *
+     * The SDK does not lock the storage. Don't run this while the same pack or its credentials
+     * are saved elsewhere (another thread, or another process that shares the storage): the
+     * stored pack is read and then written, so a pack saved in between loses its change.
+     *
+     * @param credentialIds The ids to drop, from [unloadedCredentialIds].
+     * @param scope Must match the scope used at save time.
+     * @return The ids that were removed from the pack.
+     * @throws SavingException if the stored pack could not be read again (or is no longer
+     *   stored) or could not be saved. The pack is then unchanged.
+     */
+    @Throws(SavingException::class)
+    suspend fun removeUnloadedCredentials(
+        storage: StorageManagerInterface,
+        credentialIds: List<Uuid>,
+        scope: String? = null
+    ): List<Uuid> = removeUnloadedCredentials(storage, VdcCollection(storage), credentialIds, scope)
+
+    @Throws(SavingException::class)
+    internal suspend fun removeUnloadedCredentials(
+        storage: StorageManagerInterface,
+        vdcCollection: VdcCollection,
+        credentialIds: List<Uuid>,
+        scope: String?
+    ): List<Uuid> {
+        val requested = credentialIds.toSet()
+        val removed = mutableListOf<Uuid>()
+        val toDelete = mutableListOf<Uuid>()
+        for (credentialId in unloadedCredentialIds.filter { it in requested }) {
+            when (recheck(vdcCollection, credentialId)) {
+                Recheck.MISSING -> removed.add(credentialId)
+                Recheck.BROKEN -> {
+                    removed.add(credentialId)
+                    toDelete.add(credentialId)
+                }
+                Recheck.KEEP -> {}
+            }
+        }
+        if (removed.isEmpty()) return removed
+
+        val stored = readStoredContents(storage, scope)
+        CredentialPackContents(id, stored.credentials.filter { it !in removed }).save(storage, scope)
+        unloaded = unloaded.filter { it !in removed }
+        toDelete.forEach { deleteIfStillBroken(vdcCollection, it) }
+        return removed
+    }
+
+    /**
+     * Deletes a credential that the recheck found broken, if it still is: an entry stored again
+     * since then is kept. The storage may return from a delete without deleting, so the delete is
+     * checked.
+     */
+    private suspend fun deleteIfStillBroken(vdcCollection: VdcCollection, credentialId: Uuid) {
+        if (recheck(vdcCollection, credentialId) != Recheck.BROKEN) {
+            Log.w("sprucekit", "kept a credential that changed after the recheck")
+            return
+        }
+        try {
+            vdcCollection.delete(credentialId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("sprucekit", "failed to remove a credential: ${e.javaClass.name}")
+            return
+        }
+        if (recheck(vdcCollection, credentialId) != Recheck.MISSING) {
+            Log.w("sprucekit", "a credential is still stored after removing it")
+        }
+    }
+
+    /** Reads this pack's stored contents, so that a cleanup edits what is stored. */
+    private suspend fun readStoredContents(
+        storage: StorageManagerInterface,
+        scope: String?
+    ): CredentialPackContents {
+        val bytes = try {
+            storage.get(CredentialPackContents.storageKey(id, scope))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw SavingException("unable to read the stored CredentialPack", e)
+        } ?: throw SavingException(
+            "unable to read the stored CredentialPack",
+            IllegalStateException("the CredentialPack is not stored")
+        )
+        return try {
+            CredentialPackContents(bytes)
+        } catch (e: LoadingException) {
+            throw SavingException("unable to read the stored CredentialPack", e)
+        }
+    }
+
+    private enum class Recheck { MISSING, BROKEN, KEEP }
+
+    /**
+     * Reads a credential again. BROKEN means the stored bytes were read and are unusable, which
+     * reading again does not change; any other read failure may pass, so the credential is kept.
+     */
+    private suspend fun recheck(vdcCollection: VdcCollection, credentialId: Uuid): Recheck {
+        val credential = try {
+            vdcCollection.get(credentialId) ?: return Recheck.MISSING
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VdcCollectionException.DeserializeFailed) {
+            return Recheck.BROKEN
+        } catch (e: VdcCollectionException.LoadFailed) {
+            return if (e.v1 is StorageManagerException.CouldNotDecryptValue) Recheck.BROKEN else Recheck.KEEP
+        } catch (e: Exception) {
+            return Recheck.KEEP
+        }
+        return try {
+            // The parsed credential is not used, so its decoded claims are wiped at once.
+            ParsedCredential.parseFromCredential(credential).wipe()
+            Recheck.KEEP
+        } catch (e: CredentialDecodingException) {
+            Recheck.BROKEN
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Recheck.KEEP
+        } finally {
+            credential.payload.fill(0)
+        }
+    }
+
     /** The loaded credentials' ids, then the ids of those that could not be loaded. */
     internal fun intoContents(): CredentialPackContents =
-        CredentialPackContents(id, (list().map { it.id() } + unloadedCredentialIds).distinct())
+        CredentialPackContents(id, (list().map { it.id() } + unloaded).distinct())
 
     companion object {
         /**
@@ -599,9 +765,119 @@ class CredentialPack {
         }
 
         /**
+         * Lists the ids of the stored packs under the given scope that cannot be read or parsed:
+         * the packs that [listPacks] and [loadPacks] skip. An id is the part of the storage key
+         * after the pack prefix, normally the pack's UUID.
+         *
+         * A pack can fail for a while (storage that is not available yet) or for good. See
+         * [removeUnreadablePack] to delete one that is broken for good.
+         *
+         * @throws LoadingException if the storage cannot be listed.
+         */
+        @Throws(LoadingException::class)
+        suspend fun listUnreadablePacks(
+            storage: StorageManagerInterface,
+            scope: String? = null
+        ): List<String> {
+            val prefix = CredentialPackContents.storagePrefix(scope)
+            val keys: List<String>
+            try {
+                keys = storage.list()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw LoadingException("unable to list CredentialPacks", e)
+            }
+            return keys
+                .filter { CredentialPackContents.matches(it, prefix, scope) }
+                .filter { readPack(storage, it) is PackRead.Unreadable }
+                .map { it.removePrefix(prefix) }
+        }
+
+        /**
+         * Deletes a stored pack file under the given scope that is broken for good.
+         *
+         * Only a pack that the storage lists under the scope is considered. It is read again
+         * first, and deleted only when its bytes were read but cannot be decrypted or parsed. A
+         * pack that reads now, is not listed, or whose read fails for another reason (storage
+         * that is not available yet, such as a locked device, or a Keystore error) is kept. The
+         * credentials the pack listed cannot be known, so their VdcCollection entries stay.
+         *
+         * @param packId An id from [listUnreadablePacks].
+         * @param scope Must match the scope used at save time.
+         * @return True if the pack file was deleted.
+         * @throws SavingException if the storage could not be listed, or the pack file is still
+         *   listed after the delete.
+         */
+        @Throws(SavingException::class)
+        suspend fun removeUnreadablePack(
+            storage: StorageManagerInterface,
+            packId: String,
+            scope: String? = null
+        ): Boolean {
+            val key = CredentialPackContents.storagePrefix(scope) + packId
+            if (!isListed(storage, key)) return false
+            val read = readPack(storage, key)
+            if (read !is PackRead.Unreadable || !read.broken) return false
+            try {
+                storage.remove(key)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw SavingException("unable to remove CredentialPack", e)
+            }
+            // A storage can return from `remove` without deleting (the bundled one does when the
+            // file system refuses), so the delete is checked.
+            if (isListed(storage, key)) {
+                throw SavingException(
+                    "unable to remove CredentialPack",
+                    IllegalStateException("the CredentialPack is still stored after removing it")
+                )
+            }
+            return true
+        }
+
+        private suspend fun isListed(storage: StorageManagerInterface, key: String): Boolean =
+            try {
+                key in storage.list()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw SavingException("unable to list stored objects", e)
+            }
+
+        private sealed class PackRead {
+            object Readable : PackRead()
+            object Missing : PackRead()
+
+            /** [broken]: the bytes were read and cannot be decrypted or parsed. */
+            class Unreadable(val broken: Boolean) : PackRead()
+        }
+
+        private suspend fun readPack(storage: StorageManagerInterface, key: String): PackRead {
+            val bytes = try {
+                storage.get(key) ?: return PackRead.Missing
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: StorageManagerException.CouldNotDecryptValue) {
+                return PackRead.Unreadable(broken = true)
+            } catch (e: Exception) {
+                return PackRead.Unreadable(broken = false)
+            }
+            return try {
+                CredentialPackContents(bytes)
+                PackRead.Readable
+            } catch (e: LoadingException) {
+                PackRead.Unreadable(broken = true)
+            }
+        }
+
+        /**
          * Loads all CredentialPacks under the given scope.
          *
-         * A pack that fails to load is logged and skipped.
+         * A pack that fails to load is logged and skipped; [listUnreadablePacks] lists them. A
+         * pack that loads with some credentials missing reports them in
+         * [CredentialPack.unloadedCredentialIds].
          *
          * @param scope When non-null, returns only packs saved under this scope.
          */

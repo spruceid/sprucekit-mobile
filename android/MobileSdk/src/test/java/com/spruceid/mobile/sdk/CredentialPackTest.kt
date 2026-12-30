@@ -1,11 +1,19 @@
 package com.spruceid.mobile.sdk
 
 import com.spruceid.mobile.sdk.ble.mockAndroidLog
+import com.spruceid.mobile.sdk.rs.Credential
+import com.spruceid.mobile.sdk.rs.CredentialDecodingException
+import com.spruceid.mobile.sdk.rs.CredentialFormat
 import com.spruceid.mobile.sdk.rs.ParsedCredential
+import com.spruceid.mobile.sdk.rs.VdcCollection
+import com.spruceid.mobile.sdk.rs.VdcCollectionException
 import com.spruceid.mobile.toolkit.StorageManagerException
 import com.spruceid.mobile.toolkit.StorageManagerInterface
+import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
 import io.mockk.unmockkAll
 import io.mockk.verify
 import kotlinx.coroutines.runBlocking
@@ -22,27 +30,45 @@ class CredentialPackTest {
     private class FakeStorage(
         val entries: MutableMap<String, ByteArray> = mutableMapOf(),
         val undecryptable: Set<String> = emptySet(),
+        /** Keys whose `get` fails without reading the value, as storage that is not available yet. */
+        val unavailable: MutableSet<String> = mutableSetOf(),
+        val addFails: Boolean = false,
         val listFails: Boolean = false,
         val listCancelled: Boolean = false,
         val listOrder: List<String>? = null,
+        /** When true, `remove` returns without removing, as a storage whose delete fails quietly. */
+        val removeIgnored: Boolean = false,
+        /** Called after each `add`, to change the storage between two steps of an operation. */
+        val onAdd: (String) -> Unit = {},
     ) : StorageManagerInterface {
+        val gets = mutableListOf<String>()
+        private val undecryptableNow = undecryptable.toMutableSet()
+
         override suspend fun add(key: String, value: ByteArray) {
+            if (addFails) throw Exception("cannot write")
             entries[key] = value
+            onAdd(key)
         }
 
         override suspend fun get(key: String): ByteArray? {
-            if (key in undecryptable) throw StorageManagerException.CouldNotDecryptValue()
+            gets.add(key)
+            if (key in undecryptableNow) throw StorageManagerException.CouldNotDecryptValue()
+            if (key in unavailable) throw Exception("storage not available")
             return entries[key]
         }
 
         override suspend fun list(): List<String> {
             if (listCancelled) throw CancellationException("cancelled")
             if (listFails) throw Exception("cannot list stored objects")
-            return listOrder ?: (entries.keys.toList() + undecryptable)
+            val stored = entries.keys.toList() + undecryptableNow + unavailable
+            return listOrder?.filter { it in stored } ?: stored
         }
 
         override suspend fun remove(key: String) {
+            if (removeIgnored) return
             entries.remove(key)
+            undecryptableNow.remove(key)
+            unavailable.remove(key)
         }
     }
 
@@ -216,7 +242,7 @@ class CredentialPackTest {
     }
 
     private fun parsedCredential(credentialId: String): ParsedCredential =
-        mockk { every { id() } returns credentialId }
+        mockk(relaxUnitFun = true) { every { id() } returns credentialId }
 
     @Test
     fun publicConstructorsHaveNoUnloadedCredentials() {
@@ -393,5 +419,359 @@ class CredentialPackTest {
         assertEquals(1, removed)
         assertEquals(emptyList<String>(), deleted)
         assertTrue(storage.entries.isEmpty())
+    }
+
+    // Credentials that could not be loaded: what the app sees, and cleanup.
+
+    /**
+     * A VdcCollection for the ids in [StoredPack]: "good" loads; "undecryptable" and "garbled"
+     * have stored bytes that cannot be decrypted or decoded; "unparseable" decodes but does not
+     * parse; "unavailable" fails to read while [unavailable] holds it, then loads.
+     */
+    private class StoredPack {
+        val good = UUID.randomUUID().toString()
+        val undecryptable = UUID.randomUUID().toString()
+        val garbled = UUID.randomUUID().toString()
+        val unparseable = UUID.randomUUID().toString()
+        val unavailable = UUID.randomUUID().toString()
+        val packId: UUID = UUID.randomUUID()
+        val ids = listOf(good, undecryptable, garbled, unparseable, unavailable)
+        val deleted = mutableListOf<String>()
+        /** Ids stored again with a good credential since the load. */
+        val storedAgain = mutableSetOf<String>()
+        var unavailableNow = true
+
+        private fun stored(id: String, payload: String) =
+            Credential(id, CredentialFormat.JwtVcJson, "VehicleTitleCredential", payload.toByteArray(), null)
+
+        private fun lookup(id: String): Credential? = when (id) {
+            in deleted -> null
+            in storedAgain -> stored(id, "good")
+            good -> stored(id, "good")
+            undecryptable -> throw VdcCollectionException.LoadFailed(StorageManagerException.CouldNotDecryptValue())
+            garbled -> throw VdcCollectionException.DeserializeFailed()
+            unparseable -> stored(id, "bad")
+            unavailable -> if (unavailableNow) {
+                throw VdcCollectionException.LoadFailed(StorageManagerException.InternalException())
+            } else {
+                stored(id, "good")
+            }
+            else -> null
+        }
+
+        val vdcCollection: VdcCollection = mockk()
+
+        init {
+            coEvery { vdcCollection.get(any()) } answers { lookup(firstArg()) }
+            coEvery { vdcCollection.delete(any()) } answers { deleted.add(firstArg()); Unit }
+        }
+    }
+
+    /** Parses only "good" payloads. Returns the credentials it parsed, in order. */
+    private fun mockParsing(): List<ParsedCredential> {
+        val parsed = mutableListOf<ParsedCredential>()
+        mockkObject(ParsedCredential.Companion)
+        every { ParsedCredential.parseFromCredential(any()) } answers {
+            val credential = firstArg<Credential>()
+            if (credential.payload.decodeToString() != "good") {
+                throw CredentialDecodingException.JwtVc(mockk())
+            }
+            parsedCredential(credential.id).also { parsed.add(it) }
+        }
+        return parsed
+    }
+
+    private suspend fun loadStored(storage: FakeStorage, stored: StoredPack): CredentialPack =
+        CredentialPackContents(storage.entries["user-alice-CredentialPack:${stored.packId}"]!!)
+            .load(stored.vdcCollection)
+
+    @Test
+    fun partiallyLoadedPackReportsUnloadedCredentials() = runBlocking {
+        mockParsing()
+        val stored = StoredPack()
+        val storage = FakeStorage(
+            entries = mutableMapOf("user-alice-CredentialPack:${stored.packId}" to packBytes(stored.packId, stored.ids))
+        )
+
+        val pack = loadStored(storage, stored)
+
+        assertEquals(listOf(stored.good), pack.list().map { it.id() })
+        assertTrue(pack.hasUnloadedCredentials)
+        assertEquals(
+            listOf(stored.undecryptable, stored.garbled, stored.unparseable, stored.unavailable),
+            pack.unloadedCredentialIds
+        )
+    }
+
+    @Test
+    fun unloadedCredentialIdsHaveNoDuplicatesAndNoLoadedIds() {
+        val pack = CredentialPack(UUID.randomUUID(), mutableListOf(parsedCredential("a")), listOf("b", "a", "b"))
+
+        assertEquals(listOf("b"), pack.unloadedCredentialIds)
+        assertFalse(CredentialPack().hasUnloadedCredentials)
+        assertFalse(CredentialPack(UUID.randomUUID(), mutableListOf(parsedCredential("a"))).hasUnloadedCredentials)
+    }
+
+    @Test
+    fun removeUnloadedCredentialsDropsBrokenOnesAndKeepsTheRest() = runBlocking {
+        mockParsing()
+        val stored = StoredPack()
+        val storage = FakeStorage(
+            entries = mutableMapOf("user-alice-CredentialPack:${stored.packId}" to packBytes(stored.packId, stored.ids))
+        )
+        val pack = loadStored(storage, stored)
+
+        val removed = pack.removeUnloadedCredentials(
+            storage, stored.vdcCollection, pack.unloadedCredentialIds, "alice"
+        )
+
+        // A read that fails without reading the stored bytes may pass later, so it is kept.
+        assertEquals(listOf(stored.undecryptable, stored.garbled, stored.unparseable), removed)
+        assertEquals(listOf(stored.unavailable), pack.unloadedCredentialIds)
+        assertEquals(listOf(stored.undecryptable, stored.garbled, stored.unparseable), stored.deleted)
+        coVerify(exactly = 0) { stored.vdcCollection.delete(stored.good) }
+        coVerify(exactly = 0) { stored.vdcCollection.delete(stored.unavailable) }
+
+        val saved = CredentialPackContents(storage.entries["user-alice-CredentialPack:${stored.packId}"]!!)
+        assertEquals(listOf(stored.good, stored.unavailable), saved.credentials)
+
+        // Once the storage is available, a reload shows a clean pack.
+        stored.unavailableNow = false
+        val reloaded = loadStored(storage, stored)
+        assertEquals(listOf(stored.good, stored.unavailable), reloaded.list().map { it.id() })
+        assertFalse(reloaded.hasUnloadedCredentials)
+    }
+
+    @Test
+    fun removeUnloadedCredentialsOnlyTouchesRequestedUnloadedIds() = runBlocking {
+        mockParsing()
+        val stored = StoredPack()
+        val original = packBytes(stored.packId, stored.ids)
+        val storage = FakeStorage(entries = mutableMapOf("user-alice-CredentialPack:${stored.packId}" to original))
+        val pack = loadStored(storage, stored)
+
+        val removed = pack.removeUnloadedCredentials(
+            storage, stored.vdcCollection, listOf(stored.good, UUID.randomUUID().toString()), "alice"
+        )
+        assertEquals(listOf<String>(), removed)
+        assertTrue(stored.deleted.isEmpty())
+        assertSame(original, storage.entries["user-alice-CredentialPack:${stored.packId}"])
+
+        val onlyOne = pack.removeUnloadedCredentials(
+            storage, stored.vdcCollection, listOf(stored.garbled), "alice"
+        )
+        assertEquals(listOf(stored.garbled), onlyOne)
+        assertEquals(listOf(stored.undecryptable, stored.unparseable, stored.unavailable), pack.unloadedCredentialIds)
+    }
+
+    @Test
+    fun removeUnloadedCredentialsKeepsOneThatLoadsNow() = runBlocking {
+        mockParsing()
+        val stored = StoredPack()
+        val storage = FakeStorage(
+            entries = mutableMapOf("user-alice-CredentialPack:${stored.packId}" to packBytes(stored.packId, stored.ids))
+        )
+        val pack = loadStored(storage, stored)
+        stored.unavailableNow = false
+
+        val removed = pack.removeUnloadedCredentials(
+            storage, stored.vdcCollection, listOf(stored.unavailable), "alice"
+        )
+
+        assertEquals(listOf<String>(), removed)
+        assertEquals(listOf(stored.unavailable), pack.unloadedCredentialIds.filter { it == stored.unavailable })
+        assertTrue(stored.deleted.isEmpty())
+    }
+
+    @Test
+    fun removeUnloadedCredentialsLeavesPackUnchangedWhenSaveFails() = runBlocking {
+        mockParsing()
+        val stored = StoredPack()
+        val entries = mutableMapOf("user-alice-CredentialPack:${stored.packId}" to packBytes(stored.packId, stored.ids))
+        val pack = loadStored(FakeStorage(entries = entries), stored)
+        val before = pack.unloadedCredentialIds
+
+        assertThrows(SavingException::class.java) {
+            runBlocking {
+                pack.removeUnloadedCredentials(
+                    FakeStorage(entries = entries, addFails = true), stored.vdcCollection, before, "alice"
+                )
+            }
+        }
+
+        assertEquals(before, pack.unloadedCredentialIds)
+        assertTrue(stored.deleted.isEmpty())
+    }
+
+    @Test
+    fun unreadablePacksAreListedAndOnlyBrokenOnesRemoved() = runBlocking {
+        val good = UUID.randomUUID()
+        val undecryptable = UUID.randomUUID()
+        val notJson = UUID.randomUUID()
+        val unavailable = UUID.randomUUID()
+        val storage = FakeStorage(
+            entries = mutableMapOf(
+                "CredentialPack:$good" to packBytes(good, listOf()),
+                "CredentialPack:$notJson" to "{not json".toByteArray(),
+                "user-alice-CredentialPack:${UUID.randomUUID()}" to "{not json".toByteArray(),
+            ),
+            undecryptable = setOf("CredentialPack:$undecryptable"),
+            unavailable = mutableSetOf("CredentialPack:$unavailable"),
+        )
+
+        val unreadable = CredentialPack.listUnreadablePacks(storage)
+        assertEquals(
+            setOf(undecryptable, notJson, unavailable).map { it.toString() }.toSet(),
+            unreadable.toSet()
+        )
+        assertEquals(1, CredentialPack.listUnreadablePacks(storage, "alice").size)
+
+        assertTrue(CredentialPack.removeUnreadablePack(storage, notJson.toString()))
+        assertFalse(storage.entries.containsKey("CredentialPack:$notJson"))
+        assertFalse(CredentialPack.removeUnreadablePack(storage, unavailable.toString()))
+        assertFalse(CredentialPack.removeUnreadablePack(storage, good.toString()))
+        assertTrue(storage.entries.containsKey("CredentialPack:$good"))
+        assertFalse(CredentialPack.removeUnreadablePack(storage, UUID.randomUUID().toString()))
+        assertTrue(CredentialPack.removeUnreadablePack(storage, undecryptable.toString()))
+    }
+
+    @Test
+    fun removeUnloadedCredentialsDoesNotStoreUnsavedChanges() = runBlocking {
+        mockParsing()
+        every { ParsedCredential.newJwtVcJson(any()) } returns parsedCredential("unsaved")
+        val stored = StoredPack()
+        val key = "user-alice-CredentialPack:${stored.packId}"
+        val storage = FakeStorage(entries = mutableMapOf(key to packBytes(stored.packId, stored.ids)))
+        val pack = loadStored(storage, stored)
+        pack.addJwtVc(mockk())
+
+        pack.removeUnloadedCredentials(storage, stored.vdcCollection, listOf(stored.garbled), "alice")
+
+        // The stored pack loses the removed id only: it does not list a credential that was never saved.
+        assertEquals(stored.ids - stored.garbled, CredentialPackContents(storage.entries[key]!!).credentials)
+        assertEquals(listOf(stored.good), loadStored(storage, stored).list().map { it.id() })
+        // The pack in memory keeps its unsaved credential.
+        assertEquals(listOf(stored.good, "unsaved"), pack.list().map { it.id() })
+    }
+
+    @Test
+    fun removeUnloadedCredentialsKeepsIdsSavedSinceTheLoad() = runBlocking {
+        mockParsing()
+        val stored = StoredPack()
+        val key = "user-alice-CredentialPack:${stored.packId}"
+        val storage = FakeStorage(entries = mutableMapOf(key to packBytes(stored.packId, stored.ids)))
+        val pack = loadStored(storage, stored)
+        val savedLater = UUID.randomUUID().toString()
+        storage.entries[key] = packBytes(stored.packId, stored.ids + savedLater)
+
+        pack.removeUnloadedCredentials(storage, stored.vdcCollection, listOf(stored.garbled), "alice")
+
+        assertEquals(
+            stored.ids - stored.garbled + savedLater,
+            CredentialPackContents(storage.entries[key]!!).credentials
+        )
+    }
+
+    @Test
+    fun removeUnloadedCredentialsThrowsWhenThePackIsNoLongerStored() = runBlocking {
+        mockParsing()
+        val stored = StoredPack()
+        val key = "user-alice-CredentialPack:${stored.packId}"
+        val storage = FakeStorage(entries = mutableMapOf(key to packBytes(stored.packId, stored.ids)))
+        val pack = loadStored(storage, stored)
+        val before = pack.unloadedCredentialIds
+        storage.entries.remove(key)
+
+        assertThrows(SavingException::class.java) {
+            runBlocking {
+                pack.removeUnloadedCredentials(storage, stored.vdcCollection, before, "alice")
+            }
+        }
+
+        assertFalse(storage.entries.containsKey(key))
+        assertEquals(before, pack.unloadedCredentialIds)
+        assertTrue(stored.deleted.isEmpty())
+    }
+
+    @Test
+    fun removeUnloadedCredentialsWipesACredentialItParsesAgain() = runBlocking {
+        val parsed = mockParsing()
+        val stored = StoredPack()
+        val storage = FakeStorage(
+            entries = mutableMapOf("user-alice-CredentialPack:${stored.packId}" to packBytes(stored.packId, stored.ids))
+        )
+        val pack = loadStored(storage, stored)
+        stored.unavailableNow = false
+
+        pack.removeUnloadedCredentials(storage, stored.vdcCollection, listOf(stored.unavailable), "alice")
+
+        val reparsed = parsed.last()
+        assertEquals(stored.unavailable, reparsed.id())
+        verify(exactly = 1) { reparsed.wipe() }
+    }
+
+    @Test
+    fun removeUnloadedCredentialsKeepsACredentialStoredAgainBeforeTheDelete() = runBlocking {
+        mockParsing()
+        val stored = StoredPack()
+        val key = "user-alice-CredentialPack:${stored.packId}"
+        // A good credential is stored under the broken id while the cleanup saves the pack.
+        val storage = FakeStorage(
+            entries = mutableMapOf(key to packBytes(stored.packId, stored.ids)),
+            onAdd = { stored.storedAgain.add(stored.garbled) },
+        )
+        val pack = loadStored(storage, stored)
+
+        pack.removeUnloadedCredentials(storage, stored.vdcCollection, listOf(stored.garbled), "alice")
+
+        assertTrue(stored.deleted.isEmpty())
+    }
+
+    @Test
+    fun removeUnloadedCredentialsLogsADeleteThatLeavesTheEntry() = runBlocking {
+        val log = mockAndroidLog()
+        mockParsing()
+        val stored = StoredPack()
+        coEvery { stored.vdcCollection.delete(any()) } returns Unit
+        val key = "user-alice-CredentialPack:${stored.packId}"
+        val storage = FakeStorage(entries = mutableMapOf(key to packBytes(stored.packId, stored.ids)))
+        val pack = loadStored(storage, stored)
+
+        val removed = pack.removeUnloadedCredentials(storage, stored.vdcCollection, listOf(stored.garbled), "alice")
+
+        assertEquals(listOf(stored.garbled), removed)
+        assertEquals(1, log.count { it.contains("a credential is still stored after removing it") })
+    }
+
+    @Test
+    fun removeUnreadablePackOnlyReadsListedPacks() = runBlocking {
+        val bad = UUID.randomUUID()
+        val unlisted = "CredentialPack:$bad/../$bad"
+        val storage = FakeStorage(
+            entries = mutableMapOf(
+                "CredentialPack:$bad" to "{not json".toByteArray(),
+                unlisted to "{not json".toByteArray(),
+            ),
+            listOrder = listOf("CredentialPack:$bad"),
+        )
+
+        assertFalse(CredentialPack.removeUnreadablePack(storage, "$bad/../$bad"))
+        assertTrue(storage.entries.containsKey(unlisted))
+        assertFalse(unlisted in storage.gets)
+        assertTrue(CredentialPack.removeUnreadablePack(storage, bad.toString()))
+    }
+
+    @Test
+    fun removeUnreadablePackThrowsWhenThePackIsStillStored() = runBlocking {
+        val bad = UUID.randomUUID()
+        val storage = FakeStorage(
+            entries = mutableMapOf("CredentialPack:$bad" to "{not json".toByteArray()),
+            removeIgnored = true,
+        )
+
+        assertThrows(SavingException::class.java) {
+            runBlocking { CredentialPack.removeUnreadablePack(storage, bad.toString()) }
+        }
+        Unit
     }
 }

@@ -378,6 +378,67 @@ internal class CredentialPackAdapter(private val context: Context) : CredentialP
         }
     }
 
+    override fun unloadedCredentialIds(packId: String): List<String> =
+        packs[packId]?.unloadedCredentialIds ?: emptyList()
+
+    override fun hasUnloadedCredentials(packId: String): Boolean =
+        packs[packId]?.hasUnloadedCredentials ?: false
+
+    override fun removeUnloadedCredentials(
+        packId: String,
+        credentialIds: List<String>,
+        appGroupId: String?,
+        userHash: String?,
+        callback: (Result<List<String>>) -> Unit
+    ) {
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val pack = packs[packId]
+                if (pack == null) {
+                    callback(Result.failure(CredentialPackFlutterError("not-found", "Pack not found: $packId")))
+                    return@launch
+                }
+                val removed = pack.removeUnloadedCredentials(StorageManager(context), credentialIds, userHash)
+                Log.d(TAG, "Removed ${removed.size} unloaded credentials from pack $packId")
+                callback(Result.success(removed))
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to remove unloaded credentials: ${e.message}", e)
+                callback(Result.failure(e))
+            }
+        }
+    }
+
+    override fun listUnreadablePacks(
+        appGroupId: String?,
+        userHash: String?,
+        callback: (Result<List<String>>) -> Unit
+    ) {
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                callback(Result.success(SdkCredentialPack.listUnreadablePacks(StorageManager(context), userHash)))
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to list unreadable packs: ${e.message}", e)
+                callback(Result.failure(e))
+            }
+        }
+    }
+
+    override fun removeUnreadablePack(
+        packId: String,
+        appGroupId: String?,
+        userHash: String?,
+        callback: (Result<Boolean>) -> Unit
+    ) {
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                callback(Result.success(SdkCredentialPack.removeUnreadablePack(StorageManager(context), packId, userHash)))
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to remove an unreadable pack: ${e.message}", e)
+                callback(Result.failure(e))
+            }
+        }
+    }
+
     companion object {
         private const val TAG = "CredentialPackAdapter"
     }
