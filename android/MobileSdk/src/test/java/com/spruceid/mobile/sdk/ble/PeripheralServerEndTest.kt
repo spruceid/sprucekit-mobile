@@ -22,9 +22,9 @@ import kotlin.concurrent.thread
 
 /**
  * Ending a holder presentation in peripheral server mode releases the peripheral transport from
- * every state: advertising stops, the GATT server closes, the adapter name is restored, and the
- * state machine leaves CONNECTING. The session ends through [PreSessionController], as in
- * `IsoMdlPresentation`, against a [Transport] whose GATT server and advertiser are mocks.
+ * every state: advertising stops, the GATT server closes, and the state machine
+ * leaves CONNECTING. The session ends through [PreSessionController], as in `IsoMdlPresentation`,
+ * against a [Transport] whose GATT server and advertiser are mocks.
  */
 class PeripheralServerEndTest {
 
@@ -192,6 +192,16 @@ class PeripheralServerEndTest {
         assertEquals(BleConnectionStateMachine.State.CONNECTED, stateMachine.getState())
     }
 
+    /** The Bluetooth name belongs to the user, and the reader finds the holder by service UUID. */
+    @Test
+    fun aSessionDoesNotRenameTheDevice() {
+        val session = startedSession()
+        session.centralStarts()
+        session.cancel()
+
+        verify(exactly = 0) { adapter.setName(any()) }
+    }
+
     private fun startedSession(): Session {
         val session = Session()
         session.initialize()
@@ -280,7 +290,6 @@ class PeripheralServerEndTest {
             verify { advertiser.stopAdvertise() }
             verify(exactly = 0) { advertiser.advertise() }
             verify { gattServer.stop() }
-            verify { adapter.setName(ADAPTER_NAME) }
             assertEquals(BleConnectionStateMachine.State.DISCONNECTED, stateMachine.getState())
         }
     }
