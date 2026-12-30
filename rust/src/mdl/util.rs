@@ -164,8 +164,30 @@ fn issue_test_mdoc(
     key_alias: KeyAlias,
     doc_type: &str,
     namespaces: Namespaces,
-    (certificate, signer): (Certificate, p256::ecdsa::SigningKey),
+    chain: (Certificate, p256::ecdsa::SigningKey),
 ) -> Result<crate::credential::mdoc::Mdoc> {
+    issue_test_mdoc_signed_by::<_, p256::ecdsa::Signature>(
+        key_manager,
+        key_alias,
+        doc_type,
+        namespaces,
+        chain,
+    )
+}
+
+/// Issue a test mdoc of an arbitrary doctype, signed by `signer` under `certificate` and bound to
+/// `key_alias` as the DeviceKey.
+fn issue_test_mdoc_signed_by<S, Sig>(
+    key_manager: Arc<dyn KeyStore>,
+    key_alias: KeyAlias,
+    doc_type: &str,
+    namespaces: Namespaces,
+    (certificate, signer): (Certificate, S),
+) -> Result<crate::credential::mdoc::Mdoc>
+where
+    S: Signer<Sig> + isomdl::cose::SignatureAlgorithm,
+    Sig: signature::SignatureEncoding,
+{
     let key = key_manager
         .get_signing_key(key_alias.clone())
         .context("failed to get signing key")?;
@@ -197,7 +219,7 @@ fn issue_test_mdoc(
         .validity_info(validity_info)
         .digest_algorithm(DigestAlgorithm::SHA256)
         .device_key_info(device_key_info(pk)?)
-        .issue::<p256::ecdsa::SigningKey, p256::ecdsa::Signature>(x5chain, signer)
+        .issue::<S, Sig>(x5chain, signer)
         .context("failed to issue mdoc")?;
 
     // `Mdoc` keys elements positionally within each namespace, whereas `Document` keys them by
@@ -609,6 +631,32 @@ pub(crate) fn test_iaca() -> Result<(Certificate, p256::ecdsa::SigningKey)> {
     let key =
         p256::ecdsa::SigningKey::from_pkcs8_pem(include_str!("../../tests/res/mdl/iaca-key.pem"))?;
     Ok((certificate, key))
+}
+
+/// Generate a test mDL whose IssuerAuth is ES384 (COSE -35), signed by a P-384 key under a
+/// self-signed certificate, with the key at `key_alias` as the DeviceKey.
+#[cfg(test)]
+pub(crate) fn generate_test_mdl_p384_issuer(
+    key_manager: Arc<dyn KeyStore>,
+    key_alias: KeyAlias,
+) -> Result<crate::credential::mdoc::Mdoc> {
+    let signer = p384::ecdsa::SigningKey::random(&mut rand::thread_rng());
+    let certificate = CertificateBuilder::new(
+        x509_cert::builder::Profile::Root,
+        rand::random::<u64>().into(),
+        default_signer_validity()?,
+        "CN=SpruceID Test P-384 DS,C=US".parse()?,
+        SubjectPublicKeyInfoOwned::from_key(*signer.verifying_key())?,
+        &signer,
+    )?
+    .build::<p384::ecdsa::DerSignature>()?;
+    issue_test_mdoc_signed_by::<_, p384::ecdsa::Signature>(
+        key_manager,
+        key_alias,
+        MDL_DOCTYPE,
+        mdl_namespaces(None)?,
+        (certificate, signer),
+    )
 }
 
 fn default_signer_validity() -> Result<Validity> {

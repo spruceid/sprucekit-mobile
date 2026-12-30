@@ -708,7 +708,7 @@ impl ParsedCredential {
                 vc.vc_claim().map(Cow::Borrowed)
             }
             ParsedCredentialInner::VCDM2SdJwt(sd_jwt) => {
-                sd_jwt.revealed_claims_as_json().ok().map(Cow::Owned)
+                sd_jwt.payload_claims().ok().map(Cow::Owned)
             }
             ParsedCredentialInner::DcSdJwt(_)
             | ParsedCredentialInner::MsoMdoc(_)

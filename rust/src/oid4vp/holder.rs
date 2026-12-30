@@ -740,6 +740,17 @@ impl Holder {
             })),
         );
 
+        // ISO mdoc (mso_mdoc), presented with ES256 DeviceAuth on a P-256
+        // device key: COSE -7, and -9 (ESP256), its fully specified id
+        // (OID4VP v1.0 Appendix B.2.2). IssuerAuth is the issuer's choice,
+        // so the wallet lists no `issuerauth_alg_values`.
+        metadata.vp_formats_supported_mut().0.insert(
+            ClaimFormatDesignation::MsoMDoc,
+            ClaimFormatPayload::Other(serde_json::json!({
+                "deviceauth_alg_values": [-7, -9]
+            })),
+        );
+
         // The Client Identifier Prefixes the holder accepts. Set, not appended
         // to: the crate's default lists `pre-registered`, which the holder
         // does not support.

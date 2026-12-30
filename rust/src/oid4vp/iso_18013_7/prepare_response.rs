@@ -90,6 +90,130 @@ pub fn handover_from_request(
     handover_from_components(&client_id, &nonce, &response_uri, jwk_thumbprint)
 }
 
+/// COSE algorithm of the DeviceAuth signature: ES256, as device keys are
+/// P-256. DeviceAuth is always a DeviceSignature, never a DeviceMac.
+const DEVICE_AUTH_ALG: i64 = -7;
+const DEVICE_AUTH_CURVE: SigningCurve = SigningCurve::P256;
+
+/// Curve of a signing key, as far as fully specified COSE algorithms
+/// (RFC 9864) name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SigningCurve {
+    P256,
+    P384,
+    P521,
+    Ed25519,
+    Ed448,
+}
+
+/// The fully specified COSE algorithm (RFC 9864) for the polymorphic `alg`
+/// used with a key on `curve`: ES256 on P-256 is ESP256 (-9), ES384 on
+/// P-384 is ESP384 (-51), ES512 on P-521 is ESP512 (-52), and EdDSA (-8) is
+/// Ed25519 (-19) or Ed448 (-53). `None` when the pair has no such id.
+pub fn fully_specified_cose_alg(alg: i64, curve: SigningCurve) -> Option<i64> {
+    match (alg, curve) {
+        (-7, SigningCurve::P256) => Some(-9),
+        (-35, SigningCurve::P384) => Some(-51),
+        (-36, SigningCurve::P521) => Some(-52),
+        (-8, SigningCurve::Ed25519) => Some(-19),
+        (-8, SigningCurve::Ed448) => Some(-53),
+        _ => None,
+    }
+}
+
+/// Refuse an mdoc presentation whose IssuerAuth or DeviceAuth algorithm is
+/// not in the verifier's `issuerauth_alg_values` or `deviceauth_alg_values`
+/// (OID4VP 1.0 Appendix B.2.2). Lists left out restrict nothing.
+///
+/// A listed value matches the COSE `alg` of the signature, or the fully
+/// specified id for that `alg` and the curve of the signing key: ES256 (-7)
+/// signed with a P-256 key matches both -7 and -9. The IssuerAuth curve is
+/// read from the leaf certificate of its `x5chain`; when it cannot be read,
+/// only the `alg` itself matches.
+pub fn ensure_mdoc_algs_accepted(request: &AuthorizationRequestObject, mdoc: &Mdoc) -> Result<()> {
+    let Ok(vp_formats) = request.vp_formats() else {
+        return Ok(());
+    };
+
+    let issuer_auth_alg = mdoc.issuer_auth_alg();
+    if !mdoc_alg_accepted(
+        &vp_formats.0,
+        "issuerauth_alg_values",
+        issuer_auth_alg,
+        mdoc.issuer_auth_curve(),
+    ) {
+        let alg = issuer_auth_alg.map_or(Json::Null, Json::from);
+        bail!("IssuerAuth algorithm {alg} is not in the verifier's issuerauth_alg_values")
+    }
+
+    if !mdoc_alg_accepted(
+        &vp_formats.0,
+        "deviceauth_alg_values",
+        Some(DEVICE_AUTH_ALG),
+        Some(DEVICE_AUTH_CURVE),
+    ) {
+        bail!("DeviceAuth algorithm {DEVICE_AUTH_ALG} (ES256 on P-256) is not in the verifier's deviceauth_alg_values")
+    }
+
+    Ok(())
+}
+
+/// Whether the `mso_mdoc` list at `key` accepts a COSE signature with `alg`
+/// by a key on `curve`. A signature without a numeric `alg` passes only
+/// when the list is absent.
+fn mdoc_alg_accepted(
+    vp_formats: &openid4vp::core::credential_format::ClaimFormatMap,
+    key: &str,
+    alg: Option<i64>,
+    curve: Option<SigningCurve>,
+) -> bool {
+    use crate::oid4vp::presentation::vp_formats_accept_alg;
+    use openid4vp::core::credential_format::ClaimFormatDesignation;
+
+    let fully_specified = alg
+        .zip(curve)
+        .and_then(|(alg, curve)| fully_specified_cose_alg(alg, curve));
+    [alg.map_or(Json::Null, Json::from)]
+        .into_iter()
+        .chain(fully_specified.map(Json::from))
+        .any(|value| {
+            vp_formats_accept_alg(vp_formats, &ClaimFormatDesignation::MsoMDoc, key, &value)
+        })
+}
+
+/// The Handover's `jwkThumbprint` (OID4VP 1.0 Appendix B.2.6.1): the
+/// SHA-256 JWK Thumbprint of the key the response is encrypted to, and
+/// `None` ("MUST be `null`") when the response is not encrypted.
+///
+/// The key is picked with `find_encryption_jwk`, as
+/// `openid4vp::core::jwe::build_encrypted_response` picks it. With any other
+/// key the SessionTranscript differs from the verifier's, and DeviceAuth
+/// fails.
+pub fn response_encryption_jwk_thumbprint(
+    request: &AuthorizationRequestObject,
+) -> Option<[u8; 32]> {
+    use openid4vp::core::{
+        authorization_request::parameters::ResponseMode, iso_18013_7::compute_jwk_thumbprint,
+        jwe::find_encryption_jwk,
+    };
+
+    if !matches!(request.response_mode(), ResponseMode::DirectPostJwt) {
+        return None;
+    }
+
+    let jwks = request
+        .client_metadata()
+        .ok()?
+        .jwks()
+        .parsing_error()
+        .ok()?;
+    let jwk = find_encryption_jwk(jwks.keys.iter()).ok()?.jwk;
+    let jwk = serde_json::to_value(&jwk).ok()?;
+    compute_jwk_thumbprint(&jwk)
+        .inspect_err(|e| tracing::warn!("cannot compute the encryption key thumbprint: {e}"))
+        .ok()
+}
+
 pub fn handover_from_components(
     client_id: &str,
     nonce: &str,
@@ -398,5 +522,135 @@ mod tests {
             errors[NAMESPACE]["method"],
             DocumentErrorCode::DataNotReturned
         );
+    }
+}
+
+#[cfg(test)]
+mod thumbprint_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn p256_enc_key() -> Json {
+        json!({
+            "kty": "EC", "crv": "P-256", "use": "enc", "alg": "ECDH-ES", "kid": "enc-1",
+            "x": "DxiH5Q4Yx3UrukE2lWCErq8N8bqC9CHLLrAwLz5BmE0",
+            "y": "XtLM4-3h5o3HUH0MHVJV0kyq0iBlrBwlh8qEDMZ4-Pc"
+        })
+    }
+
+    fn request(response_mode: &str, keys: Json) -> AuthorizationRequestObject {
+        serde_json::from_value(json!({
+            "client_id": "x509_san_dns:verifier.example",
+            "response_uri": "https://verifier.example/post",
+            "response_type": "vp_token",
+            "response_mode": response_mode,
+            "nonce": "n",
+            "client_metadata": { "jwks": { "keys": keys } },
+            "dcql_query": { "credentials": [] }
+        }))
+        .unwrap()
+    }
+
+    fn thumbprint(key: &Json) -> [u8; 32] {
+        openid4vp::core::iso_18013_7::compute_jwk_thumbprint(key).unwrap()
+    }
+
+    #[test]
+    fn thumbprint_is_of_the_key_used_to_encrypt() {
+        // The response is encrypted to the P-256 ECDH-ES key, not to the
+        // RSA key listed before it.
+        let rsa_first = json!([
+            { "kty": "RSA", "use": "enc", "alg": "RSA-OAEP-256", "e": "AQAB", "n": "sXch" },
+            p256_enc_key()
+        ]);
+        assert_eq!(
+            response_encryption_jwk_thumbprint(&request("direct_post.jwt", rsa_first)),
+            Some(thumbprint(&p256_enc_key()))
+        );
+
+        // Nor to a signing key without `use` listed before it.
+        let signing_first = json!([
+            {
+                "kty": "EC", "crv": "P-256", "alg": "ES256", "kid": "sig-1",
+                "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+                "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
+            },
+            p256_enc_key()
+        ]);
+        assert_eq!(
+            response_encryption_jwk_thumbprint(&request("direct_post.jwt", signing_first)),
+            Some(thumbprint(&p256_enc_key()))
+        );
+    }
+
+    #[test]
+    fn thumbprint_is_null_without_encryption() {
+        // Appendix B.2.6.1: `null` when the response is not encrypted, even
+        // if `client_metadata` lists an encryption key.
+        assert_eq!(
+            response_encryption_jwk_thumbprint(&request("direct_post", json!([p256_enc_key()]))),
+            None
+        );
+    }
+}
+
+#[cfg(test)]
+mod fully_specified_alg_tests {
+    use super::*;
+
+    #[test]
+    fn polymorphic_alg_and_curve_map_to_the_fully_specified_id() {
+        assert_eq!(fully_specified_cose_alg(-7, SigningCurve::P256), Some(-9));
+        assert_eq!(fully_specified_cose_alg(-35, SigningCurve::P384), Some(-51));
+        assert_eq!(fully_specified_cose_alg(-36, SigningCurve::P521), Some(-52));
+        assert_eq!(
+            fully_specified_cose_alg(-8, SigningCurve::Ed25519),
+            Some(-19)
+        );
+        assert_eq!(fully_specified_cose_alg(-8, SigningCurve::Ed448), Some(-53));
+    }
+
+    #[test]
+    fn alg_on_another_curve_has_no_fully_specified_id() {
+        assert_eq!(fully_specified_cose_alg(-7, SigningCurve::P384), None);
+        assert_eq!(fully_specified_cose_alg(-35, SigningCurve::P256), None);
+        assert_eq!(fully_specified_cose_alg(-8, SigningCurve::P256), None);
+        // Already fully specified: matched as the `alg` itself.
+        assert_eq!(fully_specified_cose_alg(-9, SigningCurve::P256), None);
+    }
+
+    #[test]
+    fn unknown_curve_matches_the_alg_only() {
+        let formats = openid4vp::core::credential_format::ClaimFormatMap::from([(
+            openid4vp::core::credential_format::ClaimFormatDesignation::MsoMDoc,
+            openid4vp::core::credential_format::ClaimFormatPayload::Other(
+                serde_json::json!({ "issuerauth_alg_values": [-9] }),
+            ),
+        )]);
+        assert!(!mdoc_alg_accepted(
+            &formats,
+            "issuerauth_alg_values",
+            Some(-7),
+            None
+        ));
+        assert!(mdoc_alg_accepted(
+            &formats,
+            "issuerauth_alg_values",
+            Some(-7),
+            Some(SigningCurve::P256)
+        ));
+        assert!(!mdoc_alg_accepted(
+            &formats,
+            "issuerauth_alg_values",
+            None,
+            None
+        ));
+        // No list: no restriction, also without a numeric `alg`.
+        assert!(mdoc_alg_accepted(
+            &formats,
+            "deviceauth_alg_values",
+            None,
+            None
+        ));
     }
 }
