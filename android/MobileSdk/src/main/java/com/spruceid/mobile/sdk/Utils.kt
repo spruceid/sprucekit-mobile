@@ -59,6 +59,8 @@ fun byteArrayToHex(bytes: ByteArray): String {
     return "0x${bytes.joinToString("") { "%02x".format(it) }}"
 }
 
+/** Superseded by [MdocPresentationState], which also has the NFC and transfer states. */
+@Deprecated("Use MdocPresentationState", ReplaceWith("MdocPresentationState"))
 enum class PresentmentState {
     /// Presentment has yet to start
     UNINITIALIZED,

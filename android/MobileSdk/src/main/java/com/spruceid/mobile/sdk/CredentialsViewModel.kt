@@ -12,12 +12,24 @@ import com.spruceid.mobile.sdk.rs.ParsedCredential
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+@Suppress("DEPRECATION")
 class CredentialsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _credentials = MutableStateFlow<ArrayList<ParsedCredential>>(arrayListOf())
     val credentials = _credentials.asStateFlow()
 
+    /**
+     * Tracks the presentation. An app with an NFC service calls `startNfc`, `tapStarted`,
+     * `tapEnded` and `carrierNegotiated` on it.
+     */
+    val presentationTracker = MdocPresentationTracker()
+
+    /** The state of the presentation, for QR and NFC. */
+    val presentationState = presentationTracker.state
+
     private val _currState = MutableStateFlow(PresentmentState.UNINITIALIZED)
+
+    @Deprecated("Use presentationState", ReplaceWith("presentationState"))
     val currState = _currState.asStateFlow()
 
     private val _error = MutableStateFlow<Error?>(null)
@@ -57,6 +69,7 @@ class CredentialsViewModel(application: Application) : AndroidViewModel(applicat
     // Callback to handle IsoMdlPresentation state changes
     private val presentationCallback = object : BLESessionStateDelegate() {
         override fun update(state: Map<String, Any>) {
+            presentationTracker.update(state)
             when {
                 state.containsKey("timeout") -> {
                     _currState.value = PresentmentState.TIMEOUT
@@ -95,6 +108,7 @@ class CredentialsViewModel(application: Application) : AndroidViewModel(applicat
 
         override fun error(error: Exception) {
             Log.e("CredentialsViewModel", "Presentation error: ${error.javaClass.name}")
+            presentationTracker.failed(error.message)
             _currState.value = PresentmentState.ERROR
             _error.value = Error(error.message ?: "Unknown error")
         }
@@ -145,6 +159,16 @@ class CredentialsViewModel(application: Application) : AndroidViewModel(applicat
 
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     suspend fun present(bluetoothManager: BluetoothManager, mdoc: Mdoc, presentData: CredentialPresentData) {
+        when (presentData) {
+            is CredentialPresentData.Qr -> presentationTracker.startQr()
+            is CredentialPresentData.Nfc -> {
+                // The app can tell the tracker about the tap itself. Without that, or after the
+                // end of an earlier presentation, the presentation starts at the handover.
+                if (presentationState.value.isFinal) presentationTracker.reset()
+                presentationTracker.carrierNegotiated()
+            }
+        }
+
         // Create IsoMdlPresentation with callback to handle state changes
         presentation = IsoMdlPresentation(
             callback = presentationCallback,
@@ -161,6 +185,7 @@ class CredentialsViewModel(application: Application) : AndroidViewModel(applicat
     fun cancel() {
         presentation?.terminate()
         presentation = null
+        presentationTracker.reset()
         _currState.value = PresentmentState.UNINITIALIZED
     }
 
@@ -173,15 +198,19 @@ class CredentialsViewModel(application: Application) : AndroidViewModel(applicat
         if (!hasSelectedFields) {
             val e = Error("Select at least one attribute to share")
             Log.e("CredentialsViewModel.submitNamespaces", "no attribute selected")
+            presentationTracker.failed(e.message)
             _currState.value = PresentmentState.ERROR
             _error.value = e
             throw e
         }
 
         try {
+            // Before the submit, because the transport can report progress at once.
+            presentationTracker.responseSubmitted()
             presentation?.submitNamespaces(allowedNamespaces)
         } catch (e: Error) {
             Log.e("CredentialsViewModel.submitNamespaces", e.javaClass.name)
+            presentationTracker.failed(e.message)
             _currState.value = PresentmentState.ERROR
             _error.value = e
             throw e
@@ -189,6 +218,7 @@ class CredentialsViewModel(application: Application) : AndroidViewModel(applicat
             // For example UserAuthenticationRequiredException from a protected device key.
             // `error` holds an Error, so wrap it, keeping the message and the cause.
             Log.e("CredentialsViewModel.submitNamespaces", e.javaClass.name)
+            presentationTracker.failed(e.message)
             _currState.value = PresentmentState.ERROR
             _error.value = Error(e.message, e)
             throw e

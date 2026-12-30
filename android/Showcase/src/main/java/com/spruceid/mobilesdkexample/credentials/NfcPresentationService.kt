@@ -12,6 +12,14 @@ class NfcPresentationService : BaseNfcPresentationService() {
         return appInForeground() && shareScreenCallback != null
     }
 
+    override fun negotiationStarted() {
+        tapCallback?.invoke(true)
+    }
+
+    override fun negotiationEnded() {
+        tapCallback?.invoke(false)
+    }
+
     override fun negotiationFailed(error: NfcPresentationError) {
 
         if (!appInForeground()) {
@@ -33,6 +41,9 @@ class NfcPresentationService : BaseNfcPresentationService() {
     }
 
     companion object {
+        /** Called with true when a tap starts, and with false when the phone left the reader. */
+        var tapCallback: ((onReader: Boolean) -> Unit)? = null
+
         var shareScreenCallback: ((carrierInfo: NegotiatedCarrierInfo) -> Unit)? = null
     }
 }

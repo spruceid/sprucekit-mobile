@@ -116,7 +116,12 @@ abstract class BaseNfcPresentationService : HostApduService() {
 
     override fun onDeactivated(reason: Int) {
 
-        if(!shouldPerformHandoverEngagement()) return;
+        if(!shouldPerformHandoverEngagement()) {
+            // The app stopped the engagement during the tap, for example because it left the
+            // foreground. End the tap here, or the next one does not count as a new one.
+            endNegotiation()
+            return
+        }
 
         currentInteractionId++
 
@@ -169,8 +174,6 @@ abstract class BaseNfcPresentationService : HostApduService() {
                     applicationContext,
                     componentName()
                 )
-                inNegotiation = false
-
                 // If we've already sent an error message about what caused the disconnect, don't
                 // send another error notif.
                 // If we've successfully negotiated transport, we also shouldn't display an error.
@@ -178,6 +181,7 @@ abstract class BaseNfcPresentationService : HostApduService() {
                     negotiationFailed(NfcPresentationError.CONNECTION_CLOSED)
                     doNotNotifyOnDisconnect = false
                 }
+                endNegotiation()
             }
         }
 
@@ -190,6 +194,12 @@ abstract class BaseNfcPresentationService : HostApduService() {
                 apduHandoverDriver.regenerateStaticBleKeys()
             }
         }
+    }
+
+    private fun endNegotiation() {
+        if (!inNegotiation) return
+        inNegotiation = false
+        negotiationEnded()
     }
 
     fun appInForeground(): Boolean {
@@ -222,7 +232,14 @@ abstract class BaseNfcPresentationService : HostApduService() {
      *       there is no implicit guarantee that the app is in the foreground, and no guarantee
      *       that NFC negotiation will succeed!
      */
-    protected fun negotiationStarted() {}
+    protected open fun negotiationStarted() {}
+
+    /**
+     * This method is called once for each `negotiationStarted`, after one second without NFC data.
+     * It is called for every result, also when the phone left the reader too early or the other
+     * device was not an mdoc reader. It comes after `negotiatedTransport` or `negotiationFailed`.
+     */
+    protected open fun negotiationEnded() {}
 
     /**
      * This method is called when NFC negotiation fails. 
